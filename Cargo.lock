@@ -6195,6 +6195,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "lightcraft-ui-touch"
+version = "0.22.0"
+dependencies = [
+ "eframe",
+ "egui",
+ "lightcraft-codecs",
+ "lightcraft-engine",
+ "lightcraft-ui-egui",
+ "log",
+ "serde_json",
+]
+
+[[package]]
 name = "lightcraft-web"
 version = "0.22.0"
 dependencies = [
