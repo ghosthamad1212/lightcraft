@@ -8,7 +8,7 @@ on:
   workflow_dispatch:
     inputs:
       runner:
-        description: macOS runner label (macos-15 or macos-26)
+        description: macOS runner label (macos-15, macos-26, or macos-15-intel which cross-compiles for Apple silicon)
         default: macos-26
 
 permissions:
@@ -42,12 +42,46 @@ jobs:
             echo "LIGHTCRAFT_BUILD_DATE=$date"
             echo "LIGHTCRAFT_VERSION=$base-nightly.${date//-/}.$GITHUB_RUN_NUMBER.$GITHUB_RUN_ATTEMPT.g${sha:0:12}"
           } >>"$GITHUB_ENV"
-      - name: Build the app bundle
+      - name: Build the app bundle (Apple-silicon runner)
+        if: ${{ !contains(inputs.runner, 'intel') }}
         env:
           LIGHTCRAFT_BUILD_CHANNEL: nightly-v1
           CARGO_TARGET_DIR: ${{ runner.temp }}/targets
           DIST: ${{ runner.temp }}/dist
         run: bash packaging/macos/nightly.sh --arch aarch64
+      - name: Build the app bundle (cross-compiled on an Intel runner)
+        if: ${{ contains(inputs.runner, 'intel') }}
+        env:
+          LIGHTCRAFT_BUILD_CHANNEL: nightly-v1
+          LIGHTCRAFT_OVERRIDE_VERSION: ${{ env.LIGHTCRAFT_VERSION }}
+          MACOSX_DEPLOYMENT_TARGET: "11.0"
+        run: |
+          set -euo pipefail
+          cargo build --release --locked -p lightcraft --features heif --target aarch64-apple-darwin
+          APP="$RUNNER_TEMP/dist/LightCraft.app"
+          mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
+          cp target/aarch64-apple-darwin/release/lightcraft "$APP/Contents/MacOS/LightCraft"
+          cp assets/app-icon/lightcraft-nightly.icns "$APP/Contents/Resources/" || true
+          base="${LIGHTCRAFT_VERSION%%-*}"
+          cat >"$APP/Contents/Info.plist" <<PLIST
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0"><dict>
+            <key>CFBundleExecutable</key><string>LightCraft</string>
+            <key>CFBundleIdentifier</key><string>ai.storyteller.lightcraft.fork</string>
+            <key>CFBundleName</key><string>LightCraft</string>
+            <key>CFBundlePackageType</key><string>APPL</string>
+            <key>CFBundleShortVersionString</key><string>$base</string>
+            <key>CFBundleVersion</key><string>$base</string>
+            <key>CFBundleIconFile</key><string>lightcraft-nightly</string>
+            <key>LSMinimumSystemVersion</key><string>11.0</string>
+            <key>NSHighResolutionCapable</key><true/>
+          </dict></plist>
+          PLIST
+          plutil -lint "$APP/Contents/Info.plist"
+          file "$APP/Contents/MacOS/LightCraft"
+          codesign --force --sign - "$APP"
+          (cd "$RUNNER_TEMP/dist" && ditto -c -k --keepParent LightCraft.app "lightcraft-$LIGHTCRAFT_VERSION-macos-aarch64-adhoc.zip" && rm -rf LightCraft.app)
       - name: Run the colour and negative tests
         run: cargo test --release -p lightcraft-film -p lightcraft-engine negative
       - uses: actions/upload-artifact@v4
