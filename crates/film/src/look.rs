@@ -2,7 +2,7 @@
 //! highlight / shadow toning. Everything here is a per-channel gain or a small matrix, so the
 //! conversion stays within the host's instruction budget.
 
-use crate::{Params, color, finite};
+use crate::{Params, color, finite, tone::Tone};
 
 /// White-balance presets: fixed temperature / tint offsets for film stocks whose balance a
 /// neutral conversion tends to miss. `AsIs` leaves the sliders alone.
@@ -107,11 +107,25 @@ pub enum Look {
     Print,
     /// Luminosity first: clean contrast, restrained colour.
     Clean,
+    /// A crisp lab scan, after the way one family of lab scanners is widely described: punchy
+    /// contrast with deep blacks, slightly cool and green, greener shadows, rich greens.
+    /// Modelled from public descriptions only; not compared with any scanner's real output.
+    ScanCrisp,
+    /// An open lab scan, after the way another family is described: warmer and more neutral,
+    /// softer highlights that keep their detail, gentler saturation. Same caveat.
+    ScanOpen,
 }
 
 impl Look {
-    pub const ALL: [(Look, &'static str); 5] =
-        [(Look::Neutral, "neutral"), (Look::LabWarm, "lab_warm"), (Look::LabCool, "lab_cool"), (Look::Print, "print"), (Look::Clean, "clean")];
+    pub const ALL: [(Look, &'static str); 7] = [
+        (Look::Neutral, "neutral"),
+        (Look::LabWarm, "lab_warm"),
+        (Look::LabCool, "lab_cool"),
+        (Look::Print, "print"),
+        (Look::Clean, "clean"),
+        (Look::ScanCrisp, "scan_crisp"),
+        (Look::ScanOpen, "scan_open"),
+    ];
 
     pub fn parse(s: &str) -> Option<Self> {
         Self::ALL.iter().find(|(_, name)| *name == s).map(|(t, _)| *t)
@@ -144,6 +158,29 @@ impl Look {
             },
             Self::Print => Recipe { matrix: identity, temp: 2.0, tint: -1.0, saturation: 1.1, shadow_tint: [0.97, 1.02, 0.98] },
             Self::Clean => Recipe { matrix: identity, temp: 0.0, tint: 0.0, saturation: 0.92, shadow_tint: [1.0; 3] },
+            Self::ScanCrisp => Recipe {
+                matrix: [[1.00, 0.04, -0.04], [-0.03, 1.05, -0.02], [-0.04, 0.08, 0.96]],
+                temp: -2.0,
+                tint: -2.0,
+                saturation: 1.15,
+                shadow_tint: [0.95, 1.04, 1.0],
+            },
+            Self::ScanOpen => Recipe {
+                matrix: [[1.02, 0.0, -0.02], [0.01, 0.99, 0.0], [0.0, 0.02, 0.98]],
+                temp: 3.0,
+                tint: 1.0,
+                saturation: 1.02,
+                shadow_tint: [1.02, 1.0, 0.98],
+            },
+        }
+    }
+
+    /// The tone profile a look brings with it, used when the tone is not chosen separately.
+    pub fn tone(self) -> Option<Tone> {
+        match self {
+            Self::ScanCrisp => Some(Tone::LabShadowHard),
+            Self::ScanOpen => Some(Tone::LabHighlightSoft),
+            _ => None,
         }
     }
 }
@@ -340,6 +377,23 @@ mod tests {
         let neutral = Colour::new(&Params::default(), None);
         assert!(neutral.is_identity);
         assert_eq!(neutral.apply([0.2, 0.4, 0.6]), [0.2, 0.4, 0.6]);
+    }
+
+    #[test]
+    fn the_two_scan_looks_differ_the_way_they_are_described() {
+        let at = |look: Look, v: f32| Colour::new(&Params { look, ..Params::default() }, None).apply([v; 3]);
+        let chroma = |look: Look| {
+            let c = Colour::new(&Params { look, ..Params::default() }, None).apply([0.4, 0.2, 0.1]);
+            c.iter().cloned().fold(f32::MIN, f32::max) - c.iter().cloned().fold(f32::MAX, f32::min)
+        };
+        let (crisp_mid, open_mid) = (at(Look::ScanCrisp, 0.18), at(Look::ScanOpen, 0.18));
+        // the open look is warmer than the crisp one
+        assert!(open_mid[0] / open_mid[2] > crisp_mid[0] / crisp_mid[2], "{open_mid:?} vs {crisp_mid:?}");
+        // the crisp look's shadows lean further green than its mid-tones
+        let green = |c: [f32; 3]| c[1] / (c[0] * c[2]).sqrt();
+        assert!(green(at(Look::ScanCrisp, 0.01)) > green(crisp_mid), "{:?} vs {crisp_mid:?}", at(Look::ScanCrisp, 0.01));
+        // and its colour is stronger
+        assert!(chroma(Look::ScanCrisp) > chroma(Look::ScanOpen) * 1.05);
     }
 
     #[test]
