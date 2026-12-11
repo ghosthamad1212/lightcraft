@@ -39,6 +39,7 @@ pub mod look;
 pub mod measure;
 pub mod preset;
 pub mod roll;
+pub mod spectral;
 pub mod tone;
 
 pub use analysis::{Analysis, ValueHistogram};
