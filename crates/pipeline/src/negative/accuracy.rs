@@ -142,7 +142,8 @@ fn convert() -> Vec<([f32; 3], [f32; 3])> {
     }
     let mut s = DevelopSettings::default();
     s.negative.enabled = true;
-    s.negative.measured = Some(measure(&img, 0.10).unwrap());
+    s.negative.border = 10.0;
+    s.negative.measured = Some(measure_with(&img, &measure_options(&s.negative)).unwrap());
     apply(&mut img, &s);
     (0..24)
         .map(|k| {

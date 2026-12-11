@@ -12,13 +12,15 @@ no detail, nothing was assumed about the product.
 |---|---|---|
 | Open the scan | Camera or scanner capture of the negative | Import as any photo |
 | Exclude the border from analysis | A "border buffer" (default about 5 %) keeps holder and sprockets out of the tonal analysis | `develop.negative {border}` (default 8 %, 0 to 45 %); the measurement looks inside the crop |
-| Film base | The unexposed border is sampled; the orange mask is removed per channel | `lightcraft_film::measure` (base from the scan), picker `develop.negativePick {target: base}`, or the preset's typical mask colour when nothing is measured |
-| Per-channel normalisation | Each channel is levelled between black and white points | `Analysis` black and white per channel in density space, from histogram quantiles |
-| Pick the film or colour model | Choose the stock or a colour/tone model | Film presets, `tone` (Lab, Linear, Cinematic), `look` (Neutral, Lab Warm, Lab Cool, Print, Clean) |
+| Film base | The unexposed border is sampled; the orange mask is removed per channel | `lightcraft_film::measure` looks for unexposed film in the strip the border buffer leaves out (brighter than nearly all of the image, short of clipping, sprocket holes dropped) and takes the base from it; with none there, the brightest 0.1 % of the image. `measuredBase` in the result says which. Picker `develop.negativePick {target: base}` overrides; the preset's typical mask colour is the last fallback. `baseFromBorder: false` turns the border search off |
+| Per-channel normalisation | Each channel is levelled between black and white points; white and black clip amounts; a clip method that protects the colour balance | `Analysis` black and white per channel in density space. `whiteClip` / `blackClip` (% of samples, default 0.3). `clipMethod: channel` clips each channel on its own; `shared` ranks samples by overall density and takes the points as the colour of the samples that clip together, so a strongly coloured extreme (blue sky, red brick) does not tint the greys |
+| Pick the film or colour model | Choose the stock or a colour/tone model; pre-saturation before converting | Film presets, `tone` (Lab, Linear, Cinematic), `look` (Neutral, Lab Warm, Lab Cool, Print, Clean), `presat` 1..5 (null = the preset's) |
+| Automatic colour | Neutral, warm, cool, average and blended automatic balances, or none | `autoBalance`: `neutral` (scene median grey, default), `warm` / `cool` (neutral then a temperature lean), `average` (mean density grey, steadier when one colour fills the frame), `blend`, `off` |
 | One click | Convert, with no settings first | `develop.negative` with no parameters: measures, removes the mask, inverts, levels, balances, as one undo step. The Mac and touch buttons call it |
 | Tune | Brightness, contrast, tone profile, white and black clipping, colour balance | `negative.*` sliders: exposure, brightness, contrast, highlights, shadows, whites, blacks, temp, tint, saturation; Advanced adds fade, glow and dynamic range |
-| Gray point | Click something neutral | `develop.negativePick {target: gray}` |
-| Roll | Convert one frame, apply to the rest | Copy Edit Settings with Convert Negative ticked, then paste or sync; each frame converts with that frame's settings |
+| Gray point | Click something neutral | `develop.negativePick {target: gray}`; a second neutral of a different tone with `{target: gray2}` makes a pair, which solves each channel's slope as well as its gain, so a light and a dark grey both come out neutral (`Converter::with_neutral_pair`) |
+| Colour balance and toning | Mid-tone colour balance; highlight and shadow toning with a range; soft highlights and shadows | Controls `negative.midsRed/Green/Blue`, `negative.highsRed/Green/Blue`, `negative.highsRange`, `negative.lowsRed/Green/Blue`, `negative.lowsRange`, `negative.softHighs`, `negative.softLows` (added on top of the preset's toning) |
+| Roll | Analyse the whole roll as one, or convert one frame and sync | `develop.negativeRoll {ids?, process}`: the active frame's conversion goes to every frame in one undo step. `roll` (default): one film base (the median of the bases found in the frames' borders), one colour balance (the median over frames of each frame's grey, colour and level apart) and per-roll channel slopes; each frame keeps its own exposure, moved along those slopes. `roll_fixed`: one measurement for every frame, so exposure differences stay. `frame`: each alone. Copy and paste or sync still work as before |
 | Density maths | Print stage: `(in × exposure + black)^grade`; base per channel; black offset | Density model in `film.rs`: `D = D_base + γ·log10 E`, per-channel γ; levels and tone profile follow |
 
 ## Accuracy
@@ -33,3 +35,22 @@ What this does not prove: the negative is synthesised from the same straight-lin
 inverts, so a flaw in that model is invisible to it; it covers no real stock, scanner or light source;
 lightness is checked only for order, because the tone curve is a deliberate film rendition. A scan of a
 real chart on a known stock is the missing check.
+
+### Roll, border and neutral-pair checks
+
+All synthetic, in `crates/film/src/{roll,measure,lib}.rs`:
+
+- A frame with no true black, framed by unexposed film with bright sprocket holes and a dark holder: the
+  border search finds the base within 2 %; the old image-only estimate sits more than 10 % too dense.
+- Four frames, one 70 % filled by a red subject: measured alone, a scene grey on that frame comes out
+  6.7 stops off neutral (worst channel pair); measured as a roll, 0.46 stops.
+- A five-frame bracket (−1 to +1 stop) on film whose blue layer is twice as steep as red: every grey on
+  every frame stays within 0.2 stops of neutral under one roll colour. With one equal offset per frame
+  instead of per-channel slopes, the −1 stop frame's grey is 6.6 stops off.
+- A grey ramp with a blue patch denser in blue than any grey: per-channel clipping turns a mid grey
+  yellow (blue at 0.28 of red); the shared clip keeps it within 10 %.
+- With channel slopes the levels do not know: one neutral spot leaves a dark grey cast by more than 0.3
+  stops; the pair makes both the light and the dark grey neutral, and a grey between them within 0.1.
+
+None of this is a real scan: the negatives come from the same straight-line film model the converter
+inverts. Nothing here was run on a Mac.

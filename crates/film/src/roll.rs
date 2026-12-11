@@ -1,0 +1,271 @@
+//! A roll converted together: frames shot on one film, developed together and digitised with one
+//! light share a film base and a colour balance, so measuring them together gives every frame the
+//! same colour, where measuring each alone lets each scene's content pull its own balance (a frame
+//! full of red brick goes cyan, a frame of sky goes warm).
+//!
+//! [`Process::Adaptive`] shares the base and the colour (each channel's points relative to the
+//! others, and the mid-tone balance) and keeps each frame's own overall density range, so a frame
+//! that was under- or over-exposed still fills black to white. [`Process::Fixed`] shares
+//! everything, as printing a whole roll at one filtration and one exposure does: differences in
+//! exposure between frames stay visible.
+
+use crate::{
+    MeasureOptions, Measurement, Samples,
+    film::MIN_TRANSMITTANCE,
+    measure::{measure_samples, neutral_balance, typical},
+};
+
+/// How a roll's measurement reaches each frame.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Process {
+    /// Each frame measured alone.
+    Frame,
+    /// Shared base and colour, each frame's own density range.
+    #[default]
+    Adaptive,
+    /// One measurement for every frame.
+    Fixed,
+}
+
+impl Process {
+    pub const ALL: [(Process, &'static str); 3] = [(Process::Frame, "frame"), (Process::Adaptive, "roll"), (Process::Fixed, "roll_fixed")];
+
+    pub fn parse(s: &str) -> Option<Self> {
+        Self::ALL.iter().find(|(_, name)| *name == s).map(|(t, _)| *t)
+    }
+
+    pub fn name(self) -> &'static str {
+        Self::ALL.iter().find(|(t, _)| *t == self).map_or("roll", |(_, name)| name)
+    }
+}
+
+/// The shared film base of a roll: the per-channel median of the bases found in the frames'
+/// borders, or, with none, of each frame's brightest values.
+fn roll_base(frames: &[Samples], o: &MeasureOptions) -> Result<[f32; 3], String> {
+    let from_borders: Vec<[f32; 3]> = frames.iter().filter_map(|f| f.ring_base).collect();
+    let bases = if from_borders.is_empty() {
+        frames.iter().map(|f| measure_samples(f, None, &MeasureOptions { neutral: false, ..*o }).map(|m| m.base)).collect::<Result<Vec<_>, _>>()?
+    } else {
+        from_borders
+    };
+    let mut out = [0.0f32; 3];
+    for (ch, b) in out.iter_mut().enumerate() {
+        let mut v: Vec<f32> = bases.iter().map(|x| x[ch]).collect();
+        v.sort_by(f32::total_cmp);
+        *b = *v.get(v.len() / 2).ok_or("no frames")?;
+    }
+    Ok(out)
+}
+
+/// The measurement of each frame of a roll, in the order given.
+pub fn measure_roll(frames: &[Samples], process: Process, o: &MeasureOptions) -> Result<Vec<Measurement>, String> {
+    if frames.is_empty() {
+        return Err("no frames to measure".into());
+    }
+    if process == Process::Frame {
+        return frames.iter().map(|f| measure_samples(f, None, o)).collect();
+    }
+    let base = roll_base(frames, o)?;
+    // Each frame measured alone against the shared base, without a balance.
+    let own: Vec<Option<Measurement>> =
+        frames.iter().map(|f| measure_samples(f, Some(base), &MeasureOptions { neutral: false, ..*o }).ok()).collect();
+    let measured: Vec<&Measurement> = own.iter().flatten().collect();
+    if measured.is_empty() {
+        return Err("no frame of the roll has a tonal range to measure".into());
+    }
+    // The roll's points: per channel, the median over frames, so the extremes of one frame (a
+    // saturated subject, a specular highlight) do not set them for all.
+    let median_of = |pick: &dyn Fn(&Measurement) -> [f32; 3]| {
+        let mut out = [0.0f32; 3];
+        for (ch, v) in out.iter_mut().enumerate() {
+            let mut xs: Vec<f32> = measured.iter().map(|m| pick(m)[ch]).collect();
+            xs.sort_by(f32::total_cmp);
+            *v = xs.get(xs.len() / 2).copied().unwrap_or(0.5);
+        }
+        out
+    };
+    let mut roll = Measurement {
+        base,
+        black: median_of(&|m| m.black),
+        white: median_of(&|m| m.white),
+        balance: [1.0; 3],
+        balance_mean: [1.0; 3],
+        base_from_border: frames.iter().any(|f| f.ring_base.is_some()),
+    };
+    if roll.white.iter().zip(roll.black).any(|(w, b)| *w >= b) {
+        return Err("the roll has no tonal range between black and white".into());
+    }
+    if o.neutral {
+        // The roll's grey: per channel, the median over frames of each frame's own median and
+        // mean, so one frame filled with a single colour cannot pull the whole roll.
+        let per_frame: Vec<([f32; 3], [f32; 3])> = frames.iter().filter_map(typical).collect();
+        // Colour and level apart: each frame's typical value as an overall density (its mean
+        // over channels) and each channel's offset from it, so frames shot at different
+        // exposures do not mix into a false colour.
+        let mid = |pick: fn(&([f32; 3], [f32; 3])) -> [f32; 3]| {
+            let l = |v: f32| libm::log2f(v.max(MIN_TRANSMITTANCE));
+            let median = |mut xs: Vec<f32>| {
+                xs.sort_by(f32::total_cmp);
+                xs.get(xs.len() / 2).copied().unwrap_or(0.0)
+            };
+            let level = |t: [f32; 3]| (l(t[0]) + l(t[1]) + l(t[2])) / 3.0;
+            let lv = median(per_frame.iter().map(|t| level(pick(t))).collect());
+            let mut out = [0.0f32; 3];
+            for (ch, v) in out.iter_mut().enumerate() {
+                let off = median(per_frame.iter().map(|t| l(pick(t)[ch]) - level(pick(t))).collect());
+                *v = libm::exp2f(lv + off);
+            }
+            out
+        };
+        roll.balance = neutral_balance(&roll, mid(|t| t.0));
+        roll.balance_mean = neutral_balance(&roll, mid(|t| t.1));
+    }
+    if process == Process::Fixed {
+        return Ok(vec![roll; frames.len()]);
+    }
+    // A frame too flat to measure alone takes the roll's points.
+    let slope = slopes(&roll);
+    Ok(own
+        .iter()
+        .map(|m| match m {
+            Some(m) => Measurement { black: shift(roll.black, m.black, base, slope), white: shift(roll.white, m.white, base, slope), ..roll },
+            None => roll,
+        })
+        .collect())
+}
+
+/// Each channel's density slope relative to green on the roll: its density range between the
+/// roll's black and white over green's. Frames of one roll differ in exposure, and an exposure
+/// change moves every channel's density by its own slope, not by the same amount.
+fn slopes(roll: &Measurement) -> [f32; 3] {
+    let d = |v: f32, ch: usize| libm::log2f(roll.base[ch].max(MIN_TRANSMITTANCE) / v.max(MIN_TRANSMITTANCE));
+    let range = [0, 1, 2].map(|ch| d(roll.white[ch], ch) - d(roll.black[ch], ch));
+    let g = range[1];
+    range.map(|r| {
+        let s = r / g;
+        if s.is_finite() && s > 0.0 { s.clamp(0.25, 4.0) } else { 1.0 }
+    })
+}
+
+/// The roll's points `shared` moved to frame `own`'s exposure: one offset for the frame, in
+/// green's density units, scaled onto each channel by its slope, so the roll's channel
+/// relations (its colour) stay. Never brighter than the base.
+fn shift(shared: [f32; 3], own: [f32; 3], base: [f32; 3], slope: [f32; 3]) -> [f32; 3] {
+    let d = |v: f32, ch: usize| libm::log2f(base[ch].max(MIN_TRANSMITTANCE) / v.max(MIN_TRANSMITTANCE));
+    let offset = (0..3).map(|ch| (d(own[ch], ch) - d(shared[ch], ch)) / slope[ch]).sum::<f32>() / 3.0;
+    let mut out = [0.0; 3];
+    for ch in 0..3 {
+        out[ch] = (shared[ch] * libm::exp2f(-offset * slope[ch])).min(base[ch]);
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Converter, Encoding, Params, RANGE_STOPS, Tone, film, measure::sample};
+
+    const BASE: [f32; 3] = [0.6, 0.35, 0.15];
+
+    /// A frame: a border of film base around a scene. `subject` fills the left `share` of the
+    /// scene with one colour (scene-linear RGB); a grey ramp fills the rest. `stops` shifts the
+    /// whole frame's exposure.
+    fn frame(subject: [f32; 3], share: f32, stops: f32) -> (Vec<[f32; 3]>, usize, usize) {
+        frame_at(subject, share, stops, [crate::NEGATIVE_GAMMA; 3])
+    }
+
+    /// [`frame`] of a film whose layers have the density slopes `gamma`.
+    fn frame_at(subject: [f32; 3], share: f32, stops: f32, gamma: [f32; 3]) -> (Vec<[f32; 3]>, usize, usize) {
+        let (w, h) = (200usize, 120usize);
+        let mut px = Vec::with_capacity(w * h);
+        for y in 0..h {
+            for x in 0..w {
+                let inside = x >= 12 && x < w - 12 && y >= 12 && y < h - 12;
+                let u = (x - 12.min(x)) as f32 / (w - 24) as f32;
+                let scene = if u < share {
+                    subject
+                } else {
+                    let g = 0.02 + 0.9 * (y as f32 / h as f32);
+                    [g; 3]
+                };
+                px.push(if inside {
+                    [0, 1, 2].map(|ch| film::transmittance_at((scene[ch] * libm::exp2f(stops) * 50.0).max(1.0), BASE[ch], gamma[ch]))
+                } else {
+                    BASE
+                });
+            }
+        }
+        (px, w, h)
+    }
+
+    fn samples(f: &(Vec<[f32; 3]>, usize, usize)) -> Samples {
+        sample(&f.0, f.1, f.2, &MeasureOptions { border: 0.1, ..MeasureOptions::default() }).unwrap()
+    }
+
+    /// The positive of a scene-grey `g` in a frame shot `stops` over, through `m`.
+    fn grey_out(m: &Measurement, g: f32, stops: f32) -> [f32; 3] {
+        grey_out_at(m, g, stops, [crate::NEGATIVE_GAMMA; 3])
+    }
+
+    fn grey_out_at(m: &Measurement, g: f32, stops: f32, gamma: [f32; 3]) -> [f32; 3] {
+        let a = m.analysis(None).unwrap();
+        let p = Params { tone: Tone::Linear, range: RANGE_STOPS, balance: m.balance, ..Params::default() };
+        let neg = [0, 1, 2].map(|ch| film::transmittance_at((g * libm::exp2f(stops) * 50.0).max(1.0), BASE[ch], gamma[ch]));
+        Converter::new(&a, &p, Encoding::Linear, None).convert(neg)
+    }
+
+    fn cast(c: [f32; 3]) -> f32 {
+        let l = c.map(|v| libm::log2f(v.max(1e-4)));
+        (l[0] - l[1]).abs().max((l[1] - l[2]).abs()).max((l[0] - l[2]).abs())
+    }
+
+    #[test]
+    fn a_roll_keeps_grey_grey_on_a_frame_one_colour_dominates() {
+        let frames = [frame([0.6, 0.1, 0.05], 0.7, 0.0), frame([0.0; 3], 0.0, 0.0), frame([0.0; 3], 0.0, 0.5), frame([0.05, 0.3, 0.5], 0.3, -0.5)];
+        let s: Vec<Samples> = frames.iter().map(samples).collect();
+        assert!(s.iter().all(|f| f.ring_base.is_some()), "the border is found on every frame");
+        let alone = measure_roll(&s, Process::Frame, &MeasureOptions::default()).unwrap();
+        let roll = measure_roll(&s, Process::Adaptive, &MeasureOptions::default()).unwrap();
+        let (a, r) = (grey_out(&alone[0], 0.3, 0.0), grey_out(&roll[0], 0.3, 0.0));
+        std::eprintln!("grey on the red frame: alone {a:?} (cast {}), roll {r:?} (cast {})", cast(a), cast(r));
+        assert!(cast(r) < cast(a) * 0.15 && cast(r) < 0.75, "the roll's balance is steadier: {} vs {} stops", cast(r), cast(a));
+        assert!(roll.iter().all(|m| m.balance == roll[0].balance && m.base == roll[0].base), "one colour for the roll");
+    }
+
+    #[test]
+    fn adaptive_follows_each_frames_exposure_and_fixed_keeps_it() {
+        let frames = [frame([0.0; 3], 0.0, -1.0), frame([0.0; 3], 0.0, 0.0), frame([0.0; 3], 0.0, 1.0)];
+        let s: Vec<Samples> = frames.iter().map(samples).collect();
+        let adaptive = measure_roll(&s, Process::Adaptive, &MeasureOptions::default()).unwrap();
+        let fixed = measure_roll(&s, Process::Fixed, &MeasureOptions::default()).unwrap();
+        let spread = |ms: &[Measurement]| {
+            let v: Vec<f32> = ms.iter().zip([-1.0, 0.0, 1.0]).map(|(m, st)| grey_out(m, 0.3, st)[1]).collect();
+            (v[2] - v[0], v)
+        };
+        let (sa, va) = spread(&adaptive);
+        let (sf, vf) = spread(&fixed);
+        std::eprintln!("one grey across a bracket: adaptive {va:?}, fixed {vf:?}");
+        assert!(vf[0] < vf[1] && vf[1] < vf[2], "fixed keeps the bracket in order: {vf:?}");
+        assert!(sa.abs() < sf * 0.5, "adaptive evens out exposure: {sa} vs {sf}");
+        assert!(fixed.windows(2).all(|w| w[0] == w[1]));
+        assert!(measure_roll(&[], Process::Adaptive, &MeasureOptions::default()).is_err());
+        assert_eq!(Process::parse("roll"), Some(Process::Adaptive));
+    }
+
+    #[test]
+    fn a_bracket_on_film_with_unequal_layer_slopes_stays_grey_under_one_roll_colour() {
+        // Blue runs twice as steep as red, as a scan of colour film does: an exposure change moves
+        // each channel's density by its own slope, and the roll's frames must follow that.
+        let gamma = [0.42, 0.6, 0.84];
+        let stops = [-1.0, -0.5, 0.0, 0.5, 1.0];
+        let frames: Vec<_> = stops.iter().map(|st| frame_at([0.0; 3], 0.0, *st, gamma)).collect();
+        let s: Vec<Samples> = frames.iter().map(samples).collect();
+        let roll = measure_roll(&s, Process::Adaptive, &MeasureOptions::default()).unwrap();
+        for (m, st) in roll.iter().zip(stops) {
+            for g in [0.1, 0.3, 0.6] {
+                let out = grey_out_at(m, g, st, gamma);
+                assert!(cast(out) < 0.2, "frame at {st} stops, grey {g}: {out:?} (cast {} stops)", cast(out));
+            }
+        }
+    }
+}
