@@ -134,6 +134,11 @@ pub struct SourceInfo {
     /// Noise reduction sizes its radii in the original's pixels ([`Plan::detail_scale`]), so a
     /// preview looks like the full-size render scaled down (issue #960).
     pub native_long: Option<usize>,
+    /// The matrix a raw source's pixels were developed with, from white-balanced camera RGB to
+    /// linear Rec.2020, when that was all of its colour model (no hue/saturation map or look
+    /// table): Convert Negative takes the pixels back to the camera's own channels with it
+    /// ([`negative::scan_space_of`]).
+    pub develop_matrix: Option<[[f64; 3]; 3]>,
 }
 
 impl Default for SourceInfo {
@@ -151,6 +156,7 @@ impl Default for SourceInfo {
             local_tone: None,
             proraw: None,
             native_long: None,
+            develop_matrix: None,
         }
     }
 }
