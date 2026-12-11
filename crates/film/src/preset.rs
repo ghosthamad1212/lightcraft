@@ -56,7 +56,7 @@ pub struct Preset {
 /// to say which stock a recipe takes after; the recipes are this project's own, built from the
 /// stocks' published characteristics and the way they are known to render, and are starting
 /// points to tune against your own scans.
-pub const PRESETS: [Preset; 12] = [
+pub const PRESETS: [Preset; 15] = [
     // A neutral lab scan: even layer contrast, neutral colour, the lab tone profile.
     Preset {
         name: "Standard",
@@ -105,6 +105,26 @@ pub const PRESETS: [Preset; 12] = [
         saturation: -2.0,
         highs: [5.0, 1.0, -6.0],
         lows: [-1.0, 1.0, 0.0],
+        monochrome: false,
+    },
+    // Kodak Portra 800: the low-light member of the family (Kodak E-4040: balanced saturation,
+    // natural skin, the best underexposure latitude of the three, pushes to EI 3200). A little
+    // more contrast and warmth than 400. The mask colour is one measurement: the rebate of a
+    // Portra 800 frame (the person's own camera scan, Nikon camera-native RGB) at 0.40, 0.71
+    // and 0.95 density over the bare light. Only a fallback, as for every preset.
+    Preset {
+        name: "Portra 800",
+        gamma: [0.60, 0.62, 0.65],
+        base: [0.67, 0.48, 0.37],
+        tone: Tone::LabSoft,
+        look: Look::Neutral,
+        presat: 3.0,
+        contrast: 3.0,
+        temp: 7.0,
+        tint: -1.0,
+        saturation: 0.0,
+        highs: [4.0, 1.0, -5.0],
+        lows: [-1.0, 1.0, 1.0],
         monochrome: false,
     },
     // Kodak Ektar 100: the saturated one. Steep layers, strong separation, vivid reds and
@@ -225,9 +245,11 @@ pub const PRESETS: [Preset; 12] = [
         lows: [-4.0, 3.0, 5.0],
         monochrome: false,
     },
-    // CineStill 800T: tungsten cine stock shot in daylight. Low, cinematic contrast, muted
-    // colour, teal-blue shadows against warm orange highlights. (The halation it is known for
-    // is not a colour and is not modelled.)
+    // CineStill 800T: tungsten-balanced (3200 K) cine stock, made for night and tungsten-lit
+    // interiors, so the recipe adds no warmth of its own: under the light it was made for, a
+    // neutral balance is right. Shot in daylight it comes out blue; the white-balance preset for
+    // tungsten film shot in daylight is the correction then. Low, cinematic contrast, muted
+    // colour, a light teal / orange split. (Its red halation is in the film and is kept.)
     Preset {
         name: "CineStill 800",
         gamma: [0.55, 0.57, 0.60],
@@ -236,11 +258,11 @@ pub const PRESETS: [Preset; 12] = [
         look: Look::Clean,
         presat: 2.6,
         contrast: 0.0,
-        temp: -3.0,
-        tint: 2.0,
+        temp: 0.0,
+        tint: 1.0,
         saturation: -8.0,
-        highs: [10.0, 2.0, -8.0],
-        lows: [-8.0, 0.0, 12.0],
+        highs: [4.0, 1.0, -3.0],
+        lows: [-3.0, 0.0, 5.0],
         monochrome: false,
     },
     // Black-and-white: a paper-like straight line with some contrast, no colour.
@@ -259,6 +281,42 @@ pub const PRESETS: [Preset; 12] = [
         lows: [0.0; 3],
         monochrome: true,
     },
+    // Ilford HP5 Plus: general-purpose 400 B&W on a clear base (its backing clears in
+    // development), moderate contrast, good from EI 400 to EI 3200 with longer development
+    // (Ilford's technical information). Neutral base, a straight line with gentle contrast.
+    Preset {
+        name: "HP5 Plus",
+        gamma: [0.62; 3],
+        base: [0.80; 3],
+        tone: Tone::Linear,
+        look: Look::Neutral,
+        presat: 3.0,
+        contrast: 4.0,
+        temp: 0.0,
+        tint: 0.0,
+        saturation: 0.0,
+        highs: [0.0; 3],
+        lows: [0.0; 3],
+        monochrome: true,
+    },
+    // Kodak Tri-X 400: the classic high-speed B&W (Kodak F-4017, contrast index 0.56 as
+    // developed for printing), pushes three stops; known for crisper mid-tone contrast and
+    // visible grain. A slightly denser grey base and more contrast than HP5.
+    Preset {
+        name: "Tri X 400",
+        gamma: [0.64; 3],
+        base: [0.76; 3],
+        tone: Tone::LabSoft,
+        look: Look::Neutral,
+        presat: 3.0,
+        contrast: 8.0,
+        temp: 0.0,
+        tint: 0.0,
+        saturation: 0.0,
+        highs: [0.0; 3],
+        lows: [0.0; 3],
+        monochrome: true,
+    },
 ];
 
 /// The sliders a user sets on top of a preset.
@@ -270,7 +328,15 @@ pub struct Sliders {
     pub temp: f32,
     pub tint: f32,
     pub saturation: f32,
+    /// Stops the film was pushed (positive) or pulled (negative) in development, −1..3: longer
+    /// development builds more contrast and a little more colour, which the levels alone, set
+    /// from the scan's own range, do not show.
+    pub push: f32,
 }
+
+/// Contrast and saturation (slider units) a stop of push adds.
+pub const PUSH_CONTRAST: f32 = 5.0;
+pub const PUSH_SATURATION: f32 = 2.0;
 
 /// A preset name reduced to what [`Preset::parse`] compares: its letters and digits, lower-case.
 fn name_key(s: &str) -> impl Iterator<Item = char> + '_ {
@@ -305,15 +371,16 @@ impl Preset {
     /// The conversion parameters for this preset with `s` on top.
     pub fn params(&self, s: &Sliders) -> Params {
         let d = Params::default();
+        let push = finite(s.push, 0.0).clamp(-1.0, 3.0);
         Params {
             exposure: finite(s.exposure, 0.0),
             brightness: finite(s.brightness, 0.0),
-            contrast: self.contrast + finite(s.contrast, 0.0),
+            contrast: self.contrast + finite(s.contrast, 0.0) + PUSH_CONTRAST * push,
             tone: self.tone,
             temp: self.temp + finite(s.temp, 0.0),
             tint: self.tint + finite(s.tint, 0.0),
             presat: self.presat,
-            saturation: self.saturation + finite(s.saturation, 0.0),
+            saturation: self.saturation + finite(s.saturation, 0.0) + if self.monochrome { 0.0 } else { PUSH_SATURATION * push },
             look: self.look,
             highs_red: self.highs[0],
             highs_green: self.highs[1],
@@ -352,6 +419,9 @@ mod tests {
             ("PORTRA_400", "Portra 400"),
             ("pro 400h", "Pro 400H"),
             ("CineStill-800", "CineStill 800"),
+            ("portra800", "Portra 800"),
+            ("Tri-X 400", "Tri X 400"),
+            ("hp5 plus", "HP5 Plus"),
         ] {
             assert_eq!(Preset::parse(spelling).map(|p| p.name), Some(name), "{spelling}");
         }
@@ -412,5 +482,22 @@ mod tests {
         assert!(g[0] < portra.gamma[0] && g[1] == portra.gamma[1] && g[2] > portra.gamma[2], "{g:?}");
         let mono = Preset::parse("monochrome").unwrap();
         assert_eq!(mono.scan_gamma(), mono.gamma);
+    }
+
+    #[test]
+    fn push_adds_contrast_and_colour_and_monochrome_stays_grey() {
+        let portra = Preset::parse("Portra 800").unwrap();
+        let box_speed = portra.params(&Sliders::default());
+        let pushed = portra.params(&Sliders { push: 2.0, ..Sliders::default() });
+        assert!(pushed.contrast > box_speed.contrast && pushed.saturation > box_speed.saturation);
+        let wild = portra.params(&Sliders { push: f32::NAN, ..Sliders::default() });
+        assert_eq!(wild.contrast, box_speed.contrast);
+        for name in ["HP5 Plus", "Tri X 400"] {
+            let p = Preset::parse(name).unwrap();
+            assert!(p.monochrome && p.base[0] == p.base[1] && p.base[1] == p.base[2], "{name}");
+            assert_eq!(p.params(&Sliders { push: 3.0, ..Sliders::default() }).saturation, 0.0, "{name}");
+        }
+        // Tungsten film under its own light needs no warmth from the recipe.
+        assert!(Preset::parse("CineStill 800").unwrap().temp <= 0.0);
     }
 }

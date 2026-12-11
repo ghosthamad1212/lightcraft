@@ -60,6 +60,7 @@ pub fn params(n: &Negative) -> (Params, Analysis) {
         temp: f(n.temp),
         tint: f(n.tint),
         saturation: f(n.saturation),
+        push: f(n.push),
     };
     let mut p = preset.params(&sliders);
     let picked = if n.advanced { n.base.map(f32x3) } else { None };
