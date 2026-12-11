@@ -498,6 +498,7 @@ mod tests {
             lows_range: f64::INFINITY,
             soft_highs: f64::NAN,
             soft_lows: 1e9,
+            push: f64::NEG_INFINITY,
         };
         apply(&mut img, &DevelopSettings { negative, ..DevelopSettings::default() });
         assert!(img.data.iter().flatten().all(|v| v.is_finite()), "{:?}", &img.data[..6]);
