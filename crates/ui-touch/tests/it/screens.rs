@@ -49,10 +49,14 @@ fn picked_files_join_the_library_and_fill_the_grid() {
     assert_eq!(paths.len(), 4, "demo photos written");
     let lib = scratch("picked-lib");
     let mut phone = Phone::new(disk_session(&lib));
-    let added = phone.app.import_paths(&paths, phone.time);
-    assert_eq!(added, paths.len());
-    assert!(phone.app.notice().is_some_and(|n| n.contains('4')));
+    let ctx = phone.view.ctx.clone();
+    phone.app.import_paths(&paths, &ctx);
+    // the call returns at once: the files are read on the import's thread, not the UI's
+    assert!(phone.app.photos().is_empty());
+    assert!(phone.app.importing().is_some());
     phone.settle();
+    assert_eq!(phone.app.photos().len(), paths.len());
+    assert!(phone.app.notice().is_some_and(|n| n.contains('4')), "{:?}", phone.app.notice());
     assert!(!phone.shows("No photos yet"));
     assert!(phone.app.texture_bytes() > 0, "thumbnails arrived");
 }
@@ -63,8 +67,9 @@ fn an_unreadable_file_is_reported_not_added() {
     let bad = files.join("not-a-photo.jpg");
     let _ = std::fs::write(&bad, b"this is text");
     let mut phone = Phone::new(disk_session(&scratch("unreadable-lib")));
-    let added = phone.app.import_paths(&[bad], phone.time);
-    assert_eq!(added, 0);
+    let ctx = phone.view.ctx.clone();
+    phone.app.import_paths(&[bad], &ctx);
+    phone.settle();
     assert!(phone.app.photos().is_empty());
     assert!(phone.app.notice().is_some(), "the person is told");
 }
@@ -195,7 +200,9 @@ fn pausing_saves_the_library_so_a_killed_app_keeps_its_photos() {
     let lib = scratch("pause-lib");
     {
         let mut phone = Phone::new(disk_session(&lib));
-        phone.app.import_paths(&paths, phone.time);
+        let ctx = phone.view.ctx.clone();
+        phone.app.import_paths(&paths, &ctx);
+        phone.settle();
         phone.app.on_pause();
         // never closed: as when the system ends a background app (which also frees its lock)
         phone.app.session.release_library_lock();

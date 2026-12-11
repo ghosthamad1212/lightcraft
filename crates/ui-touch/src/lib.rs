@@ -10,6 +10,7 @@
 #![forbid(unsafe_code)]
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
+mod importer;
 mod library;
 mod textures;
 mod viewer;
@@ -67,6 +68,9 @@ pub struct TouchApp {
     textures: textures::Textures,
     worker: worker::Worker,
     notice: Option<Notice>,
+    import: Option<importer::Import>,
+    /// Files waiting for the running import to finish.
+    queued: Vec<PathBuf>,
 }
 
 impl TouchApp {
@@ -82,6 +86,8 @@ impl TouchApp {
             textures: textures::Textures::default(),
             worker: worker::Worker::start(ctx.clone()),
             notice: None,
+            import: None,
+            queued: Vec::new(),
         }
     }
 
@@ -139,23 +145,47 @@ impl TouchApp {
     }
 
     /// Import photo files the host has put in the app's storage (after a pick, a share to the app,
-    /// or a drop on the desktop preview). Says how it went in a notice. Returns how many were added.
-    pub fn import_paths(&mut self, paths: &[PathBuf], now: f64) -> usize {
+    /// or a drop on the desktop preview). The files are read on a thread of their own and join the
+    /// library a batch at a time between frames; a notice says how it went once it is done. An
+    /// import already running finishes first: these files wait for it.
+    pub fn import_paths(&mut self, paths: &[PathBuf], ctx: &egui::Context) {
         if paths.is_empty() {
-            return 0;
+            return;
         }
-        let list: Vec<String> = paths.iter().map(|p| p.to_string_lossy().into_owned()).collect();
-        match self.session.execute("library.import", &json!({"paths": list})) {
-            Ok(report) => {
-                let added = report.get("imported").and_then(|v| v.as_array()).map_or(0, Vec::len);
-                self.say(dropped_photos_added(added), now);
-                added
-            }
-            Err(e) => {
-                self.say(dropped_import_failed(&e.to_string()), now);
-                0
-            }
+        self.queued.extend(paths.iter().cloned());
+        self.start_import(ctx);
+    }
+
+    fn start_import(&mut self, ctx: &egui::Context) {
+        if self.import.is_some() || self.queued.is_empty() {
+            return;
         }
+        let list: Vec<String> = self.queued.drain(..).map(|p| p.to_string_lossy().into_owned()).collect();
+        match importer::Import::start(&mut self.session, list, ctx) {
+            Ok(run) => self.import = Some(run),
+            Err(e) => self.say(dropped_import_failed(&e), ctx.input(|i| i.time)),
+        }
+    }
+
+    /// Files read and files found by the import running now.
+    pub fn importing(&self) -> Option<(usize, usize)> {
+        self.import.as_ref().map(|i| (i.done.load(std::sync::atomic::Ordering::Relaxed), i.total.load(std::sync::atomic::Ordering::Relaxed)))
+    }
+
+    /// Add what the import thread has readied; at its end, say how it went.
+    fn import_step(&mut self, ctx: &egui::Context, now: f64) {
+        let Some(run) = self.import.as_mut() else { return };
+        if let importer::Step::Running = run.step(&mut self.session) {
+            return;
+        }
+        let text = match (&run.error, run.added, run.failed) {
+            (Some(e), 0, _) => dropped_import_failed(e),
+            (_, 0, f) if f > 0 => dropped_import_failed(tr("the files are not photos LightCraft can read")),
+            (_, n, _) => dropped_photos_added(n),
+        };
+        self.import = None;
+        self.say(text, now);
+        self.start_import(ctx);
     }
 
     /// Ask the host for its photo picker; a host without one says why.
@@ -203,12 +233,13 @@ impl TouchApp {
 
     /// True while renders are queued or running.
     pub fn busy(&self) -> bool {
-        self.worker.busy()
+        self.import.is_some() || self.worker.busy()
     }
 
     /// Draw one frame into `ui`, which covers the whole screen.
     pub fn ui(&mut self, ui: &mut egui::Ui) {
         let now = ui.input(|i| i.time);
+        self.import_step(&ui.ctx().clone(), now);
         for (want, result) in self.worker.finished() {
             self.session.accept(&result);
             self.textures.receive(ui.ctx(), want, result);
@@ -229,6 +260,10 @@ impl TouchApp {
     }
 
     fn notice_ui(&mut self, ui: &mut egui::Ui, now: f64) {
+        if let Some((done, total)) = self.importing() {
+            let text = format!("{} {done} / {total}", tr("Importing"));
+            self.notice = Some(Notice { text, until: now + NOTICE_SECONDS });
+        }
         let Some(notice) = &self.notice else { return };
         if now > notice.until {
             self.notice = None;

@@ -9,10 +9,9 @@ struct Preview(TouchApp);
 
 impl eframe::App for Preview {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
-        let (dropped, now) = ui.input(|i| {
-            (i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).filter(|p| !p.as_os_str().is_empty()).collect::<Vec<_>>(), i.time)
-        });
-        self.0.import_paths(&dropped, now);
+        let dropped =
+            ui.input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).filter(|p| !p.as_os_str().is_empty()).collect::<Vec<_>>());
+        self.0.import_paths(&dropped, &ui.ctx().clone());
         self.0.ui(ui);
     }
 

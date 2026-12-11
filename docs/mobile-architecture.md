@@ -157,8 +157,10 @@ What this change verifies, and how:
   `ring` workaround above.
 - Headless screenshots at phone sizes from the CPU renderer.
 
-Known limits of this first slice: `library.import` runs on the UI thread, so a large pick of raw files
-pauses the screen until it is done (the engine's background import job is the fix); a zoomed photo
+Imports run as the desktop app's do: the engine's `ImportJob` reads the files on a thread of its own
+and each batch joins the library between frames through `library.import`, ending as one undo step.
+
+Known limit of this first slice: a zoomed photo
 is the screen-sized picture enlarged, so it softens past about 2× until the viewer asks the engine for
 the zoomed window (the desktop loupe already does).
 
