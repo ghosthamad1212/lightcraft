@@ -10,6 +10,7 @@
 #![forbid(unsafe_code)]
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
+mod editor;
 mod importer;
 mod library;
 mod textures;
@@ -23,6 +24,7 @@ use lightcraft_engine::catalog::PhotoId;
 use lightcraft_ui_egui::i18n::{dropped_import_failed, dropped_photos_added, tr};
 use serde_json::json;
 
+pub use editor::{Control, Editor, Tool};
 pub use viewer::Viewer;
 
 /// What only the platform can do. The shell implements it; the UI calls it.
@@ -65,6 +67,7 @@ pub struct TouchApp {
     host: Box<dyn Host>,
     screen: Screen,
     viewer: Viewer,
+    editor: Editor,
     textures: textures::Textures,
     worker: worker::Worker,
     notice: Option<Notice>,
@@ -83,6 +86,7 @@ impl TouchApp {
             host,
             screen: Screen::Library,
             viewer: Viewer::default(),
+            editor: Editor::default(),
             textures: textures::Textures::default(),
             worker: worker::Worker::start(ctx.clone()),
             notice: None,
@@ -120,7 +124,26 @@ impl TouchApp {
 
     /// Back to the library.
     pub fn close_viewer(&mut self) {
+        self.end_drag();
         self.screen = Screen::Library;
+    }
+
+    /// A slider drag still open (the photo changed under it, or the viewer closed) ends as it is.
+    fn end_drag(&mut self) {
+        if self.editor.dragging.take().is_some()
+            && let Err(e) = self.session.execute("develop.endInteraction", &json!({}))
+        {
+            log::warn!("touch: ending a slider drag: {e}");
+        }
+    }
+
+    /// Undo or redo the last edit (`edit.undo` / `edit.redo`).
+    pub fn undo(&mut self, redo: bool) {
+        self.end_drag();
+        let command = if redo { "edit.redo" } else { "edit.undo" };
+        if let Err(e) = self.session.execute(command, &json!({})) {
+            log::info!("touch: {command}: {e}");
+        }
     }
 
     /// Show the photo `step` places away in the viewer (negative: earlier). Stays put at either end.
@@ -129,6 +152,7 @@ impl TouchApp {
         let n = self.photos().len();
         let next = i.saturating_add_signed(step).min(n.saturating_sub(1));
         if next != i {
+            self.end_drag();
             self.viewer.reset();
             self.screen = Screen::Viewer(next);
             self.select(next);
@@ -278,6 +302,12 @@ impl TouchApp {
         ui.painter().galley(rect.min + egui::vec2(16.0, 10.0), galley, t.text);
         ui.ctx().request_repaint_after(std::time::Duration::from_secs_f64((notice.until - now).max(0.0)));
     }
+}
+
+/// Which edit photo `id` is at: its develop settings are replaced (a new `Arc`) by every change,
+/// edit, undo or redo, so their address tells one edit from the next while the photo keeps them.
+pub fn edit_of(s: &Session, id: PhotoId) -> u64 {
+    s.catalog.photo(id).map_or(0, |p| std::sync::Arc::as_ptr(&p.develop) as usize as u64)
 }
 
 /// The smallest side of anything a finger has to hit, in points (Apple's and Google's guidance

@@ -18,6 +18,8 @@ struct Held {
     texture: egui::TextureHandle,
     size: [usize; 2],
     drawn: u64,
+    /// When it arrived: the newest picture of a photo is the one to show while another is on its way.
+    arrived: u64,
 }
 
 impl Held {
@@ -38,6 +40,7 @@ pub struct Picture {
 pub struct Textures {
     held: HashMap<Want, Held>,
     frame: u64,
+    arrivals: u64,
 }
 
 impl Textures {
@@ -53,7 +56,12 @@ impl Textures {
         let size = [image.width, image.height];
         let pixels = egui::ColorImage::from_rgba_unmultiplied(size, image.data.as_flattened());
         let texture = ctx.load_texture(format!("touch-{}-{}x{}", want.photo, want.width, want.height), pixels, egui::TextureOptions::LINEAR);
-        self.held.insert(want, Held { texture, size, drawn: self.frame });
+        // the same view of an earlier edit is stale now
+        self.held.retain(|w, _| {
+            !(w.photo == want.photo && w.width == want.width && w.height == want.height && w.before == want.before && w.edit != want.edit)
+        });
+        self.arrivals += 1;
+        self.held.insert(want, Held { texture, size, drawn: self.frame, arrived: self.arrivals });
     }
 
     /// The picture for `want`, if it has arrived; marks it drawn this frame.
@@ -65,10 +73,11 @@ impl Textures {
         })
     }
 
-    /// The largest picture of `photo` there is, whatever it was asked for: what the viewer shows
-    /// until the screen-sized one arrives.
-    pub fn best(&mut self, photo: u64) -> Option<Picture> {
-        let want = self.held.keys().filter(|w| w.photo == photo).max_by_key(|w| w.width * w.height).copied()?;
+    /// The newest picture of `photo` (`before`: of its unedited look) there is, whatever size it
+    /// was asked for: what shows until the one asked for arrives (a thumbnail before the
+    /// screen-sized picture, a slider drag's draft before the finished render).
+    pub fn best(&mut self, photo: u64, before: bool) -> Option<Picture> {
+        let want = self.held.iter().filter(|(w, _)| w.photo == photo && w.before == before).max_by_key(|(_, h)| h.arrived).map(|(w, _)| *w)?;
         self.get(&want)
     }
 

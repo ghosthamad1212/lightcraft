@@ -1,5 +1,6 @@
 //! The touch UI driven headlessly, frame by frame, with real engine sessions.
 
+mod editing;
 mod screens;
 
 use std::path::{Path, PathBuf};

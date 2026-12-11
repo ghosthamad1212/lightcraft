@@ -17,6 +17,17 @@ pub struct Want {
     /// The box the picture was asked to fit, in pixels.
     pub width: usize,
     pub height: usize,
+    /// Which edit of the photo it shows ([`crate::edit_of`]): a picture of an older edit is stale.
+    pub edit: u64,
+    /// The photo as it was before any edit (the Before view).
+    pub before: bool,
+}
+
+impl Want {
+    /// The same picture of the photo, whatever edit it shows.
+    fn same_view(&self, other: &Want) -> bool {
+        self.photo == other.photo && self.width == other.width && self.height == other.height && self.before == other.before
+    }
 }
 
 #[derive(Default)]
@@ -60,6 +71,15 @@ impl Worker {
         }
         let (lock, wake) = &*self.queue;
         if let Ok(mut q) = lock.lock() {
+            // a render of an earlier edit that hasn't started is no longer wanted (a slider drag asks every frame)
+            let asked = &mut self.asked;
+            q.jobs.retain(|(w, _)| {
+                let stale = w.same_view(&want) && w.edit != want.edit;
+                if stale {
+                    asked.remove(w);
+                }
+                !stale
+            });
             q.jobs.push((want, job));
             wake.notify_one();
         }

@@ -75,54 +75,79 @@ pub fn fitted(size: egui::Vec2, screen: egui::Rect, zoom: f32, centre: egui::Pos
     egui::Rect::from_center_size(centre, size * scale)
 }
 
+/// Which picture of a photo to draw: the fit box in pixels, its unedited look or its edit, and
+/// whether a draft will do (a slider is moving).
+#[derive(Clone, Copy)]
+struct Look {
+    fit: [usize; 2],
+    before: bool,
+    draft: bool,
+}
+
+/// A slider drag renders at this share of the screen's pixels in each direction: a quarter of the
+/// work, and the finished render follows when the finger lifts.
+const DRAFT_SCALE: f32 = 0.5;
+
 impl TouchApp {
     pub(crate) fn viewer_ui(&mut self, ui: &mut egui::Ui, photos: &[PhotoId], index: usize) {
         let screen = ui.max_rect();
         ui.painter().rect_filled(screen, 0.0, egui::Color32::BLACK);
+        // the photo keeps the part of the screen the editor's controls leave
+        let area = egui::Rect::from_min_max(screen.min, egui::pos2(screen.right(), screen.bottom() - self.editor_height()));
         let ppp = ui.ctx().pixels_per_point();
-        let fit = [(screen.width() * ppp).ceil() as usize, (screen.height() * ppp).ceil() as usize];
-        self.gestures(ui, screen);
-        let centre = screen.center() + self.viewer.pan + egui::vec2(self.viewer.swipe, 0.0);
-        let shown = self.draw_photo(ui, screen, photos[index], fit, centre, self.viewer.zoom);
+        let fit = [(area.width() * ppp).ceil() as usize, (area.height() * ppp).ceil() as usize];
+        let look = Look { fit, before: self.editor.before, draft: self.editor.dragging.is_some() };
+        self.gestures(ui, area);
+        let centre = area.center() + self.viewer.pan + egui::vec2(self.viewer.swipe, 0.0);
+        let shown = self.draw_photo(ui, area, photos[index], look, centre, self.viewer.zoom);
         if let Some(size) = shown {
-            self.viewer.clamp_pan(size, screen.size());
+            self.viewer.clamp_pan(size, area.size());
         }
-        let step = screen.width() + GAP;
+        let step = area.width() + GAP;
         let neighbours = [(index.checked_sub(1), -step), (index.checked_add(1).filter(|&i| i < photos.len()), step)];
+        let plain = Look { fit, before: false, draft: false };
         for (i, dx) in neighbours {
             let Some(i) = i else { continue };
-            let c = screen.center() + egui::vec2(self.viewer.swipe + dx, 0.0);
+            let c = area.center() + egui::vec2(self.viewer.swipe + dx, 0.0);
             // drawn only while a swipe shows them; asked for once the current photo is in
             if self.viewer.swipe != 0.0 {
-                self.draw_photo(ui, screen, photos[i], fit, c, 1.0);
-            } else if shown.is_some() {
-                self.ensure(photos[i], fit);
+                self.draw_photo(ui, area, photos[i], plain, c, 1.0);
+            } else if shown.is_some() && !look.draft {
+                self.ensure(photos[i], plain);
             }
         }
+        self.editor_ui(ui, screen, photos[index]);
         if self.viewer.chrome {
             self.viewer_bar(ui, screen, photos[index], index, photos.len());
         }
     }
 
-    /// Ask for `id`'s screen-sized picture unless it is here or on its way.
-    fn ensure(&mut self, id: PhotoId, fit: [usize; 2]) {
-        let want = Want { photo: id.0, width: fit[0], height: fit[1] };
+    /// The picture `look` asks for of `id`.
+    fn want(&self, id: PhotoId, look: Look) -> Want {
+        let [w, h] = if look.draft { look.fit.map(|n| ((n as f32 * DRAFT_SCALE) as usize).max(1)) } else { look.fit };
+        Want { photo: id.0, width: w, height: h, edit: if look.before { 0 } else { crate::edit_of(&self.session, id) }, before: look.before }
+    }
+
+    /// Ask for the picture `look` asks for unless it is here or on its way.
+    fn ensure(&mut self, id: PhotoId, look: Look) {
+        let want = self.want(id, look);
         if self.textures.get(&want).is_none()
             && !self.worker.asked(&want)
-            && let Some(job) = self.session.render_job(id, fit[0], fit[1], false, true)
+            && let Some(job) = self.session.render_job(id, want.width, want.height, look.before, true)
         {
-            self.worker.ask(want, job);
+            self.worker.ask(want, if look.draft { job.draft() } else { job });
         }
     }
 
-    /// Draw `id` centred on `centre`; the best picture there is until the screen-sized one arrives.
+    /// Draw `id` centred on `centre`; the newest picture there is until the one asked for arrives.
     /// Returns the size it was drawn at, in points.
-    fn draw_photo(&mut self, ui: &egui::Ui, screen: egui::Rect, id: PhotoId, fit: [usize; 2], centre: egui::Pos2, zoom: f32) -> Option<egui::Vec2> {
-        self.ensure(id, fit);
-        let picture = self.textures.get(&Want { photo: id.0, width: fit[0], height: fit[1] }).or_else(|| self.textures.best(id.0))?;
-        let rect = fitted(picture.size, screen, zoom, centre);
+    fn draw_photo(&mut self, ui: &egui::Ui, area: egui::Rect, id: PhotoId, look: Look, centre: egui::Pos2, zoom: f32) -> Option<egui::Vec2> {
+        self.ensure(id, look);
+        let want = self.want(id, look);
+        let picture = self.textures.get(&want).or_else(|| self.textures.best(id.0, look.before))?;
+        let rect = fitted(picture.size, area, zoom, centre);
         let uv = egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1.0, 1.0));
-        ui.painter().with_clip_rect(screen).image(picture.id, rect, uv, egui::Color32::WHITE);
+        ui.painter().with_clip_rect(area).image(picture.id, rect, uv, egui::Color32::WHITE);
         Some(rect.size())
     }
 
@@ -186,6 +211,16 @@ impl TouchApp {
         let label = format!("‹ {}", tr("Library"));
         if ui.put(back, egui::Button::new(egui::RichText::new(label).font(t.font(17.0)).color(t.text)).frame(false)).clicked() {
             self.close_viewer();
+        }
+        // Undo and Redo, at the right
+        let can = [!self.session.undo.is_empty(), !self.session.redo.is_empty()];
+        for (k, (text, redo)) in [(tr("Undo"), false), (tr("Redo"), true)].into_iter().enumerate() {
+            let rect = egui::Rect::from_min_size(egui::pos2(bar.right() - 4.0 - (2 - k) as f32 * 64.0, bar.top() + 4.0), egui::vec2(64.0, HIT));
+            let colour = if can[k] { t.text } else { t.text_disabled };
+            let button = egui::Button::new(egui::RichText::new(text).font(t.font(15.0)).color(colour)).frame(false);
+            if ui.add_enabled_ui(can[k], |ui| ui.put(rect, button)).inner.clicked() {
+                self.undo(redo);
+            }
         }
         let name = self.session.catalog.photo(id).map(|p| p.file_name.clone()).unwrap_or_default();
         ui.painter().text(bar.center() - egui::vec2(0.0, 8.0), egui::Align2::CENTER_CENTER, name, t.semibold(15.0), t.text);

@@ -142,7 +142,7 @@ pipeline · gpu · catalog · raw · codecs …  (unchanged)
 |---|---|---|
 | 1. Audit | This page | done |
 | 2. Foundation | `ui-touch`: library grid, import through the host, viewer with swipe, zoom and pan, lifecycle hooks; desktop runner for development; mobile shell | `ui-touch` and the desktop runner in this change. Shell: adopt #818's |
-| 3. Core editing | Light and Color sliders through `develop.set`, before and after, undo and redo through `history.*` | next |
+| 3. Core editing | Light, Color and Effects sliders through `develop.set` inside `develop.beginInteraction` / `endInteraction` (one drag, one undo step), a draft render while a finger moves, Before held down, Undo and Redo (`edit.undo` / `edit.redo`) | in this change; tone curves, colour grading and the colour mixer are Phase 4 |
 | 4. Professional tools | Curves, color grading wheels, presets, crop, masks, raw specifics | |
 | 5. Export and performance | Full-resolution export to the share sheet, background work, memory caps, GPU on device, thermal state, device testing | |
 

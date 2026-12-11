@@ -1,6 +1,6 @@
 //! Screenshots of the touch UI at a phone's size, drawn by the CPU renderer (no window, no GPU):
 //! `cargo run -p lightcraft-ui-touch --example phone_snapshots -- OUT_DIR`. Writes the library grid,
-//! the viewer, and the viewer zoomed in, as PNG files.
+//! the viewer, the viewer zoomed in, and the Light sliders, as PNG files.
 
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
@@ -71,5 +71,11 @@ fn main() -> Result<(), String> {
     shot.frame(vec![press(false), egui::Event::PointerGone]);
     shot.settle();
     shot.save(out.join("viewer-zoomed.png"))?;
+    // the editor: Light open, after a little exposure and contrast
+    shot.app.open(3);
+    shot.app.toggle_tool(lightcraft_ui_touch::Tool::Light);
+    let _ = shot.app.session.execute("develop.set", &serde_json::json!({"values": {"light.exposure": 0.6, "light.contrast": 25}}));
+    shot.settle();
+    shot.save(out.join("editor-light.png"))?;
     Ok(())
 }

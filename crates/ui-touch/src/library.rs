@@ -85,8 +85,8 @@ impl TouchApp {
     }
 
     fn cell_ui(&mut self, ui: &egui::Ui, rect: egui::Rect, id: PhotoId, edge: usize, t: &Tokens) {
-        let want = Want { photo: id.0, width: edge, height: edge };
-        match self.textures.get(&want).or_else(|| self.textures.best(id.0)) {
+        let want = Want { photo: id.0, width: edge, height: edge, edit: crate::edit_of(&self.session, id), before: false };
+        match self.textures.get(&want).or_else(|| self.textures.best(id.0, false)) {
             Some(p) => {
                 // fill the square, cutting the longer side (a centred crop, as phone galleries do)
                 let aspect = p.size.x / p.size.y.max(1.0);
