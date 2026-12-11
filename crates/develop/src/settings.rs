@@ -344,6 +344,8 @@ pub struct Negative {
     pub lows_green: f64,
     pub lows_blue: f64,
     pub lows_range: f64,
+    /// Stops the film was pushed (positive) or pulled (negative) in development, −1..3.
+    pub push: f64,
     /// Tonal roll-off into white and into black, 0..100.
     pub soft_highs: f64,
     pub soft_lows: f64,
@@ -394,6 +396,7 @@ impl Default for Negative {
             lows_green: 0.0,
             lows_blue: 0.0,
             lows_range: 30.0,
+            push: 0.0,
             soft_highs: 0.0,
             soft_lows: 0.0,
         }
@@ -444,6 +447,7 @@ impl Negative {
         n.highs_range = fit(n.highs_range, 0.0, 100.0, 30.0);
         n.lows_range = fit(n.lows_range, 0.0, 100.0, 30.0);
         n.soft_highs = fit(n.soft_highs, 0.0, 100.0, 0.0);
+        n.push = fit(n.push, -1.0, 3.0, 0.0);
         n.soft_lows = fit(n.soft_lows, 0.0, 100.0, 0.0);
         n.presat = n.presat.map(|v| fit(v, 1.0, 5.0, 3.0));
         n.border = fit(n.border, 0.0, 45.0, 8.0);

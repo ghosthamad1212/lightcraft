@@ -315,6 +315,7 @@ controls! {
     "negative.fade" => negative.fade, "Fade", Negative, -100, 100, 0, 1, 0, Centered;
     "negative.glow" => negative.glow, "Glow", Negative, -100, 100, 0, 1, 0, Centered;
     "negative.range" => negative.range, "Dynamic Range", Negative, 1, 10, 3, 0.1, 1, Plain;
+    "negative.push" => negative.push, "Push / Pull", Negative, -1, 3, 0, 1, 0, Centered;
     "negative.softHighs" => negative.soft_highs, "Soft Highlights", Negative, 0, 100, 0, 1, 0, Plain;
     "negative.softLows" => negative.soft_lows, "Soft Shadows", Negative, 0, 100, 0, 1, 0, Plain;
     "negative.midsRed" => negative.mids_red, "Midtones Cyan / Red", Negative, -50, 50, 0, 1, 0, Gradient { from: "#30b8c0", to: "#d84040" };

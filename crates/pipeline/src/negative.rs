@@ -60,6 +60,7 @@ pub fn params(n: &Negative) -> (Params, Analysis) {
         temp: f(n.temp),
         tint: f(n.tint),
         saturation: f(n.saturation),
+        push: f(n.push),
     };
     let mut p = preset.params(&sliders);
     let picked = if n.advanced { n.base.map(f32x3) } else { None };
@@ -497,6 +498,7 @@ mod tests {
             lows_range: f64::INFINITY,
             soft_highs: f64::NAN,
             soft_lows: 1e9,
+            push: f64::NEG_INFINITY,
         };
         apply(&mut img, &DevelopSettings { negative, ..DevelopSettings::default() });
         assert!(img.data.iter().flatten().all(|v| v.is_finite()), "{:?}", &img.data[..6]);
