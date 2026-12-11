@@ -205,3 +205,26 @@ fn a_recipe_can_reset_a_negative_slider() {
     let p = s.presets.iter().find(|p| p.id == id).unwrap();
     assert_eq!(p.settings, json!({"negative": {"exposure": 0.0}}));
 }
+
+#[test]
+fn convert_roll_converts_every_selected_frame_in_one_undo_step() {
+    let mut s = Session::with_demo();
+    let ids: Vec<u64> = s.visible().iter().take(3).map(|p| p.0).collect();
+    assert!(ids.len() >= 2, "the demo has several photos");
+    s.execute("library.select", &json!({"ids": [ids[0]], "active": ids[0]})).unwrap();
+    s.execute("develop.negative", &json!({"preset": "portra400"})).unwrap();
+    let r = s.execute("develop.negativeRoll", &json!({"ids": ids})).unwrap();
+    assert_eq!(r["converted"], ids.len(), "{r}");
+    assert_eq!(r["failed"], json!([]), "{r}");
+    for id in &ids {
+        let n = s.develop_of(lightcraft_catalog::PhotoId(*id)).unwrap().negative.clone();
+        assert!(n.enabled && n.measured.is_some(), "frame {id} converted and measured");
+        assert_eq!(n.preset, "Portra 400", "the roll shares the active frame's film");
+    }
+    s.execute("edit.undo", &json!({})).unwrap();
+    // one undo put every other frame back; the first keeps its own earlier conversion
+    for id in &ids[1..] {
+        assert!(!s.develop_of(lightcraft_catalog::PhotoId(*id)).unwrap().negative.enabled, "frame {id} unconverted by one undo");
+    }
+    assert!(s.execute("develop.negativeRoll", &json!({"ids": ids, "border": 90})).is_err());
+}

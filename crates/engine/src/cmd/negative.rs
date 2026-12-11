@@ -138,6 +138,60 @@ pub fn specs() -> Vec<CommandSpec> {
             }
         ),
         cmd!(
+            "develop.negativeRoll",
+            "Convert Roll",
+            [],
+            None,
+            "{ids?: [photo] (default the selection), border?: 0..45 (% of each edge, default 8), preset?: film preset name} — converts every frame in one step: each frame is measured on its own scan, and takes the film choices (preset, tone, look, white balance, sliders, picked film base) of the active photo when that is converted; undone in one step → {converted, failed: [{id, error}]}",
+            has_active,
+            |s, p| {
+                let c = "develop.negativeRoll";
+                let ids = s.targets(p)?;
+                if ids.is_empty() {
+                    return Err(bad(c, "no photos to convert"));
+                }
+                let border = match p.get("border") {
+                    None | Some(Value::Null) => DEFAULT_BORDER,
+                    Some(v) => match v.as_f64() {
+                        Some(b) if b.is_finite() && (0.0..=45.0).contains(&b) => b / 100.0,
+                        _ => return Err(bad(c, "`border` must be a number from 0 to 45 (%)")),
+                    },
+                };
+                let preset = match str_param(p, "preset") {
+                    Some(name) => Some(Preset::parse(name).ok_or_else(|| bad(c, format!("unknown film preset `{name}`")))?.name),
+                    None if p.get("preset").is_some_and(|v| !v.is_null()) => return Err(bad(c, "`preset` must be a name")),
+                    None => None,
+                };
+                // the film choices the roll shares: the active photo's when it is converted
+                let template = s.active().and_then(|a| s.develop_of(a)).map(|d| d.negative.clone()).filter(|n| n.enabled).unwrap_or_default();
+                let before = s.commits();
+                let (mut converted, mut failed) = (0usize, Vec::new());
+                for id in ids {
+                    let step = (|| -> Result<()> {
+                        let measured = measure(s, id, border, c)?;
+                        let mut d = (*s.develop_of(id).unwrap_or_default()).clone();
+                        let mut n = template.clone();
+                        n.enabled = true;
+                        n.measured = Some(measured);
+                        if let Some(name) = preset {
+                            n.preset = name.to_string();
+                        }
+                        // a picked gray point belongs to one frame's scene; the film base belongs to the roll
+                        n.gray = None;
+                        d.negative = n;
+                        s.set_develop(id, d, "Convert Negative")
+                    })();
+                    match step {
+                        Ok(()) => converted += 1,
+                        Err(e) => failed.push(json!({"id": id.0, "error": e.to_string()})),
+                    }
+                }
+                let steps = (s.commits() - before) as usize;
+                s.merge_undo(steps, "Convert Roll");
+                Ok(json!({"converted": converted, "failed": failed}))
+            }
+        ),
+        cmd!(
             "develop.negativePick",
             "Film Base Selector",
             [],
