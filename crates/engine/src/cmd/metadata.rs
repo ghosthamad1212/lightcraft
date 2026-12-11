@@ -167,6 +167,67 @@ fn apply(s: &mut Session, p: &Value) -> Result<Value> {
     s.execute("photo.setMeta", &Value::Object(params))
 }
 
+/// `photo.setFilm`: the named film fields on every target photo, one undo step.
+fn set_film(s: &mut Session, p: &Value) -> Result<Value> {
+    let c = "photo.setFilm";
+    let text = |key: &str| -> Result<Option<String>> {
+        match p.get(key) {
+            None | Some(Value::Null) => Ok(None),
+            Some(Value::String(v)) => Ok(Some(v.trim().to_string())),
+            Some(v) => Err(super::bad(c, format!("`{key}` must be text, not {v}"))),
+        }
+    };
+    let (stock, camera, lens, lab, roll, frame) = (text("stock")?, text("camera")?, text("lens")?, text("lab")?, text("roll")?, text("frame")?);
+    let rated_iso = match p.get("ratedIso") {
+        None => None,
+        Some(Value::Null) => Some(None),
+        Some(v) => Some(Some(
+            v.as_u64().filter(|n| (1..=1_000_000).contains(n)).ok_or_else(|| super::bad(c, "`ratedIso` must be a whole number from 1"))? as u32,
+        )),
+    };
+    let push = match p.get("push") {
+        None => None,
+        Some(Value::Null) => Some(None),
+        Some(v) => Some(Some(
+            v.as_f64().filter(|x| x.is_finite() && (-3.0..=5.0).contains(x)).ok_or_else(|| super::bad(c, "`push` must be stops from -3 to 5"))?
+                as f32,
+        )),
+    };
+    let ids = s.targets(p)?;
+    let ops: Vec<lightcraft_catalog::Op> = ids
+        .iter()
+        .filter_map(|id| {
+            let ph = s.catalog.photo(*id)?;
+            let mut meta = ph.meta.clone();
+            let f = &mut meta.film;
+            for (field, v) in [
+                (&mut f.stock, &stock),
+                (&mut f.camera, &camera),
+                (&mut f.lens, &lens),
+                (&mut f.lab, &lab),
+                (&mut f.roll, &roll),
+                (&mut f.frame, &frame),
+            ] {
+                if let Some(v) = v {
+                    field.clone_from(v);
+                }
+            }
+            if let Some(v) = rated_iso {
+                f.rated_iso = v;
+            }
+            if let Some(v) = push {
+                f.push = v;
+            }
+            (meta != ph.meta).then(|| lightcraft_catalog::Op::SetMeta { id: *id, meta: Box::new(meta) })
+        })
+        .collect();
+    let n = ops.len();
+    if n > 0 {
+        s.commit("Film Details", lightcraft_catalog::Op::Batch { ops })?;
+    }
+    Ok(json!({"changed": n}))
+}
+
 pub fn specs() -> Vec<CommandSpec> {
     vec![
         cmd!(read "metadata.presets", "Metadata Presets", [], None, "{} → [{name, fields}]", always, |s, _| Ok(list(s))),
@@ -178,6 +239,15 @@ pub fn specs() -> Vec<CommandSpec> {
             "{name, fields?: {copyright?, copyrightStatus?: unknown|copyrighted|publicDomain, usageTerms?, copyrightUrl?, creator?, title?, caption?, location?, city?, state?, country?, keywords?: [..]}, only?: [field] (from the active photo when `fields` is absent; default the copyright fields, creator, place)} — adds or replaces",
             always,
             save
+        ),
+        cmd!(
+            "photo.setFilm",
+            "Film Details",
+            [],
+            None,
+            "{ids?, stock?, camera?, lens?, lab?, roll?, frame?: text (\"\" clears), ratedIso?: whole number or null, push?: stops −3..5 or null} — what a scanned film photo was shot on, kept apart from the camera that digitised it; export writes the film camera, lens and rated speed in place of the digitiser's (kept as `digitizedWith`) and the rest as film fields; one undo step → {changed}",
+            super::has_selection,
+            set_film
         ),
         cmd!("metadata.deletePreset", "Delete Metadata Preset", [], None, "{name}", always, delete),
         cmd!(

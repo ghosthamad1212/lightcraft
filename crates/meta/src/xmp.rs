@@ -69,8 +69,9 @@ pub fn parse_xmp(s: &str) -> Result<XmpData, XmpError> {
 }
 
 pub fn write_xmp(meta: &Metadata, lc_settings: Option<&str>) -> String {
-    let settings = lc_settings.map(|s| [("settings", s)]);
-    write_xmp_lc(meta, settings.as_ref().map_or(&[], |a| a.as_slice()))
+    let mut lc: Vec<(&str, &str)> = lc_settings.map(|s| ("settings", s)).into_iter().collect();
+    lc.extend(meta.film.iter().map(|(k, v)| (k.as_str(), v.as_str())));
+    write_xmp_lc(meta, &lc)
 }
 
 pub fn write_xmp_lc(meta: &Metadata, lc: &[(&str, &str)]) -> String {

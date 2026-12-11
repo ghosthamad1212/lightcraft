@@ -167,6 +167,11 @@ pub struct Metadata {
     /// Where the camera focused, from its maker notes ([`focus`]; Sony only for now), on the upright photo.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub focus: Option<FocusPoint>,
+    /// A film photo's own details (stock, film camera, rated speed, push, lab, roll, frame, and
+    /// the camera or scanner that digitised it), written to XMP as `lc:` properties under these
+    /// names; neither Exif nor IPTC has fields for them. Export only: never read back.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub film: Vec<(String, String)>,
 }
 
 macro_rules! fill {
