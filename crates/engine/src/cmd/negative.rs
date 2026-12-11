@@ -52,16 +52,33 @@ fn framed(src: &lightcraft_raster::Rgb32f, d: &DevelopSettings) -> lightcraft_ra
     if x1 > x0 && y1 > y0 { o.crop(x0, y0, x1 - x0, y1 - y0) } else { o }
 }
 
-/// The measurement samples of photo `id` inside its crop, with the options `n` stores.
-fn samples(s: &mut Session, id: crate::PhotoId, n: &Negative, c: &str) -> Result<lightcraft_pipeline::negative::film::Samples> {
-    let src = s.source_now(id, SCAN).map_err(|e| bad(c, e))?;
-    let d = s.develop_of(id).unwrap_or_default();
-    samples_of(&src, &d, n, c)
+/// The scan space photo `id` converts in ([`lightcraft_develop::Negative::scan_space`]): the
+/// camera's own channels for a raw file with a colour matrix. Read after its source is loaded.
+fn scan_space(s: &Session, id: crate::PhotoId) -> Option<[[f64; 3]; 3]> {
+    lightcraft_pipeline::negative::scan_space_of(&s.source_info(id))
 }
 
-fn samples_of(src: &lightcraft_raster::Rgb32f, d: &DevelopSettings, n: &Negative, c: &str) -> Result<lightcraft_pipeline::negative::film::Samples> {
+/// A scan space ([`lightcraft_develop::Negative::scan_space`]).
+type Space = Option<[[f64; 3]; 3]>;
+
+/// The measurement samples of photo `id` inside its crop, with the options `n` stores, and the
+/// scan space they are in.
+fn samples(s: &mut Session, id: crate::PhotoId, n: &Negative, c: &str) -> Result<(lightcraft_pipeline::negative::film::Samples, Space)> {
+    let src = s.source_now(id, SCAN).map_err(|e| bad(c, e))?;
+    let space = scan_space(s, id);
+    let d = s.develop_of(id).unwrap_or_default();
+    Ok((samples_of(&src, &d, n, space, c)?, space))
+}
+
+fn samples_of(
+    src: &lightcraft_raster::Rgb32f,
+    d: &DevelopSettings,
+    n: &Negative,
+    space: Space,
+    c: &str,
+) -> Result<lightcraft_pipeline::negative::film::Samples> {
     let o = lightcraft_pipeline::negative::measure_options(n);
-    lightcraft_pipeline::negative::samples(&framed(src, d), &o).map_err(|e| bad(c, e))
+    lightcraft_pipeline::negative::samples_in(&framed(src, d), &o, space).map_err(|e| bad(c, e))
 }
 
 /// Measures one scan alone with the options `n` stores.
@@ -192,8 +209,8 @@ pub fn specs() -> Vec<CommandSpec> {
                 choices.apply(&mut next);
                 let measuring = remeasure || (on && current.measured.is_none()) || (current.measured.is_some() && choices.remeasures(&current));
                 let measured = if measuring {
-                    let smp = samples(s, id, &next, c)?;
-                    Some(measure_one(&smp, &next, c)?)
+                    let (smp, space) = samples(s, id, &next, c)?;
+                    Some((measure_one(&smp, &next, c)?, space))
                 } else {
                     None
                 };
@@ -209,8 +226,15 @@ pub fn specs() -> Vec<CommandSpec> {
                         n.gray = None;
                         n.gray2 = None;
                     }
-                    if measured.is_some() {
-                        n.measured = measured;
+                    if let Some((m, space)) = measured {
+                        if n.scan_space != space {
+                            // picked colours were read in the old space
+                            n.base = None;
+                            n.gray = None;
+                            n.gray2 = None;
+                        }
+                        n.measured = Some(m);
+                        n.scan_space = space;
                         // a frame measured alone is no longer part of a roll's measurement
                         n.roll.clear();
                     }
@@ -252,8 +276,11 @@ pub fn specs() -> Vec<CommandSpec> {
                 template.base = None;
                 template.gray = None;
                 let mut frames = Vec::with_capacity(ids.len());
+                let mut spaces = Vec::with_capacity(ids.len());
                 for id in &ids {
-                    frames.push(samples(s, *id, &template, c)?);
+                    let (smp, space) = samples(s, *id, &template, c)?;
+                    frames.push(smp);
+                    spaces.push(space);
                 }
                 let o = lightcraft_pipeline::negative::measure_options(&template);
                 let measured = roll::measure_roll(&frames, process, &o).map_err(|e| bad(c, e))?;
@@ -261,11 +288,12 @@ pub fn specs() -> Vec<CommandSpec> {
                 let mut report = Vec::with_capacity(ids.len());
                 let ops: Vec<Op> = ids
                     .iter()
-                    .zip(&measured)
-                    .filter_map(|(id, m)| {
+                    .zip(measured.iter().zip(&spaces))
+                    .filter_map(|(id, (m, space))| {
                         let mut d = (*s.develop_of(*id)?).clone();
                         d.negative = Negative {
                             measured: Some(lightcraft_pipeline::negative::stored(m)),
+                            scan_space: *space,
                             roll: if process == roll::Process::Frame { String::new() } else { process.name().to_string() },
                             ..template.clone()
                         };
@@ -322,9 +350,11 @@ pub fn specs() -> Vec<CommandSpec> {
                         }
                     }
                 }
-                let colour = lightcraft_pipeline::negative::scan_colour(acc);
+                // A measured conversion keeps the space it was measured in; a new one takes the source's.
+                let space = if d.negative.measured.is_some() { d.negative.scan_space } else { scan_space(s, id) };
+                let colour = lightcraft_pipeline::negative::scan_colour_in(acc, space);
                 let measured = if d.negative.measured.is_none() {
-                    let smp = samples_of(&src, &d, &d.negative, c)?;
+                    let smp = samples_of(&src, &d, &d.negative, space, c)?;
                     Some(measure_one(&smp, &d.negative, c)?)
                 } else {
                     None
@@ -336,6 +366,7 @@ pub fn specs() -> Vec<CommandSpec> {
                     n.advanced = true;
                     if measured.is_some() {
                         n.measured = measured;
+                        n.scan_space = space;
                     }
                     if target == 2 {
                         n.gray2 = Some(colour);

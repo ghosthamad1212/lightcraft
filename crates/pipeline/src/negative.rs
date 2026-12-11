@@ -2,10 +2,16 @@
 //! first thing the scene-linear stage does, so every later stage (white balance, tone, colour,
 //! masks) edits the positive.
 //!
-//! The film model works per channel on what the scanner saw, in the channels of the scan's own
-//! rendering: the source (linear Rec.2020) is taken to linear sRGB, converted, and taken back. The
-//! scan's measurement is part of the settings ([`Negative::measured`]), so a draft, a zoomed window
-//! and a full-size export all convert with the same numbers.
+//! The film model works per channel on what the scanner saw. For a raw scan with a camera colour
+//! matrix that is the camera's own white-balanced channels ([`scan_space_of`]): the source
+//! (linear Rec.2020) is taken back through the camera matrix, converted, and the positive goes
+//! through the camera matrix again. Mixing the channels with a matrix made for scene colours
+//! before the per-channel density maths bends neutrals into a cast that changes with tone; on the
+//! spectral film model (`lightcraft_film::spectral`) converting in the camera's channels halves
+//! that cast. Other sources, and edits measured before this, convert in linear sRGB. The scan's
+//! measurement and the space it was taken in are part of the settings ([`Negative::measured`],
+//! [`Negative::scan_space`]), so a draft, a zoomed window and a full-size export all convert with
+//! the same numbers.
 
 use lightcraft_color::{Mat3, REC2020, SRGB};
 use lightcraft_develop::{DevelopSettings, Negative, NegativeMeasurement};
@@ -23,6 +29,35 @@ fn to_srgb() -> Mat3 {
 
 fn to_rec2020() -> Mat3 {
     SRGB.to_space(&REC2020)
+}
+
+/// The scan space of a source, as a matrix from linear Rec.2020: the camera's white-balanced
+/// channels for a raw file developed with a colour matrix alone (the inverse of that matrix,
+/// [`crate::SourceInfo::develop_matrix`]), else `None` (linear sRGB).
+pub fn scan_space_of(info: &crate::SourceInfo) -> Option<[[f64; 3]; 3]> {
+    let m = info.develop_matrix?;
+    if !info.raw {
+        return None;
+    }
+    valid_space(Mat3(m).inverse()?.0)
+}
+
+/// `m` when it is a usable scan space: finite, invertible, and white (1, 1, 1 in Rec.2020) in the
+/// positive octant.
+fn valid_space(m: [[f64; 3]; 3]) -> Option<[[f64; 3]; 3]> {
+    let mat = Mat3(m);
+    let ok = m.iter().flatten().all(|v| v.is_finite()) && mat.inverse().is_some() && mat.apply([1.0; 3]).iter().all(|v| *v > 1e-3);
+    ok.then_some(m)
+}
+
+/// Rec.2020 → scan space and back for `n`.
+fn spaces(n: &Negative) -> (Mat3, Mat3) {
+    n.scan_space.and_then(valid_space).and_then(|m| Some((Mat3(m), Mat3(m).inverse()?))).unwrap_or_else(|| (to_srgb(), to_rec2020()))
+}
+
+/// Rec.2020 → the scan space `space` names (`None`: linear sRGB).
+fn into_space(space: Option<[[f64; 3]; 3]>) -> Mat3 {
+    space.and_then(valid_space).map_or_else(to_srgb, Mat3)
 }
 
 fn f32x3(v: [f64; 3]) -> [f32; 3] {
@@ -128,7 +163,7 @@ fn measurement_of(m: &NegativeMeasurement) -> Measurement {
     }
 }
 
-/// The converter of `n`, for linear sRGB samples.
+/// The converter of `n`, for linear samples in its scan space ([`Negative::scan_space`]).
 pub fn converter(n: &Negative) -> Converter {
     let n = &n.sanitized();
     let (p, a) = params(n);
@@ -154,7 +189,8 @@ pub fn apply(img: &mut Rgb32f, s: &DevelopSettings) {
         let c = converter(&s.negative);
         let mut tables = Box::new(Tables::blank());
         c.tables(&mut tables);
-        let (into, back) = (to_srgb().to_f32(), to_rec2020().to_f32());
+        let (into, back) = spaces(&s.negative);
+        let (into, back) = (into.to_f32(), back.to_f32());
         let mul = |m: &[[f32; 3]; 3], v: [f32; 3]| m.map(|r| r[0] * v[0] + r[1] * v[1] + r[2] * v[2]);
         let w = img.width;
         par_rows(&mut img.data, w, |_, row| {
@@ -175,7 +211,8 @@ pub fn pixel_converter(s: &DevelopSettings) -> impl Fn([f32; 3]) -> [f32; 3] + u
         c.tables(&mut tables);
         (c, tables)
     });
-    let (into, back) = (to_srgb().to_f32(), to_rec2020().to_f32());
+    let (into, back) = spaces(&s.negative);
+    let (into, back) = (into.to_f32(), back.to_f32());
     move |px| {
         let Some((c, tables)) = &on else { return px };
         let mul = |m: &[[f32; 3]; 3], v: [f32; 3]| m.map(|r| r[0] * v[0] + r[1] * v[1] + r[2] * v[2]);
@@ -197,7 +234,13 @@ pub fn positive<'a>(src: &'a Rgb32f, s: &DevelopSettings) -> std::borrow::Cow<'a
 
 /// The linear sRGB colour of a source pixel (linear Rec.2020), as the panel's picker stores it.
 pub fn scan_colour(rec2020: [f32; 3]) -> [f64; 3] {
-    to_srgb().apply(rec2020.map(f64::from)).map(|v| if v.is_finite() { v.clamp(0.0, 1.0) } else { 0.0 })
+    scan_colour_in(rec2020, None)
+}
+
+/// The colour of a source pixel (linear Rec.2020) in the scan space `space` ([`scan_space_of`];
+/// `None`: linear sRGB), as the panel's picker stores it.
+pub fn scan_colour_in(rec2020: [f32; 3], space: Option<[[f64; 3]; 3]>) -> [f64; 3] {
+    into_space(space).apply(rec2020.map(f64::from)).map(|v| if v.is_finite() { v.clamp(0.0, 1.0) } else { 0.0 })
 }
 
 /// The measurement options `n` stores: its border, clips and clip method.
@@ -213,13 +256,19 @@ pub fn measure_options(n: &Negative) -> MeasureOptions {
     }
 }
 
-/// The samples a measurement reads from `src` (linear Rec.2020, the whole scan).
+/// The samples a measurement reads from `src` (linear Rec.2020, the whole scan), in linear sRGB.
 pub fn samples(src: &Rgb32f, o: &MeasureOptions) -> Result<Samples, String> {
+    samples_in(src, o, None)
+}
+
+/// The samples a measurement reads from `src` (linear Rec.2020, the whole scan) in the scan space
+/// `space` ([`scan_space_of`]; `None`: linear sRGB).
+pub fn samples_in(src: &Rgb32f, o: &MeasureOptions, space: Option<[[f64; 3]; 3]>) -> Result<Samples, String> {
     use rayon::prelude::*;
     if !o.border.is_finite() || !(0.0..=0.45).contains(&o.border) {
         return Err(format!("the border must be between 0 and 0.45 of each edge, not {}", o.border));
     }
-    let m = to_srgb().to_f32();
+    let m = into_space(space).to_f32();
     let px: Vec<[f32; 3]> = src.data.par_iter().map(|v| m.map(|r| unit(r[0] * v[0] + r[1] * v[1] + r[2] * v[2]))).collect();
     lightcraft_film::measure::sample(&px, src.width, src.height, o)
 }
@@ -262,6 +311,68 @@ mod accuracy;
 mod tests {
     use super::*;
     use lightcraft_film::{RANGE_STOPS, film};
+
+    /// A grey ramp negative made in a camera's own channels (straight-line film, each channel its
+    /// own density range) and developed with `develop` (white-balanced camera RGB → Rec.2020), as
+    /// a raw decoder hands it over; the conversion measured and run in `space`. The largest
+    /// spread between the channels of the converted ramp.
+    fn ramp_cast(develop: [[f64; 3]; 3], space: Option<[[f64; 3]; 3]>) -> f32 {
+        let (w, h) = (120, 60);
+        let base = [0.55f32, 0.30, 0.16];
+        let stops = [4.5f32, 6.0, 6.8];
+        let m = Mat3(develop).to_f32();
+        let mut img = Rgb32f::new(w, h);
+        for y in 0..h {
+            for x in 0..w {
+                let inside = x >= w / 10 && x < w - w / 10 && y >= h / 10 && y < h - h / 10;
+                let s = (x as f32 / (w - 1) as f32 - 0.1).max(0.0) / 0.8;
+                let cam: [f32; 3] = core::array::from_fn(|ch| if inside { film::transmittance((s * stops[ch]).exp2(), base[ch]) } else { base[ch] });
+                img.data[y * w + x] = m.map(|r| r[0] * cam[0] + r[1] * cam[1] + r[2] * cam[2]);
+            }
+        }
+        let mut s = DevelopSettings::default();
+        s.negative.enabled = true;
+        s.negative.measured = Some(stored(
+            &lightcraft_film::measure::measure_samples(
+                &samples_in(&img, &measure_options(&s.negative), space).unwrap(),
+                None,
+                &measure_options(&s.negative),
+            )
+            .unwrap(),
+        ));
+        s.negative.scan_space = space;
+        s.negative.tone = "linear".into();
+        apply(&mut img, &s);
+        (w * 3 / 10..w * 8 / 10)
+            .map(|x| {
+                let p = to_srgb()
+                    .to_f32()
+                    .map(|r| r[0] * img.data[h / 2 * w + x][0] + r[1] * img.data[h / 2 * w + x][1] + r[2] * img.data[h / 2 * w + x][2]);
+                let p = p.map(|v| v.max(1e-4).powf(1.0 / 2.2));
+                p.iter().cloned().fold(f32::MIN, f32::max) - p.iter().cloned().fold(f32::MAX, f32::min)
+            })
+            .fold(0.0, f32::max)
+    }
+
+    #[test]
+    fn converting_in_the_camera_channels_keeps_a_grey_ramp_grey() {
+        // A camera matrix with the usual negative off-diagonals; rows sum to 1 (white stays white).
+        let develop = [[1.62, -0.48, -0.14], [-0.21, 1.52, -0.31], [0.02, -0.43, 1.41]];
+        let space = Mat3(develop).inverse().map(|m| m.0);
+        assert!(space.is_some() && valid_space(develop).is_some());
+        let mixed = ramp_cast(develop, None);
+        let native = ramp_cast(develop, space);
+        assert!(native < 0.02, "in the camera's channels the ramp stays grey: spread {native}");
+        assert!(mixed > native * 3.0, "after the camera matrix the ramp takes a cast that changes with tone: {mixed} vs {native}");
+    }
+
+    #[test]
+    fn an_unusable_scan_space_falls_back_to_srgb() {
+        for bad in [[[f64::NAN; 3]; 3], [[0.0; 3]; 3], [[1.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]]] {
+            let n = Negative { scan_space: Some(bad), ..Negative::default() };
+            assert_eq!(spaces(&n), (to_srgb(), to_rec2020()));
+        }
+    }
 
     const BASE: [f32; 3] = [0.6, 0.35, 0.15];
 
@@ -468,6 +579,7 @@ mod tests {
             base: Some([f64::NAN, -1.0, 1e30]),
             gray: Some([f64::NAN, 0.0, 9.0]),
             gray2: Some([0.5, f64::INFINITY, -1.0]),
+            scan_space: Some([[f64::NAN, 1e300, -1e300], [0.0; 3], [1.0, f64::INFINITY, 0.0]]),
             measured: Some(NegativeMeasurement {
                 base: [0.0; 3],
                 black: [f64::NAN; 3],

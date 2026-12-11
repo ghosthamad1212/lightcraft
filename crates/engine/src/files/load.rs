@@ -196,6 +196,10 @@ fn load_bytes_now(
         let hue_sat = camera_look.as_ref().and_then(|p| p.hue_sat.as_ref()).and_then(crate::camera_preview::HueSat::new);
         // A DNG's own profile look (hue/saturation map, look table), DNG spec chapter 6.
         let tables = lightcraft_raw::profile::ProfileTables::new(&raw.color.profile, lightcraft_raw::color::illuminant_weight(&raw.color, xy));
+        // the matrix the pixels were developed with (a generic one when the camera has none, with the look fitted
+        // to its JPEG on top), when no DNG look table bends it: inverting it gives back the white-balanced camera
+        // channels exactly. A fitted look's hue/saturation map stays on: it is gentle, the matrix mixes the channels.
+        let develop_matrix = tables.is_none().then(|| camera_look.as_ref().map(|p| p.matrix.mul(&t.matrix)).unwrap_or(t.matrix).0);
         let colour = CameraColourModel {
             wb: t.wb,
             matrix: camera_look.as_ref().map(|p| p.matrix.mul(&t.matrix)).unwrap_or(t.matrix),
@@ -277,6 +281,7 @@ fn load_bytes_now(
                 proraw,
                 // (the catalog knows the original's size: `media::source_info`)
                 native_long: None,
+                develop_matrix,
             },
             used_reduced,
         ));
