@@ -118,6 +118,19 @@ impl TouchApp {
         self.editor.tool = if self.editor.tool == Some(tool) { None } else { Some(tool) };
     }
 
+    /// Whether the active photo is converted as a film negative.
+    pub fn negative_on(&mut self) -> bool {
+        self.session.execute("develop.get", &json!({})).ok().and_then(|v| v["negative"]["enabled"].as_bool()).unwrap_or(false)
+    }
+
+    /// The one-tap Negative button: the engine measures the film base and the scan, removes the
+    /// mask, inverts and sets levels and colour balance, as one undo step. A second tap switches the
+    /// conversion off, again as one step.
+    pub fn toggle_negative(&mut self, now: f64) {
+        let on = !self.negative_on();
+        self.develop("develop.negative", json!({ "on": on }), now);
+    }
+
     /// The editor's state.
     pub fn editor(&self) -> &Editor {
         &self.editor
@@ -152,7 +165,7 @@ impl TouchApp {
     }
 
     fn toolbar(&mut self, ui: &mut egui::Ui, bar: egui::Rect, t: &Tokens) {
-        let n = Tool::ALL.len() + 1;
+        let n = Tool::ALL.len() + 2;
         let w = bar.width() / n as f32;
         for (k, tool) in Tool::ALL.into_iter().enumerate() {
             let rect = egui::Rect::from_min_size(egui::pos2(bar.left() + k as f32 * w, bar.top()), egui::vec2(w, BAR));
@@ -162,6 +175,14 @@ impl TouchApp {
             if ui.put(rect, button).clicked() {
                 self.toggle_tool(tool);
             }
+        }
+        // Negative: one tap converts a film scan, a second tap puts the scan back
+        let rect = egui::Rect::from_min_size(egui::pos2(bar.left() + (n - 2) as f32 * w, bar.top()), egui::vec2(w, BAR));
+        let on = self.negative_on();
+        let colour = if on { t.accent } else { t.text };
+        let button = egui::Button::new(egui::RichText::new(tr("Negative")).font(t.semibold(15.0)).color(colour)).frame(false).selected(on);
+        if ui.put(rect, button).clicked() {
+            self.toggle_negative(ui.input(|i| i.time));
         }
         // Before: the unedited photo while held
         let rect = egui::Rect::from_min_size(egui::pos2(bar.left() + (n - 1) as f32 * w, bar.top()), egui::vec2(w, BAR));

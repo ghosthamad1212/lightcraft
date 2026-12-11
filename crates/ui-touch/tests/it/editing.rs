@@ -4,9 +4,9 @@ use serde_json::json;
 
 use crate::{PHONE, Phone};
 
-/// The toolbar's buttons: Light, Color, Effects, Before, in four equal parts of the bottom bar.
+/// The toolbar's buttons: Light, Color, Effects, Negative, Before, in five equal parts of the bottom bar.
 fn toolbar(k: usize) -> egui::Pos2 {
-    egui::pos2(PHONE.x / 4.0 * (k as f32 + 0.5), PHONE.y - 28.0)
+    egui::pos2(PHONE.x / 5.0 * (k as f32 + 0.5), PHONE.y - 28.0)
 }
 
 /// The middle of slider row `k` of an open sheet of `rows` rows.
@@ -86,7 +86,7 @@ fn holding_before_shows_the_unedited_photo() {
     phone.app.session.execute("develop.set", &json!({"control": "light.exposure", "value": 2.0})).ok();
     phone.settle();
     let edited = brightness(&phone);
-    let at = toolbar(3);
+    let at = toolbar(4);
     let press = |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
     phone.frame(vec![egui::Event::PointerMoved(at), press(true)]);
     phone.settle();
@@ -97,4 +97,26 @@ fn holding_before_shows_the_unedited_photo() {
     phone.settle();
     assert!(!phone.app.editor().before);
     assert!(brightness(&phone) > unedited, "the edit is back on release");
+}
+
+fn is_negative(phone: &mut Phone) -> bool {
+    phone.app.session.execute("develop.get", &json!({})).ok().and_then(|v| v["negative"]["enabled"].as_bool()).unwrap_or(false)
+}
+
+#[test]
+fn one_tap_on_negative_converts_and_undo_puts_the_scan_back() {
+    let mut phone = opened();
+    assert!(!is_negative(&mut phone));
+    phone.tap(toolbar(3));
+    phone.settle();
+    assert!(is_negative(&mut phone), "one tap, no dialog: the conversion is on");
+    let measured = phone.app.session.execute("develop.get", &json!({})).ok().map(|v| !v["negative"]["measured"].is_null());
+    assert_eq!(measured, Some(true), "the scan was measured by that tap");
+    phone.app.undo(false);
+    phone.settle();
+    assert!(!is_negative(&mut phone), "the tap was one undo step");
+    phone.tap(toolbar(3));
+    phone.tap(toolbar(3));
+    phone.settle();
+    assert!(!is_negative(&mut phone), "a second tap switches it off");
 }
