@@ -49,6 +49,7 @@ mod merge;
 mod move_to_share;
 #[cfg(unix)]
 mod opened_folder;
+mod negative;
 mod organize;
 mod persist;
 mod prefs;
