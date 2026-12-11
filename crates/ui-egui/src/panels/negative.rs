@@ -1,16 +1,18 @@
 //! The Convert Negative panel (Photo ▸ Convert Negative): a scanned film negative as a positive.
 //!
-//! The sections follow a film-scanning workflow from top to bottom, as public guides for
-//! dedicated film-conversion tools describe it (see `docs/film-workflow.md`'s sources): set up and
-//! convert the scan (film, edge margin, one button for the frame or the whole selection), then
-//! tone, colour and the film base, then carry the conversion across the roll and export. Each
-//! section folds. The layout follows that workflow only; every control, word and colour is ours.
+//! Kept simple: the panel shows only the essentials of a film-scanning workflow, in the order
+//! public guides for dedicated film-conversion tools describe it (see `docs/film-workflow.md`):
+//! pick the film, convert (the frame or every selected frame, each measured on its own scan), set
+//! exposure, brightness, contrast, temperature and tint, sync the roll, export. The layout follows
+//! that workflow only; every control, word and colour is ours.
 //!
-//! Simple shows the film, six sliders and the roll and export steps. Advanced adds the tone
-//! profile, white balance, colour look, the extra tone sliders, and the film base and gray point
-//! picked from the scan with the selector (the `negBase` / `negGray` canvas tools, which run
-//! `develop.negativePick`). The sliders are develop controls (`negative.*`); the conversion goes
-//! through `develop.negative`, the roll through `develop.sync` and `develop.negative` per frame.
+//! Everything else sits in the Advanced fold, which starts closed: the on/off switch, the
+//! Simple / Advanced conversion mode, the edge margin and measuring again, saturation, and in the
+//! Advanced mode the tone profile, white balance, colour look, the extra tone sliders and the film
+//! base and gray point picked from the scan with the selector (the `negBase` / `negGray` canvas
+//! tools, which run `develop.negativePick`). The sliders are develop controls (`negative.*`); the
+//! conversion goes through `develop.negative`, the roll through `develop.sync` and
+//! `develop.negative` per frame.
 
 use egui::{Color32, Sense, vec2};
 use lightcraft_catalog::PhotoId;
@@ -26,15 +28,30 @@ use crate::widgets::button::Button;
 use crate::widgets::{divider, register, slider_salted, text_button};
 use lightcraft_develop::ControlSpec;
 
-/// The Tone section's sliders, in Simple and Advanced.
-const TONE_SIMPLE: [&str; 3] = ["negative.exposure", "negative.brightness", "negative.contrast"];
+/// The sliders always on show once the scan is converted.
+const ESSENTIAL: [&str; 5] = ["negative.exposure", "negative.brightness", "negative.contrast", "negative.temp", "negative.tint"];
 
-/// The tone sliders Advanced adds.
+/// The sliders under Advanced in either mode.
+const MORE_SLIDERS: [&str; 3] = ["negative.saturation", "negative.softHighs", "negative.softLows"];
+
+/// The colour balance by tonal range, under Advanced in either mode.
+const BALANCE: [&str; 11] = [
+    "negative.highsRed",
+    "negative.highsGreen",
+    "negative.highsBlue",
+    "negative.highsRange",
+    "negative.midsRed",
+    "negative.midsGreen",
+    "negative.midsBlue",
+    "negative.lowsRed",
+    "negative.lowsGreen",
+    "negative.lowsBlue",
+    "negative.lowsRange",
+];
+
+/// The tone sliders the Advanced mode adds.
 const TONE_ADVANCED: [&str; 7] =
     ["negative.highlights", "negative.shadows", "negative.whites", "negative.blacks", "negative.fade", "negative.glow", "negative.range"];
-
-/// The Color section's sliders.
-const COLOR: [&str; 3] = ["negative.temp", "negative.tint", "negative.saturation"];
 
 /// Menu labels of the tone profiles, colour looks and white-balance presets, by the film model's
 /// names.
@@ -175,7 +192,7 @@ fn border_slider(ui: &mut egui::Ui) {
     }
 }
 
-/// A short caption under a section's controls.
+/// A small caption heading a group of controls.
 fn note(ui: &mut egui::Ui, text: &str) {
     let t = Tokens::get(ui.ctx());
     padded(ui, |ui| {
@@ -191,26 +208,34 @@ fn frames(app: &LightcraftApp, id: PhotoId) -> Vec<PhotoId> {
     v
 }
 
-/// Converts each of `ids` with its own measurement (`develop.negative` on each as the active
-/// photo), then makes `back` active again. Says how many were converted.
-fn convert_each(app: &mut LightcraftApp, ui: &egui::Ui, ids: &[PhotoId], back: PhotoId, p: Value) -> usize {
-    let all: Vec<u64> = app.session.selected().iter().map(|x| x.0).collect();
-    let mut done = 0;
-    for x in ids {
-        if let Err(e) = app.run("library.select", json!({"ids": all, "active": x.0})) {
-            app.toast(ui.ctx(), e);
-            break;
+/// Converts the active photo (`develop.negative`), or, with `frames` selected, the roll together
+/// (`develop.negativeRoll`: one film base and colour for the roll, each frame's own exposure,
+/// unless `p` names another process), in one undo step. Tells the user how it went.
+fn convert(app: &mut LightcraftApp, ui: &egui::Ui, frames: usize, p: Value) {
+    if frames <= 1 {
+        let mut p = p;
+        if let Some(o) = p.as_object_mut() {
+            o.remove("process");
+            o.insert("on".into(), json!(true));
         }
-        match app.run("develop.negative", p.clone()) {
-            Ok(_) => done += 1,
-            Err(e) => {
-                app.toast(ui.ctx(), e);
-                break;
-            }
-        }
+        set(app, ui, p);
+        return;
     }
-    let _ = app.run("library.select", json!({"ids": all, "active": back.0}));
-    done
+    match app.run("develop.negativeRoll", p) {
+        Ok(r) => {
+            let n = r["changed"].as_u64().unwrap_or(0);
+            let from_border = r["frames"].as_array().map_or(0, |f| f.iter().filter(|f| f["measuredBase"] == "border").count());
+            let text = if from_border > 0 {
+                crate::i18n::tr("Converted {n} frames as one roll, the film base taken from the border on {b}")
+                    .replace("{n}", &n.to_string())
+                    .replace("{b}", &from_border.to_string())
+            } else {
+                crate::i18n::tr("Converted {n} frames as one roll").replace("{n}", &n.to_string())
+            };
+            app.toast(ui.ctx(), text);
+        }
+        Err(e) => app.toast(ui.ctx(), e),
+    }
 }
 
 /// A wide button for a section's main step.
@@ -222,173 +247,84 @@ fn step_button(ui: &mut egui::Ui, widget: &str, label: &str, primary: bool, enab
     b.show(ui).clicked()
 }
 
+/// The fold of everything past the essentials; starts closed.
+const MORE: &str = "neg-advanced";
+
 pub fn show(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) {
     let d = app.session.develop_of(id).unwrap_or_default();
     let n = d.negative.clone();
     let t = Tokens::get(ui.ctx());
     let roll = frames(app, id);
+    let preset = lightcraft_pipeline::negative::preset_of(&n);
     header(ui, "Convert Negative");
 
-    // 1. Convert: the scan settings, then the one-click conversion
-    if fold_header(app, ui, "neg-convert", "Conversion") {
-        padded(ui, |ui| {
-            let mut on = n.enabled;
-            let r = ui.checkbox(&mut on, crate::i18n::tr("Film negative"));
-            register(ui, "check:negativeOn", r.rect);
-            if r.changed() {
-                if !on {
-                    put_selector_away(app);
+    // The essentials, in the workflow's order: film, convert, a few sliders, roll, export.
+    padded(ui, |ui| {
+        let r = crate::widgets::dropdown(ui, "negative-preset", preset.name, t.font(14.0), t.text_label);
+        egui::Popup::menu(&r).show(|ui| {
+            for p in &PRESETS {
+                if ui.selectable_label(p.name == preset.name, p.name).clicked() {
+                    set(app, ui, json!({"preset": p.name}));
                 }
-                set(app, ui, json!({"on": on}));
             }
         });
-        let preset = lightcraft_pipeline::negative::preset_of(&n);
+    });
+    let pending: Vec<PhotoId> =
+        roll.iter().copied().filter(|x| app.session.develop_of(*x).is_none_or(|d| !d.negative.enabled || d.negative.measured.is_none())).collect();
+    if !pending.is_empty() {
         padded(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.label(egui::RichText::new(crate::i18n::tr("Film")).font(t.font(13.0)).color(t.text_dim));
-                let r = crate::widgets::dropdown(ui, "negative-preset", preset.name, t.font(14.0), t.text_label);
-                egui::Popup::menu(&r).show(|ui| {
-                    for p in &PRESETS {
-                        if ui.selectable_label(p.name == preset.name, p.name).clicked() {
-                            set(app, ui, json!({"preset": p.name}));
-                        }
-                    }
-                });
-            });
-        });
-        padded(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.label(egui::RichText::new(crate::i18n::tr("Controls")).font(t.font(13.0)).color(t.text_dim));
-                for (label, advanced) in [("Simple", false), ("Advanced", true)] {
-                    let key = if advanced { "negativeMode-advanced" } else { "negativeMode-simple" };
-                    if text_button(ui, key, label, n.advanced == advanced).clicked() && n.advanced != advanced {
-                        if !advanced {
-                            put_selector_away(app);
-                        }
-                        // (the mode alone: a conversion that is off stays off)
-                        set(app, ui, json!({"advanced": advanced, "on": n.enabled}));
-                    }
-                }
-            });
-        });
-        border_slider(ui);
-        let border = border_of(ui);
-        padded(ui, |ui| {
-            let pending: Vec<PhotoId> = roll
-                .iter()
-                .copied()
-                .filter(|x| app.session.develop_of(*x).is_none_or(|d| !d.negative.enabled || d.negative.measured.is_none()))
-                .collect();
-            if pending.is_empty() {
-                if step_button(ui, "negative-measure", "Measure Again", false, true) {
-                    set(app, ui, json!({"measure": true, "border": border}));
-                }
+            let label = if roll.len() == 1 {
+                crate::i18n::tr("Convert").to_string()
             } else {
-                let label = if pending.len() == 1 {
-                    crate::i18n::tr("Convert Negative").to_string()
-                } else {
-                    crate::i18n::tr("Convert {n} Negatives").replace("{n}", &pending.len().to_string())
-                };
-                if step_button(ui, "negative-convert", &label, true, true) {
-                    let done = convert_each(app, ui, &pending, id, json!({"on": true, "border": border}));
-                    if done > 1 {
-                        app.toast(ui.ctx(), crate::i18n::tr("Converted {n} negatives, each measured on its own").replace("{n}", &done.to_string()));
+                crate::i18n::tr("Convert {n} Negatives").replace("{n}", &roll.len().to_string())
+            };
+            ui.horizontal(|ui| {
+                // the border sampler: a click on the film's unexposed border converts with that base
+                let active = app.ui.tool == "negBase";
+                let side = 32.0;
+                let wide = ui.available_width() - side - ui.spacing().item_spacing.x;
+                let clicked = Button::new(&label).widget("button:negative-convert").primary().min_width(wide).show(ui).clicked();
+                if crate::widgets::icon_button(
+                    ui,
+                    "negSampleBorder",
+                    Icon::Picker,
+                    vec2(side, side),
+                    active,
+                    true,
+                    "Click the film border to convert from it",
+                )
+                .clicked()
+                {
+                    if active {
+                        app.ui.tool.clear();
+                    } else if let Err(e) = app.run("tool.negBase", json!({})) {
+                        app.toast(ui.ctx(), e);
                     }
                 }
-            }
+                if clicked {
+                    convert(app, ui, roll.len(), json!({"on": true, "border": border_of(ui)}));
+                }
+            });
         });
-        note(
-            ui,
-            "The film base and levels are measured inside the crop, this far in from each edge. Crop to the frame and measure again if the holder or the border shows.",
-        );
     }
-
-    if !n.enabled {
-        divider(ui);
-        padded(ui, |ui| {
-            ui.label(egui::RichText::new(crate::i18n::tr("Switch on to render this scan of a film negative as a positive.")).color(t.text_dim));
-            ui.add_space(6.0);
-            done_button(app, ui);
-        });
-        return;
-    }
-    let preset = lightcraft_pipeline::negative::preset_of(&n);
-
-    // 2. Tone: the profile, then the tone sliders
-    if fold_header(app, ui, "neg-tone", "Tone") {
-        if n.advanced {
-            choice(app, ui, "tone", "Profile", &n.tone, &TONES, Some(label_of(&TONES, preset.tone.name())));
-        }
-        for c in TONE_SIMPLE {
+    if n.enabled {
+        for c in ESSENTIAL {
             control(app, ui, &d, c, true);
         }
-        if n.advanced {
-            for c in TONE_ADVANCED {
-                control(app, ui, &d, c, true);
-            }
-        }
-    }
-
-    // 3. Color: white balance and the neutral point, then the colour sliders
-    if fold_header(app, ui, "neg-color", "Color") {
-        if n.advanced {
-            let wb = if n.wb.is_empty() { "as_is" } else { n.wb.as_str() };
-            choice(app, ui, "wb", "White Balance", wb, &WBS, None);
-            picker_row(app, ui, "negGray", "Gray Point", n.gray, "None");
-        }
-        for c in COLOR {
-            control(app, ui, &d, c, true);
-        }
-        if n.advanced {
-            choice(app, ui, "look", "Look", &n.look, &LOOKS, Some(label_of(&LOOKS, preset.look.name())));
-        }
-    }
-
-    // 4. Film base: what the conversion takes as the unexposed film
-    if n.advanced && fold_header(app, ui, "neg-base", "Film Base") {
-        picker_row(app, ui, "negBase", "Film Base", n.base, if n.measured.is_some() { "Measured" } else { "From Preset" });
-        if n.base.is_none()
-            && let Some(m) = n.measured
-        {
-            swatch_row(ui, "Measured base", m.base);
-        }
-    }
-
-    // 5. Roll: this frame's conversion to the rest of the selection
-    if fold_header(app, ui, "neg-roll", "Roll") {
         let others = roll.len() - 1;
         padded(ui, |ui| {
-            let label = if others == 0 {
-                crate::i18n::tr("Sync to Roll").to_string()
-            } else {
-                crate::i18n::tr("Sync to {n} Frames").replace("{n}", &others.to_string())
-            };
-            if step_button(ui, "negative-syncRoll", &label, false, others > 0) {
-                match app.run("develop.sync", json!({"groups": ["negative"]})) {
-                    Ok(_) => app.toast(ui.ctx(), crate::i18n::tr("Synced this frame's conversion to {n} frames").replace("{n}", &others.to_string())),
-                    Err(e) => app.toast(ui.ctx(), e),
+            if others > 0 {
+                let label = crate::i18n::tr("Sync to {n} Frames").replace("{n}", &others.to_string());
+                if step_button(ui, "negative-syncRoll", &label, false, true) {
+                    match app.run("develop.sync", json!({"groups": ["negative"]})) {
+                        Ok(_) => {
+                            app.toast(ui.ctx(), crate::i18n::tr("Synced this frame's conversion to {n} frames").replace("{n}", &others.to_string()))
+                        }
+                        Err(e) => app.toast(ui.ctx(), e),
+                    }
                 }
+                ui.add_space(4.0);
             }
-            ui.add_space(4.0);
-            if step_button(ui, "negative-measureRoll", "Measure Each Frame", false, others > 0) {
-                let rest: Vec<PhotoId> = roll[1..].to_vec();
-                let done = convert_each(app, ui, &rest, id, json!({"on": true, "measure": true, "border": border_of(ui)}));
-                app.toast(ui.ctx(), crate::i18n::tr("Measured {n} frames on their own").replace("{n}", &done.to_string()));
-            }
-        });
-        note(
-            ui,
-            if others == 0 {
-                "Select the other frames of the roll in the filmstrip to sync this conversion to them."
-            } else {
-                "Sync gives every selected frame this frame's film, base measurement and sliders, so the roll converts alike. Measure Each Frame keeps their settings and measures each scan again."
-            },
-        );
-    }
-
-    // 6. Export
-    if fold_header(app, ui, "neg-export", "Export") {
-        padded(ui, |ui| {
             let label = if roll.len() == 1 {
                 crate::i18n::tr("Export…").to_string()
             } else {
@@ -402,8 +338,88 @@ pub fn show(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) {
         });
     }
 
-    divider(ui);
+    // Everything else, folded away until asked for.
+    let seeded = egui::Id::unique("negative-advanced-seeded");
+    if !ui.ctx().data(|m| m.get_temp::<bool>(seeded)).unwrap_or(false) {
+        ui.ctx().data_mut(|m| m.insert_temp(seeded, true));
+        if !app.ui.section_folded(MORE) {
+            app.ui.toggle_folded(MORE);
+        }
+    }
+    if fold_header(app, ui, MORE, "Advanced") {
+        advanced(app, ui, &d, &roll);
+    }
     padded(ui, |ui| done_button(app, ui));
+}
+
+/// The Advanced fold: the switch, the measurement, the remaining sliders and choices, the film
+/// base and gray point, and measuring the roll frame by frame.
+fn advanced(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &lightcraft_develop::DevelopSettings, roll: &[PhotoId]) {
+    let n = d.negative.clone();
+    let preset = lightcraft_pipeline::negative::preset_of(&n);
+    padded(ui, |ui| {
+        let mut on = n.enabled;
+        let r = ui.checkbox(&mut on, crate::i18n::tr("Film negative"));
+        register(ui, "check:negativeOn", r.rect);
+        if r.changed() {
+            if !on {
+                put_selector_away(app);
+            }
+            set(app, ui, json!({"on": on}));
+        }
+        ui.add_space(4.0);
+        ui.horizontal(|ui| {
+            for (label, advanced) in [("Simple", false), ("Advanced", true)] {
+                let key = if advanced { "negativeMode-advanced" } else { "negativeMode-simple" };
+                if text_button(ui, key, label, n.advanced == advanced).clicked() && n.advanced != advanced {
+                    if !advanced {
+                        put_selector_away(app);
+                    }
+                    // (the mode alone: a conversion that is off stays off)
+                    set(app, ui, json!({"advanced": advanced, "on": n.enabled}));
+                }
+            }
+        });
+    });
+    border_slider(ui);
+    if !n.enabled {
+        return;
+    }
+    let others = roll.len() - 1;
+    padded(ui, |ui| {
+        ui.horizontal(|ui| {
+            if text_button(ui, "negative-measure", "Measure Again", false).clicked() {
+                set(app, ui, json!({"measure": true, "border": border_of(ui)}));
+            }
+            if others > 0 && text_button(ui, "negative-measureRoll", "Measure Each Frame", false).clicked() {
+                convert(app, ui, roll.len(), json!({"process": "frame", "border": border_of(ui)}));
+            }
+        });
+    });
+    if n.advanced {
+        picker_row(app, ui, "negBase", "Film Base", n.base, if n.measured.is_some() { "Measured" } else { "From Preset" });
+        if n.base.is_none()
+            && let Some(m) = n.measured
+        {
+            swatch_row(ui, "Measured base", m.base);
+        }
+        picker_row(app, ui, "negGray", "Gray Point", n.gray, "None");
+        choice(app, ui, "tone", "Profile", &n.tone, &TONES, Some(label_of(&TONES, preset.tone.name())));
+        let wb = if n.wb.is_empty() { "as_is" } else { n.wb.as_str() };
+        choice(app, ui, "wb", "White Balance", wb, &WBS, None);
+        choice(app, ui, "look", "Look", &n.look, &LOOKS, Some(label_of(&LOOKS, preset.look.name())));
+        for c in TONE_ADVANCED {
+            control(app, ui, d, c, true);
+        }
+    }
+    for c in MORE_SLIDERS {
+        control(app, ui, d, c, true);
+    }
+    divider(ui);
+    note(ui, "Color Balance");
+    for c in BALANCE {
+        control(app, ui, d, c, true);
+    }
 }
 
 /// A read-only swatch of a scan colour (linear), with its numbers on hover.
