@@ -266,3 +266,21 @@ fn a_roll_converts_together_in_one_undo_step() {
     assert!(s.execute("develop.negativeRoll", &json!({"ids": ids, "process": "darkroom"})).is_err());
     assert!(s.execute("develop.negativeRoll", &json!({"ids": []})).is_err());
 }
+
+#[test]
+fn film_details_are_set_on_the_photos_in_one_undo_step() {
+    let mut s = Session::with_demo();
+    let ids: Vec<u64> = s.visible_cloned().iter().take(2).map(|p| p.0).collect();
+    let r =
+        s.execute("photo.setFilm", &json!({"ids": ids, "stock": "Kodak Portra 800", "camera": "Pentax 67", "ratedIso": 1600, "push": 1})).unwrap();
+    assert_eq!(r["changed"], 2);
+    let film = |s: &Session, id: u64| s.catalog.photo(crate::PhotoId(id)).unwrap().meta.film.clone();
+    assert_eq!((film(&s, ids[1]).stock.as_str(), film(&s, ids[1]).rated_iso, film(&s, ids[1]).push), ("Kodak Portra 800", Some(1600), Some(1.0)));
+    s.execute("photo.setFilm", &json!({"ids": [ids[0]], "ratedIso": null, "camera": ""})).unwrap();
+    assert_eq!((film(&s, ids[0]).rated_iso, film(&s, ids[0]).camera.as_str(), film(&s, ids[0]).stock.as_str()), (None, "", "Kodak Portra 800"));
+    s.execute("edit.undo", &json!({})).unwrap();
+    assert_eq!(film(&s, ids[0]).rated_iso, Some(1600));
+    for p in [json!({"ratedIso": 0}), json!({"push": 9}), json!({"stock": 4})] {
+        assert!(s.execute("photo.setFilm", &p).is_err(), "{p}");
+    }
+}

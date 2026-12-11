@@ -228,6 +228,35 @@ pub struct Meta {
     /// written to XMP. Left out of the catalog JSON when unknown, so older catalogs read unchanged.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub focus: Option<lightcraft_meta::FocusPoint>,
+    /// What a scanned film photo was shot on: set by hand (`photo.setFilm`), never read from the
+    /// file, whose Exif describes the camera or scanner that digitised the film.
+    #[serde(default, skip_serializing_if = "FilmInfo::is_empty")]
+    pub film: FilmInfo,
+}
+
+/// A film photo's own details. Empty strings and `None` are unknown.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct FilmInfo {
+    /// The film stock (`Kodak Portra 800`).
+    pub stock: String,
+    /// The camera the film was shot in, and its lens.
+    pub camera: String,
+    pub lens: String,
+    /// The speed the film was rated at (EI), which can differ from its box speed.
+    pub rated_iso: Option<u32>,
+    /// Stops pushed (positive) or pulled (negative) in development.
+    pub push: Option<f32>,
+    /// The lab or developer.
+    pub lab: String,
+    pub roll: String,
+    pub frame: String,
+}
+
+impl FilmInfo {
+    pub fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
 }
 
 impl Meta {
