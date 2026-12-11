@@ -6,6 +6,10 @@ name: Mac build (fork)
 # also runs in a fork. No secrets; the app is not signed or notarized.
 on:
   workflow_dispatch:
+    inputs:
+      runner:
+        description: macOS runner label (macos-15 or macos-26)
+        default: macos-26
 
 permissions:
   contents: read
@@ -13,7 +17,7 @@ permissions:
 jobs:
   build:
     name: LightCraft.app (aarch64, unsigned)
-    runs-on: macos-26
+    runs-on: ${{ inputs.runner }}
     timeout-minutes: 120
     env:
       CARGO_TERM_COLOR: always
