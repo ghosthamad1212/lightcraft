@@ -688,3 +688,29 @@ fn report_closed_form_calibration() {
     }
     eprintln!("== closed form density calibration: before {:.2} after {:.2}, worse in {worse} of {n}", b_sum / n, a_sum / n);
 }
+
+#[test]
+#[ignore = "research report, prints numbers: cargo test -p lightcraft-film --test it -- --ignored --nocapture"]
+fn report_paper_print() {
+    for tone in [Tone::LabStandard, Tone::Linear, Tone::Paper] {
+        let p = Params { tone, ..Preset::default_preset().params(&Sliders::default()) };
+        let mut all = Vec::new();
+        let mut greys = [0.0f64; 6];
+        let mut n = 0.0;
+        for (f, l, c) in setups() {
+            let out = convert(&scan(&f, l, &c, 0.0), p, false);
+            for (k, g) in greys.iter_mut().enumerate() {
+                *g += spectral::lab_of_srgb(out[18 + k])[0];
+            }
+            n += 1.0;
+            all.push(score(&out));
+        }
+        let m = all.len() as f64;
+        eprintln!(
+            "== {tone:?}: hue/chroma {:.2}, neutral {:.2}; grey L* {:?} (chart 95.8 80.6 65.9 51.2 36.1 21.7)",
+            all.iter().map(|s| s.mean).sum::<f64>() / m,
+            all.iter().map(|s| s.neutral_chroma).fold(0.0, f64::max),
+            greys.map(|g| (g / n * 10.0).round() / 10.0)
+        );
+    }
+}

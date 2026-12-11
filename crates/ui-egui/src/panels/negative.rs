@@ -26,7 +26,7 @@ const ADVANCED: [&str; 7] =
 
 /// Menu labels of the tone profiles, colour looks and white-balance presets, by the film model's
 /// names.
-const TONES: [(&str, &str); 13] = [
+const TONES: [(&str, &str); 14] = [
     ("lab_standard", "Lab Standard"),
     ("lab_soft", "Lab Soft"),
     ("lab_hard", "Lab Hard"),
@@ -40,6 +40,7 @@ const TONES: [(&str, &str); 13] = [
     ("cinematic", "Cinematic"),
     ("cinematic_flat", "Cinematic Flat"),
     ("cinematic_rich", "Cinematic Rich"),
+    ("paper", "Paper Print"),
 ];
 const LOOKS: [(&str, &str); 5] = [("neutral", "Neutral"), ("lab_warm", "Lab Warm"), ("lab_cool", "Lab Cool"), ("print", "Print"), ("clean", "Clean")];
 const WBS: [(&str, &str); 4] = [("as_is", "As Shot"), ("warm", "Warm"), ("cool", "Cool"), ("tungsten_film", "Tungsten Film")];
