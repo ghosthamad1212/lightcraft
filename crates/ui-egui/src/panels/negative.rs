@@ -70,7 +70,15 @@ const TONES: [(&str, &str); 13] = [
     ("cinematic_flat", "Cinematic Flat"),
     ("cinematic_rich", "Cinematic Rich"),
 ];
-const LOOKS: [(&str, &str); 5] = [("neutral", "Neutral"), ("lab_warm", "Lab Warm"), ("lab_cool", "Lab Cool"), ("print", "Print"), ("clean", "Clean")];
+const LOOKS: [(&str, &str); 7] = [
+    ("neutral", "Neutral"),
+    ("lab_warm", "Lab Warm"),
+    ("lab_cool", "Lab Cool"),
+    ("print", "Print"),
+    ("clean", "Clean"),
+    ("scan_crisp", "Crisp Scan"),
+    ("scan_open", "Open Scan"),
+];
 const WBS: [(&str, &str); 4] = [("as_is", "As Shot"), ("warm", "Warm"), ("cool", "Cool"), ("tungsten_film", "Tungsten Film")];
 
 fn padded(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
@@ -192,6 +200,30 @@ fn border_slider(ui: &mut egui::Ui) {
     }
 }
 
+/// The look beside the film: the film's own, or one of [`LOOKS`]. A look applies in the Advanced
+/// conversion mode, so picking one switches the conversion to it (the other Advanced choices start
+/// at the film's own); the film's own look works in either mode.
+fn look_picker(app: &mut LightcraftApp, ui: &mut egui::Ui, n: &lightcraft_develop::Negative, film_look: &str) {
+    let t = Tokens::get(ui.ctx());
+    let current = if n.advanced { n.look.as_str() } else { "" };
+    let shown = match current {
+        "" => crate::i18n::tr(label_of(&LOOKS, film_look)).to_string(),
+        v => crate::i18n::tr(label_of(&LOOKS, v)).to_string(),
+    };
+    let r = crate::widgets::dropdown(ui, "negative-look", &shown, t.font(14.0), t.text_dim);
+    egui::Popup::menu(&r).show(|ui| {
+        let own = format!("{} ({})", crate::i18n::tr("Film's Own"), crate::i18n::tr(label_of(&LOOKS, film_look)));
+        if ui.selectable_label(current.is_empty(), own).clicked() {
+            set(app, ui, json!({"look": ""}));
+        }
+        for (value, name) in LOOKS {
+            if ui.selectable_label(current == value, crate::i18n::tr(name)).clicked() {
+                set(app, ui, json!({"look": value, "advanced": true}));
+            }
+        }
+    });
+}
+
 /// A small caption heading a group of controls.
 fn note(ui: &mut egui::Ui, text: &str) {
     let t = Tokens::get(ui.ctx());
@@ -260,12 +292,17 @@ pub fn show(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) {
 
     // The essentials, in the workflow's order: film, convert, a few sliders, roll, export.
     padded(ui, |ui| {
-        let r = crate::widgets::dropdown(ui, "negative-preset", preset.name, t.font(14.0), t.text_label);
-        egui::Popup::menu(&r).show(|ui| {
-            for p in &PRESETS {
-                if ui.selectable_label(p.name == preset.name, p.name).clicked() {
-                    set(app, ui, json!({"preset": p.name}));
+        ui.horizontal(|ui| {
+            let r = crate::widgets::dropdown(ui, "negative-preset", preset.name, t.font(14.0), t.text_label);
+            egui::Popup::menu(&r).show(|ui| {
+                for p in &PRESETS {
+                    if ui.selectable_label(p.name == preset.name, p.name).clicked() {
+                        set(app, ui, json!({"preset": p.name}));
+                    }
                 }
+            });
+            if n.enabled {
+                look_picker(app, ui, &n, preset.look.name());
             }
         });
     });
@@ -407,7 +444,6 @@ fn advanced(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &lightcraft_develop::
         choice(app, ui, "tone", "Profile", &n.tone, &TONES, Some(label_of(&TONES, preset.tone.name())));
         let wb = if n.wb.is_empty() { "as_is" } else { n.wb.as_str() };
         choice(app, ui, "wb", "White Balance", wb, &WBS, None);
-        choice(app, ui, "look", "Look", &n.look, &LOOKS, Some(label_of(&LOOKS, preset.look.name())));
         for c in TONE_ADVANCED {
             control(app, ui, d, c, true);
         }
