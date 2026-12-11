@@ -14,7 +14,7 @@ no detail, nothing was assumed about the product.
 | Exclude the border from analysis | A "border buffer" (default about 5 %) keeps holder and sprockets out of the tonal analysis | `develop.negative {border}` (default 8 %, 0 to 45 %); the measurement looks inside the crop |
 | Film base | The unexposed border is sampled; the orange mask is removed per channel | `lightcraft_film::measure` looks for unexposed film in the strip the border buffer leaves out (brighter than nearly all of the image, short of clipping, sprocket holes dropped) and takes the base from it; with none there, the brightest 0.1 % of the image. `measuredBase` in the result says which. Picker `develop.negativePick {target: base}` overrides; the preset's typical mask colour is the last fallback. `baseFromBorder: false` turns the border search off |
 | Per-channel normalisation | Each channel is levelled between black and white points; white and black clip amounts; a clip method that protects the colour balance | `Analysis` black and white per channel in density space. `whiteClip` / `blackClip` (% of samples, default 0.3). `clipMethod: channel` clips each channel on its own; `shared` ranks samples by overall density and takes the points as the colour of the samples that clip together, so a strongly coloured extreme (blue sky, red brick) does not tint the greys |
-| Pick the film or colour model | Choose the stock or a colour/tone model; pre-saturation before converting | Film presets, `tone` (Lab, Linear, Cinematic), `look` (Neutral, Lab Warm, Lab Cool, Print, Clean), `presat` 1..5 (null = the preset's) |
+| Pick the film or colour model | Choose the stock or a colour/tone model; pre-saturation before converting | Film presets, `tone` (Lab, Linear, Cinematic), `look` (Neutral, Lab Warm, Lab Cool, Print, Clean, Crisp Scan, Open Scan; the two scan looks bring their own contrast unless a tone is chosen), `presat` 1..5 (null = the preset's) |
 | Automatic colour | Neutral, warm, cool, average and blended automatic balances, or none | `autoBalance`: `neutral` (scene median grey, default), `warm` / `cool` (neutral then a temperature lean), `average` (mean density grey, steadier when one colour fills the frame), `blend`, `off` |
 | One click | Convert, with no settings first | `develop.negative` with no parameters: measures, removes the mask, inverts, levels, balances, as one undo step. The Mac and touch buttons call it |
 | Tune | Brightness, contrast, tone profile, white and black clipping, colour balance | `negative.*` sliders: exposure, brightness, contrast, highlights, shadows, whites, blacks, temp, tint, saturation; Advanced adds fade, glow and dynamic range |
@@ -51,6 +51,11 @@ All synthetic, in `crates/film/src/{roll,measure,lib}.rs`:
   yellow (blue at 0.28 of red); the shared clip keeps it within 10 %.
 - With channel slopes the levels do not know: one neutral spot leaves a dark grey cast by more than 0.3
   stops; the pair makes both the light and the dark grey neutral, and a grey between them within 0.1.
+
+- The two lab-scan looks are written from public descriptions of how the two common lab scanner
+  families render (one crisp, cool-green and contrasty with greener shadows, the other warmer, more
+  neutral, with softer highlights). Tests check only those relations between them; neither has been
+  compared with a real scanner's output.
 
 None of this is a real scan: the negatives come from the same straight-line film model the converter
 inverts. Nothing here was run on a Mac.
