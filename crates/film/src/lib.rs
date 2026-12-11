@@ -34,16 +34,19 @@
 
 pub mod analysis;
 pub mod color;
+pub mod crosstalk;
 pub mod film;
 pub mod look;
 pub mod measure;
 pub mod preset;
+pub mod roll;
 pub mod tone;
 
 pub use analysis::{Analysis, ValueHistogram};
 pub use color::Encoding;
-pub use look::{Look, WbPreset};
-pub use measure::{MeasureOptions, Measurement};
+pub use crosstalk::{Light, Unmix};
+pub use look::{AutoBalance, Look, WbPreset};
+pub use measure::{ClipMethod, MeasureOptions, Measurement, Samples};
 pub use preset::{PRESETS, Preset, SCAN_SPREAD, Sliders};
 pub use tone::Tone;
 
@@ -133,6 +136,10 @@ pub struct Params {
     /// derived from a base alone ([`Analysis::from_base`]); a measured range makes it irrelevant.
     /// A preset sets it to its [`Preset::scan_gamma`].
     pub film_gamma: [f32; 3],
+    /// What lit and read the negative, for the channel crosstalk correction ([`crosstalk`]).
+    pub light: Light,
+    /// 0..200, default 100: how much of the light's overlap is taken out.
+    pub crosstalk: f32,
 }
 
 impl Default for Params {
@@ -171,6 +178,8 @@ impl Default for Params {
             lows_range: 30.0,
             monochrome: false,
             film_gamma: [NEGATIVE_GAMMA; 3],
+            light: Light::None,
+            crosstalk: 100.0,
         }
     }
 }
@@ -183,6 +192,11 @@ impl Default for Params {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Converter {
     enc: Encoding,
+    /// The crosstalk correction, on linear scan values relative to the film base.
+    unmix: Unmix,
+    /// The encoding the levels read: the host's, or linear when the crosstalk correction has
+    /// already decoded the sample.
+    levels_enc: Encoding,
     /// Per channel, the normalised exposure `2^(u · RANGE_STOPS)` of a scan value `t` is
     /// `factor · t^(−exponent)`, where `u` is the position of its density between the black and
     /// white points (0..1): levels in density space folded into one `powf`.
@@ -196,6 +210,8 @@ pub struct Converter {
     white_gain: f32,
     /// Black point: lifted (positive) or crushed (negative), as a fraction of the range.
     black_point: f32,
+    /// Per-channel gains after the points, from a two-spot neutral pick (1 otherwise).
+    post_gain: [f32; 3],
     /// Exponent applied to the levelled positive per channel (brightness and balance).
     gamma: [f32; 3],
     /// [`color::encode_pow_knee`] of each `gamma`.
@@ -225,10 +241,14 @@ impl Converter {
             let base = if a.base[ch].is_finite() { a.base[ch].max(film::MIN_TRANSMITTANCE) } else { film::MIN_TRANSMITTANCE };
             factor[ch] = libm::powf(base, e) * libm::powf(black, -stops / range);
         }
+        let unmix = Unmix::new(p.light, finite(p.crosstalk, 100.0) / 100.0, a.base);
+        let levels_enc = if unmix.is_identity { enc } else { Encoding::Linear };
+        let prepare = |neg: [f32; 3]| if unmix.is_identity { neg } else { unmix.apply(neg.map(|v| enc.decode(v))) };
         let levelled = |neg: [f32; 3]| {
+            let neg = prepare(neg);
             let mut out = [0.0; 3];
             for ch in 0..3 {
-                let e = film::exposure_encoded(neg[ch], enc, factor[ch], exponent[ch]);
+                let e = film::exposure_encoded(neg[ch], levels_enc, factor[ch], exponent[ch]);
                 out[ch] = ((e - 1.0) * scale).max(0.0);
             }
             out
@@ -248,6 +268,8 @@ impl Converter {
         }
         Self {
             enc,
+            unmix,
+            levels_enc,
             factor,
             exponent,
             scale,
@@ -255,6 +277,7 @@ impl Converter {
             monochrome: p.monochrome,
             white_gain: libm::exp2f(finite(p.whites, 0.0).clamp(-50.0, 50.0) / 100.0),
             black_point: finite(p.blacks, 0.0).clamp(-50.0, 50.0) / 100.0 * 0.2,
+            post_gain: [1.0; 3],
             gamma,
             knee,
             curve: tone::Curve::new(p),
@@ -262,14 +285,54 @@ impl Converter {
         }
     }
 
+    /// A conversion whose colour balance comes from two scan samples that should both come out
+    /// grey, a light one and a dark one (a grey card in sun and in shade, a white shirt and a dark
+    /// grey coat): per channel, a gain and a mid-tone gamma that make both neutral, which sets
+    /// the channels' slopes against each other as well as their balance. A single sample only
+    /// fixes the balance at its own tone. When the two are too close in tone to tell a slope
+    /// from a gain, this falls back to the one-sample balance on `light`.
+    pub fn with_neutral_pair(a: &Analysis, p: &Params, enc: Encoding, light: [f32; 3], dark: [f32; 3]) -> Self {
+        let plain = Params { balance: [1.0; 3], ..*p };
+        let mut c = Self::new(a, &plain, enc, None);
+        if p.monochrome {
+            return c;
+        }
+        let (q1, q2) = (c.positive(light), c.positive(dark));
+        let l = |v: f32| libm::logf(v.clamp(1e-4, 1.0));
+        let base_gamma = libm::exp2f(-finite(p.brightness, 0.0).clamp(-50.0, 50.0) / 50.0) * p.tone.gamma();
+        // The targets: each sample's grey, the geometric mean of its channels after the plain gamma.
+        let t1 = (l(q1[0]) + l(q1[1]) + l(q1[2])) / 3.0 * base_gamma;
+        let t2 = (l(q2[0]) + l(q2[1]) + l(q2[2])) / 3.0 * base_gamma;
+        let mut gamma = [0.0f32; 3];
+        let mut gain = [0.0f32; 3];
+        for ch in 0..3 {
+            let span = l(q1[ch]) - l(q2[ch]);
+            if !(span.abs() > 0.1 && (t1 - t2).abs() > 0.1) {
+                return Self::new(a, &plain, enc, Some(light));
+            }
+            let g = ((t1 - t2) / span).clamp(0.4 * base_gamma, 2.5 * base_gamma);
+            gamma[ch] = g;
+            gain[ch] = libm::expf(t1 / g - l(q1[ch])).clamp(0.2, 5.0);
+        }
+        c.gamma = gamma;
+        c.knee = gamma.map(color::encode_pow_knee);
+        c.post_gain = gain;
+        c
+    }
+
     pub fn encoding(&self) -> Encoding {
         self.enc
     }
 
-    /// The levelled linear positive of channel `ch`'s scan value, exposure folded in, capped at
-    /// [`LEVELS_CAP`].
+    /// A host sample as the levels read it: with the crosstalk taken out (then linear), or as it is.
+    fn prepare(&self, neg: [f32; 3]) -> [f32; 3] {
+        if self.unmix.is_identity { neg } else { self.unmix.apply(neg.map(|v| self.enc.decode(v))) }
+    }
+
+    /// The levelled linear positive of channel `ch`'s scan value (in the levels' encoding),
+    /// exposure folded in, capped at [`LEVELS_CAP`].
     fn levelled(&self, v: f32, ch: usize) -> f32 {
-        let e = film::exposure_encoded(v, self.enc, self.factor[ch], self.exponent[ch]);
+        let e = film::exposure_encoded(v, self.levels_enc, self.factor[ch], self.exponent[ch]);
         ((e - 1.0) * self.scale).clamp(0.0, LEVELS_CAP)
     }
 
@@ -290,8 +353,8 @@ impl Converter {
         if self.monochrome {
             p = [color::luminance(p).max(0.0); 3];
         }
-        for v in &mut p {
-            *v = self.points(*v);
+        for (v, g) in p.iter_mut().zip(self.post_gain) {
+            *v = (self.points(*v) * g).clamp(0.0, 1.0);
         }
         p
     }
@@ -299,6 +362,7 @@ impl Converter {
     /// One RGB sample of the negative, in the converter's encoding, as the linear positive before
     /// the gammas and the tone curve: levels, exposure, colour, the white and black points.
     fn positive(&self, neg: [f32; 3]) -> [f32; 3] {
+        let neg = self.prepare(neg);
         let mut p = [0.0f32; 3];
         for (ch, (v, n)) in p.iter_mut().zip(neg).enumerate() {
             *v = self.levelled(n, ch);
@@ -343,7 +407,7 @@ impl Converter {
     /// already spaced the way the levels curve bends; by its square root for a linear host, so
     /// that the dense end (small values, the highlights) gets most of the entries.
     fn levels_index(&self, v: f32) -> f32 {
-        match self.enc {
+        match self.levels_enc {
             Encoding::Srgb => v,
             Encoding::Linear => libm::sqrtf(v.max(0.0)),
         }
@@ -356,19 +420,19 @@ impl Converter {
         for (ch, (levels, output)) in t.levels.iter_mut().zip(t.output.iter_mut()).enumerate() {
             // The scan value at which the relative exposure is 1: the black point.
             let black = libm::powf(self.factor[ch], 1.0 / self.exponent[ch]);
-            t.black[ch] = self.levels_index(match self.enc {
+            t.black[ch] = self.levels_index(match self.levels_enc {
                 Encoding::Srgb => color::srgb_encode(black),
                 Encoding::Linear => black,
             });
             for (i, v) in levels.iter_mut().enumerate() {
                 let u = i as f32 * step;
-                let scan = match self.enc {
+                let scan = match self.levels_enc {
                     Encoding::Srgb => u,
                     Encoding::Linear => u * u,
                 };
                 // Unfloored, so the entries run straight through the black point and an
                 // interpolation lands on it; `convert_with` floors the result.
-                let e = film::exposure_encoded_raw(scan, self.enc, self.factor[ch], self.exponent[ch]);
+                let e = film::exposure_encoded_raw(scan, self.levels_enc, self.factor[ch], self.exponent[ch]);
                 *v = ((e - 1.0) * self.scale).min(LEVELS_CAP);
             }
             for (i, v) in output.iter_mut().enumerate() {
@@ -383,7 +447,8 @@ impl Converter {
     /// darkest inputs, where a steep gamma or a dense highlight outruns any table, take the
     /// exact path: few pixels, so little cost.
     pub fn convert_with(&self, t: &Tables, neg: [f32; 3]) -> [f32; 3] {
-        let index = match self.enc {
+        let neg = self.prepare(neg);
+        let index = match self.levels_enc {
             Encoding::Srgb => neg,
             Encoding::Linear => [libm::sqrtf(neg[0].max(0.0)), libm::sqrtf(neg[1].max(0.0)), libm::sqrtf(neg[2].max(0.0))],
         };
@@ -641,6 +706,9 @@ mod tests {
             // The steepest gammas the sliders and a balance reach, and the hardest curve.
             Params { brightness: 50.0, balance: [0.4, 1.0, 2.5], contrast: 50.0, ..Params::default() },
             Params { brightness: -50.0, balance: [2.5, 1.0, 0.4], whites: 30.0, blacks: -20.0, ..Params::default() },
+            // The crosstalk correction decodes before the levels, so their tables are linear.
+            Params { light: Light::White, contrast: 20.0, ..Params::default() },
+            Params { light: Light::Scanner, crosstalk: 200.0, monochrome: true, ..Params::default() },
         ];
         for enc in [Encoding::Srgb, Encoding::Linear] {
             // The base alone, and a measurement whose blue highlight sits two entries from black.
@@ -714,5 +782,38 @@ mod tests {
         let c = Converter::new(&Analysis::manual([f32::NAN, 0.0, f32::INFINITY]), &Params::default(), Encoding::Srgb, Some([f32::NAN; 3]));
         let out = c.convert([f32::NAN, -1.0, 2.0]);
         assert!(out.iter().all(|v| v.is_finite() && (0.0..=1.0).contains(v)), "{out:?}");
+    }
+
+    #[test]
+    fn a_neutral_pair_makes_a_light_and_a_dark_grey_both_grey() {
+        // A scan whose channels run at unequal slopes the levels do not know about (the base
+        // alone gives them): one neutral sample balances its own tone and leaves the other cast.
+        let gamma = [0.5, 0.6, 0.75];
+        let neg = |s: f32| {
+            let e = 1.0 + s * (libm::exp2f(RANGE_STOPS) - 1.0);
+            [0, 1, 2].map(|ch| Encoding::Srgb.encode(film::transmittance_at(e, BASE[ch], gamma[ch])))
+        };
+        let a = Analysis::manual(BASE);
+        let spread = |c: [f32; 3]| {
+            let l = c.map(|v| libm::log2f(v.max(1e-4)));
+            (l[0] - l[1]).abs().max((l[1] - l[2]).abs()).max((l[0] - l[2]).abs())
+        };
+        let (light, dark) = (neg(0.5), neg(0.03));
+        let one = Converter::new(&a, &neutral(), Encoding::Srgb, Some(light));
+        let pair = Converter::with_neutral_pair(&a, &neutral(), Encoding::Srgb, light, dark);
+        let (o1, p1, o2, p2) = (one.convert(light), pair.convert(light), one.convert(dark), pair.convert(dark));
+        std::eprintln!("light grey: one spot {o1:?}, pair {p1:?}; dark grey: one spot {o2:?}, pair {p2:?}");
+        assert!(spread(o1) < 0.05 && spread(p1) < 0.05, "both balance the light sample");
+        assert!(spread(o2) > 0.3, "one spot leaves the dark grey cast: {o2:?}");
+        assert!(spread(p2) < 0.05, "the pair makes it grey too: {p2:?}");
+        // And a grey between them comes out grey as well.
+        assert!(spread(pair.convert(neg(0.15))) < 0.1, "{:?}", pair.convert(neg(0.15)));
+        // The same pair twice (no tonal difference) falls back to the single spot.
+        let same = Converter::with_neutral_pair(&a, &neutral(), Encoding::Srgb, light, light);
+        assert!(spread(same.convert(light)) < 0.05);
+        let mut t = std::boxed::Box::new(Tables::blank());
+        pair.tables(&mut t);
+        let (exact, fast) = (pair.convert(neg(0.15)), pair.convert_with(&t, neg(0.15)));
+        assert!(exact.iter().zip(fast).all(|(x, y)| (x - y).abs() < 1e-3), "{exact:?} vs {fast:?}");
     }
 }

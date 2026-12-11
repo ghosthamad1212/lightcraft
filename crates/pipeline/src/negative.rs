@@ -9,7 +9,10 @@
 
 use lightcraft_color::{Mat3, REC2020, SRGB};
 use lightcraft_develop::{DevelopSettings, Negative, NegativeMeasurement};
-use lightcraft_film::{Analysis, Converter, Encoding, Look, Measurement, Params, Preset, Sliders, Tables, Tone, WbPreset};
+use lightcraft_film::{
+    Analysis, AutoBalance, ClipMethod, Converter, Encoding, Light, Look, MeasureOptions, Measurement, Params, Preset, Samples, Sliders, Tables, Tone,
+    WbPreset,
+};
 use lightcraft_raster::{Rgb32f, par_rows};
 
 pub use lightcraft_film as film;
@@ -78,10 +81,34 @@ pub fn params(n: &Negative) -> (Params, Analysis) {
         p.glow = f(n.glow);
         p.range = f(n.range);
     }
+    // The setup and the colour tools apply in Simple too: they describe the scan, or are the
+    // balance and toning tabs, which have no Simple counterpart to fall back on.
+    if let Some(v) = n.presat {
+        p.presat = f(v);
+    }
+    p.light = Light::parse(&n.light).unwrap_or_default();
+    p.crosstalk = f(n.crosstalk);
+    p.mids_red += f(n.mids_red);
+    p.mids_green += f(n.mids_green);
+    p.mids_blue += f(n.mids_blue);
+    p.highs_red += f(n.highs_red);
+    p.highs_green += f(n.highs_green);
+    p.highs_blue += f(n.highs_blue);
+    p.highs_range = f(n.highs_range);
+    p.lows_red += f(n.lows_red);
+    p.lows_green += f(n.lows_green);
+    p.lows_blue += f(n.lows_blue);
+    p.lows_range = f(n.lows_range);
+    p.soft_highs = f(n.soft_highs);
+    p.soft_lows = f(n.soft_lows);
+    let auto = AutoBalance::parse(&n.auto_balance).unwrap_or_default();
     let measured = n.measured.and_then(|m| {
         let m = measurement_of(&m);
-        Some((m.analysis(picked)?, m.balance))
+        Some((m.analysis(picked)?, auto.balance(m.balance, m.balance_mean)))
     });
+    if measured.is_some() {
+        p.temp += auto.temp();
+    }
     let analysis = match measured {
         Some((a, balance)) => {
             p.balance = balance;
@@ -93,13 +120,29 @@ pub fn params(n: &Negative) -> (Params, Analysis) {
 }
 
 fn measurement_of(m: &NegativeMeasurement) -> Measurement {
-    Measurement { base: f32x3(m.base), black: f32x3(m.black), white: f32x3(m.white), balance: f32x3(m.balance) }
+    Measurement {
+        base: f32x3(m.base),
+        black: f32x3(m.black),
+        white: f32x3(m.white),
+        balance: f32x3(m.balance),
+        balance_mean: f32x3(m.balance_mean),
+        base_from_border: m.base_from_border,
+    }
 }
 
 /// The converter of `n`, for linear sRGB samples.
 pub fn converter(n: &Negative) -> Converter {
     let n = &n.sanitized();
     let (p, a) = params(n);
+    if n.advanced
+        && let (Some(g1), Some(g2)) = (n.gray, n.gray2)
+    {
+        // the lighter of the two is the light spot
+        let (g1, g2) = (f32x3(g1), f32x3(g2));
+        let (light, dark) = if g1.iter().sum::<f32>() >= g2.iter().sum::<f32>() { (g1, g2) } else { (g2, g1) };
+        // (a negative: the lighter scan value is the darker scene tone)
+        return Converter::with_neutral_pair(&a, &p, Encoding::Linear, dark, light);
+    }
     let neutral = if n.advanced { n.gray.map(f32x3) } else { None };
     Converter::new(&a, &p, Encoding::Linear, neutral)
 }
@@ -159,22 +202,61 @@ pub fn scan_colour(rec2020: [f32; 3]) -> [f64; 3] {
     to_srgb().apply(rec2020.map(f64::from)).map(|v| if v.is_finite() { v.clamp(0.0, 1.0) } else { 0.0 })
 }
 
+/// The measurement options `n` stores: its border, clips, clip method and crosstalk correction.
+pub fn measure_options(n: &Negative) -> MeasureOptions {
+    let n = n.sanitized();
+    MeasureOptions {
+        border: (n.border / 100.0) as f32,
+        black_clip: (n.black_clip / 100.0) as f32,
+        white_clip: (n.white_clip / 100.0) as f32,
+        base_from_border: n.base_from_border,
+        clip: ClipMethod::parse(&n.clip_method).unwrap_or_default(),
+        light: Light::parse(&n.light).unwrap_or_default(),
+        crosstalk: (n.crosstalk / 100.0) as f32,
+        ..MeasureOptions::default()
+    }
+}
+
+/// The samples a measurement reads from `src` (linear Rec.2020, the whole scan).
+pub fn samples(src: &Rgb32f, o: &MeasureOptions) -> Result<Samples, String> {
+    use rayon::prelude::*;
+    if !o.border.is_finite() || !(0.0..=0.45).contains(&o.border) {
+        return Err(format!("the border must be between 0 and 0.45 of each edge, not {}", o.border));
+    }
+    let m = to_srgb().to_f32();
+    let px: Vec<[f32; 3]> = src.data.par_iter().map(|v| m.map(|r| unit(r[0] * v[0] + r[1] * v[1] + r[2] * v[2]))).collect();
+    lightcraft_film::measure::sample(&px, src.width, src.height, o)
+}
+
+/// A film measurement as the settings store it.
+pub fn stored(m: &Measurement) -> NegativeMeasurement {
+    let d = |v: [f32; 3]| v.map(f64::from);
+    NegativeMeasurement {
+        base: d(m.base),
+        black: d(m.black),
+        white: d(m.white),
+        balance: d(m.balance),
+        balance_mean: d(m.balance_mean),
+        base_from_border: m.base_from_border,
+    }
+}
+
+/// Measures `src` (linear Rec.2020, the whole scan) as a negative with `o`.
+pub fn measure_with(src: &Rgb32f, o: &MeasureOptions) -> Result<NegativeMeasurement, String> {
+    let s = samples(src, o)?;
+    Ok(stored(&lightcraft_film::measure::measure_samples(&s, None, o)?))
+}
+
 /// Measures `src` (linear Rec.2020, the whole scan) as a negative, leaving `border` (a fraction of
 /// each edge) out.
 ///
 /// `border` is 0 to 0.45 (the film model's limit); anything else, including not a number, is an
 /// error.
 pub fn measure(src: &Rgb32f, border: f64) -> Result<NegativeMeasurement, String> {
-    use rayon::prelude::*;
     if !border.is_finite() || !(0.0..=0.45).contains(&border) {
         return Err(format!("the border must be between 0 and 0.45 of each edge, not {border}"));
     }
-    let m = to_srgb().to_f32();
-    let px: Vec<[f32; 3]> = src.data.par_iter().map(|v| m.map(|r| unit(r[0] * v[0] + r[1] * v[1] + r[2] * v[2]))).collect();
-    let o = lightcraft_film::MeasureOptions { border: border as f32, ..Default::default() };
-    let m = lightcraft_film::measure::measure(&px, src.width, src.height, &o)?;
-    let d = |v: [f32; 3]| v.map(f64::from);
-    Ok(NegativeMeasurement { base: d(m.base), black: d(m.black), white: d(m.white), balance: d(m.balance) })
+    measure_with(src, &MeasureOptions { border: border as f32, ..Default::default() })
 }
 
 #[cfg(test)]
@@ -389,7 +471,38 @@ mod tests {
             look: "nope".into(),
             base: Some([f64::NAN, -1.0, 1e30]),
             gray: Some([f64::NAN, 0.0, 9.0]),
-            measured: Some(NegativeMeasurement { base: [0.0; 3], black: [f64::NAN; 3], white: [1.0; 3], balance: [f64::INFINITY; 3] }),
+            gray2: Some([0.5, f64::INFINITY, -1.0]),
+            measured: Some(NegativeMeasurement {
+                base: [0.0; 3],
+                black: [f64::NAN; 3],
+                white: [1.0; 3],
+                balance: [f64::INFINITY; 3],
+                balance_mean: [f64::NAN, -1.0, 1e300],
+                base_from_border: true,
+            }),
+            presat: Some(f64::NAN),
+            light: "white".into(),
+            crosstalk: f64::INFINITY,
+            auto_balance: "blend".into(),
+            border: f64::NAN,
+            white_clip: -1.0,
+            black_clip: 1e9,
+            clip_method: "nope".into(),
+            base_from_border: true,
+            roll: "nope".into(),
+            mids_red: f64::NAN,
+            mids_green: 1e9,
+            mids_blue: -1e9,
+            highs_red: f64::INFINITY,
+            highs_green: 0.0,
+            highs_blue: f64::NAN,
+            highs_range: -5.0,
+            lows_red: 1e9,
+            lows_green: f64::NAN,
+            lows_blue: 0.0,
+            lows_range: f64::INFINITY,
+            soft_highs: f64::NAN,
+            soft_lows: 1e9,
         };
         apply(&mut img, &DevelopSettings { negative, ..DevelopSettings::default() });
         assert!(img.data.iter().flatten().all(|v| v.is_finite()), "{:?}", &img.data[..6]);

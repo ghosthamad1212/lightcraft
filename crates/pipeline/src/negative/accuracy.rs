@@ -117,6 +117,13 @@ fn the_colour_difference_matches_published_ciede2000_values() {
 
 /// The converted positive of the 24 patches, as linear sRGB, and the scene's own.
 fn convert() -> Vec<([f32; 3], [f32; 3])> {
+    convert_through(lightcraft_film::Light::None, "")
+}
+
+/// [`convert`] of a negative digitised through `scanned` (its crosstalk mixed into the dye
+/// densities), converted with the settings' `light` correction.
+fn convert_through(scanned: lightcraft_film::Light, light: &str) -> Vec<([f32; 3], [f32; 3])> {
+    let mix = lightcraft_film::Unmix::mix(scanned, 1.0, BASE);
     let (cols, rows, cell, gap, margin) = (6usize, 4usize, 24usize, 8usize, 20usize);
     let (w, h) = (margin * 2 + cols * cell + (cols - 1) * gap, margin * 2 + rows * cell + (rows - 1) * gap);
     let (into, back) = (to_srgb().to_f32(), to_rec2020().to_f32());
@@ -124,7 +131,7 @@ fn convert() -> Vec<([f32; 3], [f32; 3])> {
     // at the film base's first stop
     let scene = |srgb: [u8; 3]| srgb.map(|v| lin(f32::from(v) / 255.0));
     let e_of = |l: f32| (l / lin(52.0 / 255.0)).max(1.0);
-    let negative = |e: [f32; 3]| [0, 1, 2].map(|ch| film::transmittance(e[ch], BASE[ch]));
+    let negative = |e: [f32; 3]| mix.apply([0, 1, 2].map(|ch| film::transmittance(e[ch], BASE[ch])));
     let mut img = Rgb32f::new(w, h);
     for y in 0..h {
         for x in 0..w {
@@ -142,7 +149,9 @@ fn convert() -> Vec<([f32; 3], [f32; 3])> {
     }
     let mut s = DevelopSettings::default();
     s.negative.enabled = true;
-    s.negative.measured = Some(measure(&img, 0.10).unwrap());
+    s.negative.light = light.into();
+    s.negative.border = 10.0;
+    s.negative.measured = Some(measure_with(&img, &measure_options(&s.negative)).unwrap());
     apply(&mut img, &s);
     (0..24)
         .map(|k| {
@@ -183,4 +192,25 @@ fn neutrals_stay_neutral_and_in_order() {
         assert!(l[0] < last, "lightness falls from the white patch to the black one");
         last = l[0];
     }
+}
+
+/// Mean and worst ΔE2000 between two conversions of the same patches.
+fn between(a: &[([f32; 3], [f32; 3])], b: &[([f32; 3], [f32; 3])]) -> (f64, f64) {
+    let errors: Vec<f64> = a.iter().zip(b).map(|(x, y)| de2000(lab(x.0), lab(y.0))).collect();
+    (errors.iter().sum::<f64>() / errors.len() as f64, errors.iter().cloned().fold(0.0, f64::max))
+}
+
+#[test]
+fn the_crosstalk_correction_makes_a_white_light_scan_convert_like_a_clean_one() {
+    use lightcraft_film::Light;
+    let clean = convert();
+    let mixed = between(&convert_through(Light::White, ""), &clean);
+    let corrected = between(&convert_through(Light::White, "white"), &clean);
+    let scanner = between(&convert_through(Light::Scanner, "scanner"), &clean);
+    eprintln!(
+        "ΔE2000 from a clean scan's conversion (mean, worst): white light uncorrected {mixed:.2?}, corrected {corrected:.2?}; scanner corrected {scanner:.2?}"
+    );
+    assert!(mixed.0 > 1.5, "the overlap shows: {mixed:?}");
+    assert!(corrected.0 < mixed.0 * 0.1 && corrected.1 < 1.0, "the correction takes it out: {corrected:?} vs {mixed:?}");
+    assert!(scanner.1 < 1.0, "{scanner:?}");
 }
