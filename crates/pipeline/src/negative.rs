@@ -178,6 +178,9 @@ pub fn measure(src: &Rgb32f, border: f64) -> Result<NegativeMeasurement, String>
 }
 
 #[cfg(test)]
+mod accuracy;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use lightcraft_film::{RANGE_STOPS, film};
