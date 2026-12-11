@@ -469,7 +469,6 @@ mod tests {
         assert_ne!(converted.to_bits(), plain.to_bits());
     }
 
-
     #[test]
     fn nr_lum_keep_pins_the_contrast_curve() {
         // Contrast 0 leaves every residual in the blend.

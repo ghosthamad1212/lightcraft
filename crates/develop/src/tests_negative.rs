@@ -12,7 +12,8 @@ fn on() -> DevelopSettings {
     s.negative.preset = "Portra 400".into();
     s.negative.base = Some([0.6, 0.35, 0.15]);
     s.negative.gray = Some([0.4, 0.4, 0.4]);
-    s.negative.measured = Some(NegativeMeasurement { base: [0.6, 0.35, 0.15], black: [0.1; 3], white: [0.9; 3], balance: [1.0; 3], ..NegativeMeasurement::default() });
+    s.negative.measured =
+        Some(NegativeMeasurement { base: [0.6, 0.35, 0.15], black: [0.1; 3], white: [0.9; 3], balance: [1.0; 3], ..NegativeMeasurement::default() });
     s
 }
 
