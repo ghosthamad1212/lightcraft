@@ -11,7 +11,7 @@ fn chart(scene: &Spectrum) -> Vec<Spectrum> {
     chart_of(scene, &spectral::COLOR_CHECKER)
 }
 
-fn chart_of(scene: &Spectrum, colours: &[[u8; 3]; 24]) -> Vec<Spectrum> {
+pub(crate) fn chart_of(scene: &Spectrum, colours: &[[u8; 3]; 24]) -> Vec<Spectrum> {
     colours.iter().map(|p| Reflectance::fit(spectral::srgb8_linear(*p), scene).map(|r| r.spectrum()).unwrap_or([0.18; SAMPLES])).collect()
 }
 
@@ -78,10 +78,10 @@ fn convert(s: &Scan, p: Params, gray_pick: bool) -> Vec<[f64; 3]> {
     s.centres.iter().map(|i| c.convert(s.px[*i]).map(f64::from)).collect()
 }
 
-struct Score {
-    mean: f64,
-    worst: f64,
-    neutral_chroma: f64,
+pub(crate) struct Score {
+    pub(crate) mean: f64,
+    pub(crate) worst: f64,
+    pub(crate) neutral_chroma: f64,
 }
 
 /// Hue and chroma error (ΔE2000 at equal lightness) against the chart, and the largest chroma
@@ -90,7 +90,7 @@ fn score(out: &[[f64; 3]]) -> Score {
     score_of(out, &spectral::COLOR_CHECKER)
 }
 
-fn score_of(out: &[[f64; 3]], colours: &[[u8; 3]; 24]) -> Score {
+pub(crate) fn score_of(out: &[[f64; 3]], colours: &[[u8; 3]; 24]) -> Score {
     let mut errs = Vec::new();
     let mut neutral_chroma: f64 = 0.0;
     for (k, o) in out.iter().enumerate() {
@@ -173,7 +173,7 @@ fn report_native_grey() {
     }
 }
 
-fn colorimetric() -> Params {
+pub(crate) fn colorimetric() -> Params {
     Params { tone: Tone::Linear, ..Preset::default_preset().params(&Sliders::default()) }
 }
 
