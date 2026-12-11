@@ -133,10 +133,10 @@ pub fn sample(pixels: &[[f32; 3]], w: usize, h: usize, o: &MeasureOptions) -> Re
         let mut ring = Vec::new();
         for y in (0..h).step_by(step) {
             for x in (0..w).step_by(step) {
-                if !(x0..x1).contains(&x) || !(y0..y1).contains(&y) {
-                    if let Some(p) = pixels.get(y * w + x) {
-                        ring.push(*p);
-                    }
+                if (!(x0..x1).contains(&x) || !(y0..y1).contains(&y))
+                    && let Some(p) = pixels.get(y * w + x)
+                {
+                    ring.push(*p);
                 }
             }
         }
@@ -204,19 +204,19 @@ pub fn measure_samples(s: &Samples, base: Option<[f32; 3]>, o: &MeasureOptions) 
         Some(b) => b,
         None => quantiles(&s.inner, 1.0 - o.base_clip.clamp(0.0, 0.5)).ok_or("empty histogram")?,
     };
-    let px = &s.inner;
+    let px = s.inner.as_slice();
     let (mut black, white) = match o.clip {
         ClipMethod::Channel => (
-            quantiles(&px, 1.0 - o.black_clip.clamp(0.0, 0.5)).ok_or("empty histogram")?,
-            quantiles(&px, o.white_clip.clamp(0.0, 0.5)).ok_or("empty histogram")?,
+            quantiles(px, 1.0 - o.black_clip.clamp(0.0, 0.5)).ok_or("empty histogram")?,
+            quantiles(px, o.white_clip.clamp(0.0, 0.5)).ok_or("empty histogram")?,
         ),
-        ClipMethod::Shared => shared_points(&px, o.black_clip, o.white_clip).ok_or("empty histogram")?,
+        ClipMethod::Shared => shared_points(px, o.black_clip, o.white_clip).ok_or("empty histogram")?,
     };
     for (b, base) in black.iter_mut().zip(base) {
         *b = b.min(base);
     }
-    let median = quantiles(&px, 0.5).ok_or("empty histogram")?;
-    let mean = log_mean(&px);
+    let median = quantiles(px, 0.5).ok_or("empty histogram")?;
+    let mean = log_mean(px);
     let mut m = Measurement { base, black, white, balance: [1.0; 3], balance_mean: [1.0; 3], base_from_border: from_border };
     for ch in 0..3 {
         if m.white[ch] >= m.black[ch] {
