@@ -1,0 +1,23 @@
+[package]
+name = "lightcraft-ui-touch"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "LightCraft's touch-first editor for phones: library grid, full-screen viewer, gestures (L5; no platform code)"
+
+[lints]
+workspace = true
+
+[dependencies]
+lightcraft-engine = { workspace = true }
+# theme tokens, fonts and translations shared with the desktop UI
+lightcraft-ui-egui = { workspace = true }
+egui = { workspace = true }
+serde_json = { workspace = true }
+log = { workspace = true }
+
+[dev-dependencies]
+lightcraft-codecs = { workspace = true }
+# the desktop preview window (`cargo run -p lightcraft-ui-touch --example phone_preview`)
+eframe = { workspace = true, features = ["default_fonts", "wgpu", "x11", "wayland"] }

@@ -1,0 +1,54 @@
+name: Mac build (fork)
+
+# Builds the unsigned Apple-silicon LightCraft app on a hosted macOS runner with the repository's own
+# packaging/macos/nightly.sh and uploads the zip. Run by hand (Actions > Mac build (fork) > Run workflow).
+# Unlike nightly-macos.yml it needs nothing from the private craft-common-actions repositories, so it
+# also runs in a fork. No secrets; the app is not signed or notarized.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: LightCraft.app (aarch64, unsigned)
+    runs-on: macos-15
+    timeout-minutes: 120
+    env:
+      CARGO_TERM_COLOR: always
+      CARGO_INCREMENTAL: 0
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install Rust
+        run: |
+          rustup toolchain install stable --profile minimal --target aarch64-apple-darwin
+          rustup default stable
+          rustc --version
+      - name: Prepare a version for this commit
+        run: |
+          set -euo pipefail
+          base="$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["workspace"]["package"]["version"].split("-")[0])')"
+          sha="$(git rev-parse HEAD)"
+          date="$(date -u +%Y-%m-%d)"
+          {
+            echo "LIGHTCRAFT_BUILD_SHA=$sha"
+            echo "LIGHTCRAFT_BUILD_DATE=$date"
+            echo "LIGHTCRAFT_VERSION=$base-nightly.${date//-/}.$GITHUB_RUN_NUMBER.$GITHUB_RUN_ATTEMPT.g${sha:0:12}"
+          } >>"$GITHUB_ENV"
+      - name: Build the app bundle
+        env:
+          LIGHTCRAFT_BUILD_CHANNEL: nightly-v1
+          CARGO_TARGET_DIR: ${{ runner.temp }}/targets
+          DIST: ${{ runner.temp }}/dist
+        run: bash packaging/macos/nightly.sh --arch aarch64
+      - name: Run the colour and negative tests
+        run: cargo test --release -p lightcraft-film -p lightcraft-engine negative
+      - uses: actions/upload-artifact@v4
+        with:
+          name: lightcraft-macos-aarch64-unsigned
+          path: ${{ runner.temp }}/dist/*.zip
+          if-no-files-found: error
+          retention-days: 14

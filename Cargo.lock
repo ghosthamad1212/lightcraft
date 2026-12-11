@@ -6057,6 +6057,7 @@ dependencies = [
  "dhat",
  "lightcraft-color",
  "lightcraft-develop",
+ "lightcraft-film",
  "lightcraft-geom",
  "lightcraft-inpaint",
  "lightcraft-raster",
@@ -6192,6 +6193,19 @@ dependencies = [
  "serde_json",
  "toml",
  "web-time",
+]
+
+[[package]]
+name = "lightcraft-ui-touch"
+version = "0.22.0"
+dependencies = [
+ "eframe",
+ "egui",
+ "lightcraft-codecs",
+ "lightcraft-engine",
+ "lightcraft-ui-egui",
+ "log",
+ "serde_json",
 ]
 
 [[package]]
