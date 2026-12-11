@@ -5,6 +5,31 @@
 
 use crate::{Analysis, Converter, Encoding, Params, Tone, ValueHistogram, color};
 
+/// How the black and white points are found.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ClipMethod {
+    /// Each channel clips its own share of samples: the most contrast per channel, but a scene
+    /// whose densest part is strongly coloured shifts that channel's point and tints the rest.
+    #[default]
+    Channel,
+    /// The points are the colour of the samples that clip together, ranked by their overall
+    /// density: black and white stay the colour the scene has there, so the clip leaves the
+    /// colour balance alone.
+    Shared,
+}
+
+impl ClipMethod {
+    pub const ALL: [(ClipMethod, &'static str); 2] = [(ClipMethod::Channel, "channel"), (ClipMethod::Shared, "shared")];
+
+    pub fn parse(s: &str) -> Option<Self> {
+        Self::ALL.iter().find(|(_, name)| *name == s).map(|(t, _)| *t)
+    }
+
+    pub fn name(self) -> &'static str {
+        Self::ALL.iter().find(|(t, _)| *t == self).map_or("channel", |(_, name)| name)
+    }
+}
+
 /// How a scan is measured.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct MeasureOptions {
@@ -20,11 +45,24 @@ pub struct MeasureOptions {
     pub neutral: bool,
     /// At most this many pixels are sampled (a regular grid over the image).
     pub max_samples: usize,
+    /// Look for unexposed film in the strip the border leaves out, and take the film base from
+    /// it when there is some; otherwise (and when off) the base is the brightest of the image.
+    pub base_from_border: bool,
+    pub clip: ClipMethod,
 }
 
 impl Default for MeasureOptions {
     fn default() -> Self {
-        Self { border: 0.08, base_clip: 0.001, black_clip: 0.003, white_clip: 0.003, neutral: true, max_samples: 1_000_000 }
+        Self {
+            border: 0.08,
+            base_clip: 0.001,
+            black_clip: 0.003,
+            white_clip: 0.003,
+            neutral: true,
+            max_samples: 1_000_000,
+            base_from_border: true,
+            clip: ClipMethod::Channel,
+        }
     }
 }
 
@@ -37,8 +75,13 @@ pub struct Measurement {
     pub black: [f32; 3],
     /// The densest value (the positive's white).
     pub white: [f32; 3],
-    /// Per-channel mid-tone gammas that neutralise the scene average (1 = none).
+    /// Per-channel mid-tone gammas that neutralise the scene's median (1 = none).
     pub balance: [f32; 3],
+    /// The same from the scene's average density instead of its median: steadier on scenes
+    /// with a large area of one colour, which pulls a median.
+    pub balance_mean: [f32; 3],
+    /// The base came from unexposed film in the border strip, not from the image.
+    pub base_from_border: bool,
 }
 
 impl Measurement {
@@ -53,8 +96,16 @@ impl Measurement {
     }
 }
 
-/// Measures a `w × h` scan of linear samples (row-major, 0..1 per channel).
-pub fn measure(pixels: &[[f32; 3]], w: usize, h: usize, o: &MeasureOptions) -> Result<Measurement, String> {
+/// What a measurement reads from one scan: a grid of linear samples inside the border, and the
+/// film base found in the border strip, if any. A roll combines several ([`crate::roll`]).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Samples {
+    pub inner: Vec<[f32; 3]>,
+    pub ring_base: Option<[f32; 3]>,
+}
+
+/// Reads the samples of a `w × h` scan of linear samples (row-major, 0..1 per channel).
+pub fn sample(pixels: &[[f32; 3]], w: usize, h: usize, o: &MeasureOptions) -> Result<Samples, String> {
     if pixels.len() < w.saturating_mul(h) {
         return Err("the image is smaller than its size says".into());
     }
@@ -66,43 +117,169 @@ pub fn measure(pixels: &[[f32; 3]], w: usize, h: usize, o: &MeasureOptions) -> R
     }
     let area = (x1 - x0).saturating_mul(y1 - y0);
     let step = (libm::ceil(libm::sqrt(area as f64 / o.max_samples.max(1) as f64)) as usize).max(1);
-    // The histogram is binned on the sRGB-encoded values, which spread the dense end (the
-    // highlights, near 0 in linear light) over many more bins than a linear scale would.
-    let mut hist = ValueHistogram::new();
+    let mut inner = Vec::with_capacity(area / (step * step) + 1);
     for y in (y0..y1).step_by(step) {
         for x in (x0..x1).step_by(step) {
             if let Some(p) = pixels.get(y * w + x) {
-                hist.push(Encoding::Srgb.encode3(*p));
+                inner.push(p.map(|v| if v.is_finite() { v.clamp(0.0, 1.0) } else { 0.0 }));
             }
         }
     }
-    if hist.count() == 0 {
+    if inner.is_empty() {
         return Err("no pixels to measure".into());
     }
-    let q = |ch: usize, frac: f32| hist.quantile(ch, frac).map(color::srgb_decode).ok_or_else(|| "empty histogram".to_string());
-    let mut m = Measurement { base: [0.0; 3], black: [0.0; 3], white: [0.0; 3], balance: [1.0; 3] };
-    let mut median = [0.0; 3];
-    for (ch, med) in median.iter_mut().enumerate() {
-        m.base[ch] = q(ch, 1.0 - o.base_clip.clamp(0.0, 0.5))?;
-        m.black[ch] = q(ch, 1.0 - o.black_clip.clamp(0.0, 0.5))?;
-        m.white[ch] = q(ch, o.white_clip.clamp(0.0, 0.5))?;
-        *med = q(ch, 0.5)?;
+    let ring_base = if o.base_from_border && border > 0.0 {
+        let bright = quantiles(&inner, 1.0 - o.base_clip.clamp(0.0, 0.5)).ok_or("empty histogram")?;
+        let mut ring = Vec::new();
+        for y in (0..h).step_by(step) {
+            for x in (0..w).step_by(step) {
+                if !(x0..x1).contains(&x) || !(y0..y1).contains(&y) {
+                    if let Some(p) = pixels.get(y * w + x) {
+                        ring.push(*p);
+                    }
+                }
+            }
+        }
+        film_base_in(&ring, bright)
+    } else {
+        None
+    };
+    Ok(Samples { inner, ring_base })
+}
+
+/// Unexposed film among `ring` samples (the strip the border leaves out), given the image's
+/// brightest values `bright`: samples brighter than nearly all of the image but short of
+/// clipping (the film holder is dark, sprocket holes and gaps show the bare light), with the
+/// brightest cluster (unclipped holes) dropped. `None` when there is too little of it.
+fn film_base_in(ring: &[[f32; 3]], bright: [f32; 3]) -> Option<[f32; 3]> {
+    let mut cand: Vec<[f32; 3]> = ring
+        .iter()
+        .copied()
+        .filter(|p| p.iter().all(|v| v.is_finite()) && p.iter().all(|v| *v < 0.98))
+        .filter(|p| p.iter().zip(bright).all(|(v, b)| *v >= 0.85 * b && *v > 1e-4))
+        .collect();
+    if cand.len() < 16 || cand.len() * 50 < ring.len() {
+        return None;
+    }
+    let sum = |p: &[f32; 3]| p[0] + p[1] + p[2];
+    cand.sort_by(|a, b| sum(a).total_cmp(&sum(b)));
+    let reference = sum(cand.get(cand.len() * 3 / 10)?);
+    cand.retain(|p| sum(p) <= reference * 1.25);
+    let mut base = [0.0f32; 3];
+    for (ch, b) in base.iter_mut().enumerate() {
+        let mut v: Vec<f32> = cand.iter().map(|p| p[ch]).collect();
+        v.sort_by(f32::total_cmp);
+        *b = *v.get(v.len() / 2)?;
+    }
+    // Film base is brighter than (nearly) everything exposed; a strip of image is not.
+    (sum(&base) > sum(&bright) * 1.03).then_some(base)
+}
+
+/// Per-channel quantile `q` of linear samples (binned on their sRGB encoding, which spreads the
+/// dense end over many more bins than a linear scale would).
+fn quantiles(samples: &[[f32; 3]], q: f32) -> Option<[f32; 3]> {
+    let mut hist = ValueHistogram::new();
+    for p in samples {
+        hist.push(Encoding::Srgb.encode3(*p));
+    }
+    let mut out = [0.0; 3];
+    for (ch, o) in out.iter_mut().enumerate() {
+        *o = color::srgb_decode(hist.quantile(ch, q)?);
+    }
+    Some(out)
+}
+
+/// Measures a `w × h` scan of linear samples (row-major, 0..1 per channel).
+pub fn measure(pixels: &[[f32; 3]], w: usize, h: usize, o: &MeasureOptions) -> Result<Measurement, String> {
+    measure_samples(&sample(pixels, w, h, o)?, None, o)
+}
+
+/// Measures samples read by [`sample`]; `base` overrides the film base (a roll's shared one).
+pub fn measure_samples(s: &Samples, base: Option<[f32; 3]>, o: &MeasureOptions) -> Result<Measurement, String> {
+    if s.inner.is_empty() {
+        return Err("no pixels to measure".into());
+    }
+    let from_border = base.is_none() && s.ring_base.is_some();
+    let base = match base.or(s.ring_base) {
+        Some(b) => b,
+        None => quantiles(&s.inner, 1.0 - o.base_clip.clamp(0.0, 0.5)).ok_or("empty histogram")?,
+    };
+    let px = &s.inner;
+    let (mut black, white) = match o.clip {
+        ClipMethod::Channel => (
+            quantiles(&px, 1.0 - o.black_clip.clamp(0.0, 0.5)).ok_or("empty histogram")?,
+            quantiles(&px, o.white_clip.clamp(0.0, 0.5)).ok_or("empty histogram")?,
+        ),
+        ClipMethod::Shared => shared_points(&px, o.black_clip, o.white_clip).ok_or("empty histogram")?,
+    };
+    for (b, base) in black.iter_mut().zip(base) {
+        *b = b.min(base);
+    }
+    let median = quantiles(&px, 0.5).ok_or("empty histogram")?;
+    let mean = log_mean(&px);
+    let mut m = Measurement { base, black, white, balance: [1.0; 3], balance_mean: [1.0; 3], base_from_border: from_border };
+    for ch in 0..3 {
         if m.white[ch] >= m.black[ch] {
             return Err("the scan has no tonal range between black and white (a flat image, or the border leaves too little)".into());
         }
     }
     if o.neutral {
         m.balance = neutral_balance(&m, median);
+        m.balance_mean = neutral_balance(&m, mean);
     }
     Ok(m)
 }
 
-/// Per-channel gammas that bring each channel's median positive to the geometric mean of the
-/// three: the scene averages grey, black and white stay put.
-fn neutral_balance(m: &Measurement, median: [f32; 3]) -> [f32; 3] {
+/// The geometric mean of linear samples, per channel: their mean density.
+pub(crate) fn log_mean(px: &[[f32; 3]]) -> [f32; 3] {
+    let mut log_sum = [0.0f64; 3];
+    for p in px {
+        for (acc, v) in log_sum.iter_mut().zip(p) {
+            *acc += f64::from(libm::log2f(v.max(crate::film::MIN_TRANSMITTANCE)));
+        }
+    }
+    log_sum.map(|v| libm::exp2f((v / px.len().max(1) as f64) as f32))
+}
+
+/// The scene medians and mean densities of `s`.
+pub(crate) fn typical(s: &Samples) -> Option<([f32; 3], [f32; 3])> {
+    Some((quantiles(&s.inner, 0.5)?, log_mean(&s.inner)))
+}
+
+/// Black and white for [`ClipMethod::Shared`]: samples ranked by overall density (the sum of
+/// their log values); each point is the mean colour of a narrow band of samples at the clip
+/// share from its end.
+fn shared_points(px: &[[f32; 3]], black_clip: f32, white_clip: f32) -> Option<([f32; 3], [f32; 3])> {
+    let key = |p: &[f32; 3]| p.iter().map(|v| libm::log2f(v.max(crate::film::MIN_TRANSMITTANCE))).sum::<f32>();
+    let mut order: Vec<(f32, usize)> = px.iter().enumerate().map(|(i, p)| (key(p), i)).collect();
+    order.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let n = order.len();
+    if n == 0 {
+        return None;
+    }
+    let band = (n / 500).max(8).min(n);
+    let mean_of = |from: usize| {
+        let from = from.min(n - band);
+        let mut acc = [0.0f64; 3];
+        for (_, i) in &order[from..from + band] {
+            for (a, v) in acc.iter_mut().zip(px[*i]) {
+                *a += f64::from(libm::log2f(v.max(crate::film::MIN_TRANSMITTANCE)));
+            }
+        }
+        acc.map(|v| libm::exp2f((v / band as f64) as f32))
+    };
+    let share = |c: f32| (if c.is_finite() { c.clamp(0.0, 0.5) } else { 0.0 } * n as f32) as usize;
+    let white = mean_of(share(white_clip));
+    let black = mean_of((n - 1).saturating_sub(share(black_clip)).saturating_sub(band - 1));
+    Some((black, white))
+}
+
+/// Per-channel gammas that bring each channel's `typical` positive (a median or mean scan value)
+/// to the geometric mean of the three: the scene averages grey, black and white stay put.
+pub(crate) fn neutral_balance(m: &Measurement, typical: [f32; 3]) -> [f32; 3] {
     let Some(a) = m.analysis(None) else { return [1.0; 3] };
     let c = Converter::new(&a, &Params { tone: Tone::Linear, ..Params::default() }, Encoding::Linear, None);
-    let out = c.convert(median).map(|v| v.clamp(1e-3, 0.999));
+    let out = c.convert(typical).map(|v| v.clamp(1e-3, 0.999));
     let target = (libm::logf(out[0]) + libm::logf(out[1]) + libm::logf(out[2])) / 3.0;
     out.map(|v| {
         let b = target / libm::logf(v);
@@ -169,5 +346,72 @@ mod tests {
         assert!(measure(&px, 40, 30, &MeasureOptions { max_samples: 0, ..MeasureOptions::default() }).is_err());
         let nan = vec![[f32::NAN, f32::INFINITY, -1.0]; 100];
         assert!(measure(&nan, 10, 10, &MeasureOptions::default()).is_err());
+    }
+
+    /// A frame as a camera sees it on a light table: a dark holder at the very edge, a strip of
+    /// unexposed film with bright sprocket holes, and a scene that never reaches the base (no
+    /// true black in it: its brightest scan value is a third of a stop of density under it).
+    fn framed(w: usize, h: usize) -> Vec<[f32; 3]> {
+        let mut px = Vec::with_capacity(w * h);
+        for y in 0..h {
+            for x in 0..w {
+                let edge = x.min(w - 1 - x).min(y).min(h - 1 - y);
+                px.push(if edge < 3 {
+                    [0.01; 3]
+                } else if edge < 14 {
+                    if y < 14 && (x / 10) % 3 == 0 { [0.99, 0.97, 0.95] } else { BASE }
+                } else {
+                    let s = (x - 14) as f32 / (w - 28) as f32;
+                    let e = libm::exp2f(0.8 + s * (RANGE_STOPS - 0.8));
+                    [film::transmittance(e, BASE[0]), film::transmittance(e, BASE[1]), film::transmittance(e, BASE[2])]
+                });
+            }
+        }
+        px
+    }
+
+    #[test]
+    fn the_base_comes_from_unexposed_film_in_the_border_when_there_is_some() {
+        let (w, h) = (300, 200);
+        let px = framed(w, h);
+        let o = MeasureOptions { border: 0.1, ..MeasureOptions::default() };
+        let m = measure(&px, w, h, &o).unwrap();
+        assert!(m.base_from_border, "{m:?}");
+        let inside = measure(&px, w, h, &MeasureOptions { base_from_border: false, ..o }).unwrap();
+        assert!(!inside.base_from_border);
+        for ch in 0..3 {
+            assert!((m.base[ch] - BASE[ch]).abs() / BASE[ch] < 0.02, "border base {:?} vs {BASE:?}", m.base);
+            // The image alone puts the base at its brightest scene value, too dense.
+            assert!(inside.base[ch] < BASE[ch] * 0.9, "{inside:?}");
+        }
+        // No film in the strip (a scan cropped to the image): the image's own brightest values.
+        let px = scan(w, h).into_iter().map(|p| if p == BASE { [0.01; 3] } else { p }).collect::<Vec<_>>();
+        assert!(!measure(&px, w, h, &o).unwrap().base_from_border);
+    }
+
+    #[test]
+    fn a_shared_clip_keeps_the_colour_of_a_neutral_scene_with_a_coloured_extreme() {
+        // A grey ramp with a saturated blue patch denser in blue than any grey: a per-channel
+        // clip takes blue's white from the patch and tints the greys yellow.
+        let (w, h) = (200, 100);
+        let mut px = Vec::with_capacity(w * h);
+        for y in 0..h {
+            for x in 0..w {
+                let s = x as f32 / (w - 1) as f32;
+                let e = if y < 10 && x > 150 { [2.0, 4.0, 200.0] } else { [libm::exp2f(s * 5.0); 3] };
+                px.push([0, 1, 2].map(|ch| film::transmittance(e[ch], BASE[ch])));
+            }
+        }
+        let o = MeasureOptions { border: 0.0, neutral: false, base_from_border: false, ..MeasureOptions::default() };
+        let grey_at = |m: &Measurement| {
+            let c = Converter::new(&m.analysis(None).unwrap(), &Params { tone: Tone::Linear, ..Params::default() }, Encoding::Linear, None);
+            c.convert([0, 1, 2].map(|ch| film::transmittance(16.0, BASE[ch])))
+        };
+        let spread = |c: [f32; 3]| c.iter().cloned().fold(0.0f32, f32::max) / c.iter().cloned().fold(1.0f32, f32::min).max(1e-4);
+        let per_channel = grey_at(&measure(&px, w, h, &o).unwrap());
+        let shared = grey_at(&measure(&px, w, h, &MeasureOptions { clip: ClipMethod::Shared, ..o }).unwrap());
+        std::eprintln!("a grey through per-channel clip {per_channel:?}, shared {shared:?}");
+        assert!(spread(shared) < 1.1 && spread(per_channel) > spread(shared) * 1.2, "{per_channel:?} vs {shared:?}");
+        assert_eq!(ClipMethod::parse("shared"), Some(ClipMethod::Shared));
     }
 }

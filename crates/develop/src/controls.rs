@@ -315,6 +315,19 @@ controls! {
     "negative.fade" => negative.fade, "Fade", Negative, -100, 100, 0, 1, 0, Centered;
     "negative.glow" => negative.glow, "Glow", Negative, -100, 100, 0, 1, 0, Centered;
     "negative.range" => negative.range, "Dynamic Range", Negative, 1, 10, 3, 0.1, 1, Plain;
+    "negative.softHighs" => negative.soft_highs, "Soft Highlights", Negative, 0, 100, 0, 1, 0, Plain;
+    "negative.softLows" => negative.soft_lows, "Soft Shadows", Negative, 0, 100, 0, 1, 0, Plain;
+    "negative.midsRed" => negative.mids_red, "Midtones Cyan / Red", Negative, -50, 50, 0, 1, 0, Gradient { from: "#30b8c0", to: "#d84040" };
+    "negative.midsGreen" => negative.mids_green, "Midtones Magenta / Green", Negative, -50, 50, 0, 1, 0, Gradient { from: "#c040b0", to: "#3aa040" };
+    "negative.midsBlue" => negative.mids_blue, "Midtones Yellow / Blue", Negative, -50, 50, 0, 1, 0, Gradient { from: "#e0b030", to: "#3a78d8" };
+    "negative.highsRed" => negative.highs_red, "Highlights Cyan / Red", Negative, -50, 50, 0, 1, 0, Gradient { from: "#30b8c0", to: "#d84040" };
+    "negative.highsGreen" => negative.highs_green, "Highlights Magenta / Green", Negative, -50, 50, 0, 1, 0, Gradient { from: "#c040b0", to: "#3aa040" };
+    "negative.highsBlue" => negative.highs_blue, "Highlights Yellow / Blue", Negative, -50, 50, 0, 1, 0, Gradient { from: "#e0b030", to: "#3a78d8" };
+    "negative.highsRange" => negative.highs_range, "Highlights Range", Negative, 0, 100, 30, 1, 0, Plain;
+    "negative.lowsRed" => negative.lows_red, "Shadows Cyan / Red", Negative, -50, 50, 0, 1, 0, Gradient { from: "#30b8c0", to: "#d84040" };
+    "negative.lowsGreen" => negative.lows_green, "Shadows Magenta / Green", Negative, -50, 50, 0, 1, 0, Gradient { from: "#c040b0", to: "#3aa040" };
+    "negative.lowsBlue" => negative.lows_blue, "Shadows Yellow / Blue", Negative, -50, 50, 0, 1, 0, Gradient { from: "#e0b030", to: "#3a78d8" };
+    "negative.lowsRange" => negative.lows_range, "Shadows Range", Negative, 0, 100, 30, 1, 0, Plain;
 }
 
 /// Template specs of the indexed controls (`<family>.<field>`; addressed as `<family>.<i>.<field>`).

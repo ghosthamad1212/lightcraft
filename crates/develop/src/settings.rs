@@ -305,10 +305,48 @@ pub struct Negative {
     /// Advanced: a scan colour that should come out grey (linear sRGB, 0..1).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub gray: Option<[f64; 3]>,
+    /// Advanced: a second scan colour that should come out grey, darker or lighter than `gray`:
+    /// with both, the balance solves each channel's slope as well as its gain.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub gray2: Option<[f64; 3]>,
     /// The whole-scan measurement; `None` converts from the film base alone (the picked one, else
     /// the preset's typical mask colour).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub measured: Option<NegativeMeasurement>,
+    /// Pre-saturation (1..5): colour separation before the tone curve; `None` is the preset's.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub presat: Option<f64>,
+    /// The automatic colour balance (`lightcraft_film::AutoBalance` names; empty is neutral).
+    pub auto_balance: String,
+    /// The measurement's inputs, kept so a re-measure (a new light, a new clip) uses the same:
+    /// % of each edge left out, 0..45.
+    pub border: f64,
+    /// % of samples allowed to clip to white and to black, 0..5.
+    pub white_clip: f64,
+    pub black_clip: f64,
+    /// How black and white are found (`lightcraft_film::ClipMethod` names; empty is per channel).
+    pub clip_method: String,
+    /// Look for the film base in the border strip the measurement leaves out.
+    pub base_from_border: bool,
+    /// How this frame was measured with its roll (`lightcraft_film::roll::Process` names;
+    /// empty: this frame alone).
+    pub roll: String,
+    /// Colour balance of the mid-tones (red / cyan, green / magenta, blue / yellow), −50..50.
+    pub mids_red: f64,
+    pub mids_green: f64,
+    pub mids_blue: f64,
+    /// Highlight and shadow toning (same axes, −50..50) and how far each reaches (0..100).
+    pub highs_red: f64,
+    pub highs_green: f64,
+    pub highs_blue: f64,
+    pub highs_range: f64,
+    pub lows_red: f64,
+    pub lows_green: f64,
+    pub lows_blue: f64,
+    pub lows_range: f64,
+    /// Tonal roll-off into white and into black, 0..100.
+    pub soft_highs: f64,
+    pub soft_lows: f64,
 }
 
 impl Default for Negative {
@@ -335,14 +373,36 @@ impl Default for Negative {
             range: 3.0,
             base: None,
             gray: None,
+            gray2: None,
             measured: None,
+            presat: None,
+            auto_balance: String::new(),
+            border: 8.0,
+            white_clip: 0.3,
+            black_clip: 0.3,
+            clip_method: String::new(),
+            base_from_border: true,
+            roll: String::new(),
+            mids_red: 0.0,
+            mids_green: 0.0,
+            mids_blue: 0.0,
+            highs_red: 0.0,
+            highs_green: 0.0,
+            highs_blue: 0.0,
+            highs_range: 30.0,
+            lows_red: 0.0,
+            lows_green: 0.0,
+            lows_blue: 0.0,
+            lows_range: 30.0,
+            soft_highs: 0.0,
+            soft_lows: 0.0,
         }
     }
 }
 
 impl Default for NegativeMeasurement {
     fn default() -> Self {
-        Self { base: [0.0; 3], black: [0.0; 3], white: [0.0; 3], balance: [1.0; 3] }
+        Self { base: [0.0; 3], black: [0.0; 3], white: [0.0; 3], balance: [1.0; 3], balance_mean: [1.0; 3], base_from_border: false }
     }
 }
 
@@ -369,19 +429,39 @@ impl Negative {
             &mut n.shadows,
             &mut n.whites,
             &mut n.blacks,
+            &mut n.mids_red,
+            &mut n.mids_green,
+            &mut n.mids_blue,
+            &mut n.highs_red,
+            &mut n.highs_green,
+            &mut n.highs_blue,
+            &mut n.lows_red,
+            &mut n.lows_green,
+            &mut n.lows_blue,
         ] {
             *v = fit(*v, -50.0, 50.0, 0.0);
         }
+        n.highs_range = fit(n.highs_range, 0.0, 100.0, 30.0);
+        n.lows_range = fit(n.lows_range, 0.0, 100.0, 30.0);
+        n.soft_highs = fit(n.soft_highs, 0.0, 100.0, 0.0);
+        n.soft_lows = fit(n.soft_lows, 0.0, 100.0, 0.0);
+        n.presat = n.presat.map(|v| fit(v, 1.0, 5.0, 3.0));
+        n.border = fit(n.border, 0.0, 45.0, 8.0);
+        n.white_clip = fit(n.white_clip, 0.0, 5.0, 0.3);
+        n.black_clip = fit(n.black_clip, 0.0, 5.0, 0.3);
         n.fade = fit(n.fade, -100.0, 100.0, 0.0);
         n.glow = fit(n.glow, -100.0, 100.0, 0.0);
         n.range = fit(n.range, 1.0, 10.0, 3.0);
         n.base = n.base.map(unit);
         n.gray = n.gray.map(unit);
+        n.gray2 = n.gray2.map(unit);
         n.measured = n.measured.map(|m| NegativeMeasurement {
             base: unit(m.base),
             black: unit(m.black),
             white: unit(m.white),
             balance: m.balance.map(|v| fit(v, 0.4, 2.5, 1.0)),
+            balance_mean: m.balance_mean.map(|v| fit(v, 0.4, 2.5, 1.0)),
+            base_from_border: m.base_from_border,
         });
         n
     }
@@ -398,6 +478,10 @@ pub struct NegativeMeasurement {
     pub white: [f64; 3],
     /// Per-channel mid-tone gammas that make the scene average grey (1 = none).
     pub balance: [f64; 3],
+    /// The same from the scene's mean density rather than its median.
+    pub balance_mean: [f64; 3],
+    /// The base came from unexposed film in the border strip.
+    pub base_from_border: bool,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

@@ -36,6 +36,63 @@ impl WbPreset {
     }
 }
 
+/// The automatic colour balance a measurement offers: which of its balances applies, and a
+/// warmth on top. Colour negative film usually wants a little warmth after a strictly neutral
+/// balance, so there are warm and cool leanings of it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum AutoBalance {
+    /// The scene's median made grey.
+    #[default]
+    Neutral,
+    /// Neutral, then warmer.
+    Warm,
+    /// Neutral, then cooler.
+    Cool,
+    /// The scene's mean density made grey: steadier where one colour fills much of the frame.
+    Average,
+    /// Halfway between the median and the mean, a touch warm.
+    Blend,
+    /// No automatic balance: the levels alone, for a stock whose colour should be kept as the
+    /// film rendered it, or a balance set by hand.
+    Off,
+}
+
+impl AutoBalance {
+    pub const ALL: [(AutoBalance, &'static str); 6] = [
+        (AutoBalance::Neutral, "neutral"),
+        (AutoBalance::Warm, "warm"),
+        (AutoBalance::Cool, "cool"),
+        (AutoBalance::Average, "average"),
+        (AutoBalance::Blend, "blend"),
+        (AutoBalance::Off, "off"),
+    ];
+
+    pub fn parse(s: &str) -> Option<Self> {
+        Self::ALL.iter().find(|(_, name)| *name == s).map(|(t, _)| *t)
+    }
+
+    /// The per-channel balance from a measurement's median balance and mean balance.
+    pub fn balance(self, median: [f32; 3], mean: [f32; 3]) -> [f32; 3] {
+        let ok = |v: f32| if v.is_finite() { v.clamp(0.4, 2.5) } else { 1.0 };
+        match self {
+            Self::Neutral | Self::Warm | Self::Cool => median.map(ok),
+            Self::Average => mean.map(ok),
+            Self::Blend => [0, 1, 2].map(|ch| libm::sqrtf(ok(median[ch]) * ok(mean[ch]))),
+            Self::Off => [1.0; 3],
+        }
+    }
+
+    /// Temperature offset in slider units.
+    pub fn temp(self) -> f32 {
+        match self {
+            Self::Warm => 6.0,
+            Self::Cool => -6.0,
+            Self::Blend => 3.0,
+            _ => 0.0,
+        }
+    }
+}
+
 /// Colour models: how the positive's colours are rendered.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Look {
