@@ -38,6 +38,12 @@ fn photo_menu_opens_the_panel_and_the_selector_picks_the_film_base() {
     assert!(negative(&h).advanced);
     assert!(negative(&h).base.is_none());
 
+    // the panel's sections fold, which brings the Film Base section into view
+    for section in ["section:neg-tone", "section:neg-color"] {
+        let r = h.request("ui.clickWidget", json!({"id": section}), T);
+        assert_eq!(r["ok"], true, "{r}");
+        h.settle(SETTLE);
+    }
     let r = h.request("ui.clickWidget", json!({"id": "icon:negBase"}), T);
     assert_eq!(r["ok"], true, "{r}");
     h.settle(SETTLE);
@@ -82,6 +88,7 @@ fn the_gray_point_selector_and_the_modes() {
     h.request("ui.menu.invoke", json!({"command": "photo.convertNegative"}), T);
     h.settle(SETTLE);
     click(&mut h, "button:negativeMode-advanced");
+    click(&mut h, "section:neg-tone");
     click(&mut h, "icon:negGray");
     assert_eq!(h.app.ui.tool, "negGray");
     let img = h.app.image_rect.expect("the photo is on screen");
@@ -149,4 +156,39 @@ fn without_a_photo_the_menu_entry_is_an_error() {
     let r = h.request("ui.menu.invoke", json!({"command": "photo.convertNegative"}), T);
     assert_eq!(r["ok"], false, "{r}");
     assert_ne!(h.app.ui.right, RightPanel::Negative);
+}
+
+/// The panel's workflow over a roll: with three frames selected, one button converts all three,
+/// each measured on its own scan, and the active frame stays active; Sync to Frames then gives the
+/// others the active frame's film.
+#[test]
+fn the_roll_converts_each_frame_and_syncs_the_film() {
+    let mut h = demo();
+    let ids: Vec<u64> = h.app.session.visible().iter().take(3).map(|x| x.0).collect();
+    let r = h.request("engine.execute", json!({"command": "library.select", "params": {"ids": ids, "active": ids[0]}}), T);
+    assert_eq!(r["ok"], true, "{r}");
+    h.request("ui.menu.invoke", json!({"command": "panel.negative"}), T);
+    h.settle(SETTLE);
+    assert!(!negative(&h).enabled);
+    click(&mut h, "button:negative-convert");
+    assert_eq!(h.app.session.active().map(|x| x.0), Some(ids[0]), "the frame being edited stays active");
+    let of = |h: &Headless, id: u64| h.app.session.develop_of(lightcraft_catalog::PhotoId(id)).unwrap().negative.clone();
+    let measured: Vec<_> = ids.iter().map(|id| of(&h, *id)).collect();
+    assert!(measured.iter().all(|n| n.enabled && n.measured.is_some()), "{measured:?}");
+    assert_ne!(measured[0].measured, measured[1].measured, "each frame measured from its own scan");
+
+    h.request("engine.execute", json!({"command": "develop.negative", "params": {"preset": "Gold 200"}}), T);
+    click(&mut h, "section:neg-tone");
+    click(&mut h, "section:neg-color");
+    click(&mut h, "button:negative-syncRoll");
+    for id in &ids[1..] {
+        assert_eq!(of(&h, *id).preset, "Gold 200", "frame {id} took the active frame's film");
+        assert_eq!(of(&h, *id).measured, of(&h, ids[0]).measured, "and its measurement");
+    }
+
+    // Measure Each Frame gives them their own measurement back, keeping the film
+    click(&mut h, "button:negative-measureRoll");
+    assert_ne!(of(&h, ids[1]).measured, of(&h, ids[0]).measured);
+    assert_eq!(of(&h, ids[1]).preset, "Gold 200");
+    assert_eq!(h.app.session.active().map(|x| x.0), Some(ids[0]));
 }
