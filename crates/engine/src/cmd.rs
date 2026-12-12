@@ -36,7 +36,7 @@ mod masks;
 mod merge;
 pub mod metadata;
 pub mod missing;
-mod negative;
+pub(crate) mod negative;
 mod organize;
 mod prefs;
 mod preset_files;

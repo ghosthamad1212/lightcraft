@@ -40,7 +40,7 @@ fn flag(p: &Value, key: &str, c: &str) -> Result<Option<bool>> {
 
 /// The scan the measurement and the pickers read: the preview-size source, so a picked colour and
 /// the measurement it sits next to come from the same pixels.
-const SCAN: SourceLevel = SourceLevel::Preview;
+pub(crate) const SCAN: SourceLevel = SourceLevel::Preview;
 
 /// The crop's box of photo `id`'s oriented scan (straightening left aside): what is measured.
 fn framed(src: &lightcraft_raster::Rgb32f, d: &DevelopSettings) -> lightcraft_raster::Rgb32f {
@@ -69,6 +69,45 @@ fn measure_one(samples: &lightcraft_pipeline::negative::film::Samples, n: &Negat
     let o = lightcraft_pipeline::negative::measure_options(n);
     let m = lightcraft_pipeline::negative::film::measure::measure_samples(samples, None, &o).map_err(|e| bad(c, e))?;
     Ok(lightcraft_pipeline::negative::stored(&m))
+}
+
+/// The geometric mean of each channel of photo `src`'s conversion with `d`, inside the border
+/// buffer `d` leaves out: what a frame looks like overall, for matching another to it.
+pub(crate) fn converted_mean(src: &lightcraft_raster::Rgb32f, d: &DevelopSettings) -> Option<[f64; 3]> {
+    let mut img = framed(src, d);
+    lightcraft_pipeline::negative::apply(&mut img, d);
+    let (w, h) = (img.width, img.height);
+    let b = (d.negative.border / 100.0).clamp(0.0, 0.45);
+    let (bx, by) = ((w as f64 * b) as usize, (h as f64 * b) as usize);
+    let step = ((w * h) / 250_000).max(1).isqrt().max(1);
+    let (mut n, mut sum) = (0f64, [0f64; 3]);
+    for y in (by..h.saturating_sub(by)).step_by(step) {
+        for x in (bx..w.saturating_sub(bx)).step_by(step) {
+            let p = img.data.get(y * w + x)?;
+            for ch in 0..3 {
+                sum[ch] += (p[ch] as f64).max(1e-4).ln();
+            }
+            n += 1.0;
+        }
+    }
+    (n > 0.0).then(|| sum.map(|v| (v / n).exp()))
+}
+
+/// Exposure, temperature and tint moved so a conversion whose overall colour is `now` comes out
+/// `want`: exposure by the luminance ratio, temperature and tint by solving the white balance
+/// gains (red and blue against each other, green against both) for the colour ratios.
+fn matched(n: &Negative, now: [f64; 3], want: [f64; 3]) -> (f64, f64, f64) {
+    let lum = |c: [f64; 3]| 0.2627 * c[0] + 0.678 * c[1] + 0.0593 * c[2];
+    let exposure = (n.exposure + (lum(want) / lum(now).max(1e-6)).log2()).clamp(-5.0, 5.0);
+    let k = [0, 1, 2].map(|ch| want[ch] / now[ch].max(1e-6));
+    // the gains white_balance makes: red 1 + 0.4 t, green 1 - 0.3 u, blue 1 - 0.4 t (t, u = slider / 50)
+    let (t, u) = (n.temp.clamp(-50.0, 50.0) / 50.0, n.tint.clamp(-50.0, 50.0) / 50.0);
+    let rb = (1.0 + 0.4 * t) / (1.0 - 0.4 * t) * k[0] / k[2];
+    let t_new = ((rb - 1.0) / (0.4 * (rb + 1.0))).clamp(-1.0, 1.0);
+    let (r_new, b_new) = (1.0 + 0.4 * t_new, 1.0 - 0.4 * t_new);
+    let g_rel = (1.0 - 0.3 * u) / ((1.0 + 0.4 * t) * (1.0 - 0.4 * t)).sqrt() * k[1] / (k[0] * k[2]).sqrt();
+    let u_new = ((1.0 - g_rel * (r_new * b_new).sqrt()) / 0.3).clamp(-1.0, 1.0);
+    (exposure, t_new * 50.0, u_new * 50.0)
 }
 
 /// A number parameter inside `lo..=hi`: `None` when absent.
@@ -276,6 +315,54 @@ pub fn specs() -> Vec<CommandSpec> {
                 let n = ops.len();
                 s.commit(label, Op::Batch { ops })?;
                 Ok(json!({"changed": n, "process": process.name(), "frames": report}))
+            }
+        ),
+        cmd!(
+            "develop.negativeMatch",
+            "Match Frames",
+            [],
+            None,
+            "{ids?: photo ids (default the selection)} — make the selected frames look like the active one: each takes the active photo's conversion settings, is measured on its own, then its Exposure, Temp and Tint are set so its converted picture (inside the border buffer) has the active one's overall brightness and colour; one undo step → {changed, frames: [{id, exposure, temp, tint, limited}]} (`limited`: a slider hit its end, so the match is partial)",
+            has_selection,
+            |s, p| {
+                let c = "develop.negativeMatch";
+                let reference = s.active().ok_or_else(|| bad(c, "no active photo"))?;
+                let rd = s.develop_of(reference).unwrap_or_default();
+                if !lightcraft_pipeline::negative::enabled(&rd) {
+                    return Err(bad(c, "the active photo is not a converted negative"));
+                }
+                let rsrc = s.source_now(reference, SCAN).map_err(|e| bad(c, e))?;
+                let want = converted_mean(&rsrc, &rd).ok_or_else(|| bad(c, "the active photo has nothing to measure inside its border"))?;
+                let ids: Vec<crate::PhotoId> = s.targets(p).map_err(|e| bad(c, e.to_string()))?.into_iter().filter(|x| *x != reference).collect();
+                if ids.is_empty() {
+                    return Err(bad(c, "select the frames to match besides the active one"));
+                }
+                let template = Negative { base: None, gray: None, gray2: None, measured: None, roll: String::new(), ..rd.negative.clone() };
+                let label = "Match Frames";
+                let (mut ops, mut report) = (Vec::new(), Vec::new());
+                for id in ids {
+                    let Some(d) = s.develop_of(id) else { continue };
+                    let mut d = (*d).clone();
+                    let src = s.source_now(id, SCAN).map_err(|e| bad(c, e))?;
+                    let own = measure_one(&samples_of(&src, &d, &template, c)?, &template, c)?;
+                    d.negative = Negative { measured: Some(own), ..template.clone() };
+                    // twice: the tone curve bends the first estimate
+                    for _ in 0..2 {
+                        let now =
+                            converted_mean(&src, &d).ok_or_else(|| bad(c, format!("photo {} has nothing to measure inside its border", id.0)))?;
+                        let (e, t, u) = matched(&d.negative, now, want);
+                        (d.negative.exposure, d.negative.temp, d.negative.tint) = (e, t, u);
+                    }
+                    let n = &d.negative;
+                    let limited = n.exposure.abs() >= 5.0 || n.temp.abs() >= 50.0 || n.tint.abs() >= 50.0;
+                    report.push(json!({"id": id.0, "exposure": n.exposure, "temp": n.temp, "tint": n.tint, "limited": limited}));
+                    ops.extend(s.develop_op(id, d, label));
+                }
+                let n = ops.len();
+                if n > 0 {
+                    s.commit(label, Op::Batch { ops })?;
+                }
+                Ok(json!({"changed": n, "frames": report}))
             }
         ),
         cmd!(
