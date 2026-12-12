@@ -388,7 +388,7 @@ impl Default for Negative {
             auto_balance: String::new(),
             border: 15.0,
             white_clip: 0.3,
-            black_clip: 0.3,
+            black_clip: 1.0,
             clip_method: String::new(),
             base_from_border: true,
             roll: String::new(),
@@ -459,7 +459,7 @@ impl Negative {
         n.presat = n.presat.map(|v| fit(v, 1.0, 5.0, 3.0));
         n.border = fit(n.border, 0.0, 45.0, 15.0);
         n.white_clip = fit(n.white_clip, 0.0, 5.0, 0.3);
-        n.black_clip = fit(n.black_clip, 0.0, 5.0, 0.3);
+        n.black_clip = fit(n.black_clip, 0.0, 5.0, 1.0);
         n.fade = fit(n.fade, -100.0, 100.0, 0.0);
         n.glow = fit(n.glow, -100.0, 100.0, 0.0);
         n.range = fit(n.range, 1.0, 10.0, 3.0);

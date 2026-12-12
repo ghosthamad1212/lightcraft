@@ -216,8 +216,10 @@ mod tests {
     #[test]
     fn the_grey_line_keeps_greys_grey_where_a_lawn_and_unequal_layers_fool_the_plain_balance() {
         let s = frame([0.08, 0.3, 0.04], 0.45, 0.0, WHITE);
-        let plain = measure_samples(&s, None, &MeasureOptions::default()).unwrap();
-        let lined = measure_samples(&s, None, &MeasureOptions { grey_line: true, ..MeasureOptions::default() }).unwrap();
+        // the line against the plain balance at the black clip this was measured with (0.3 %)
+        let o = MeasureOptions { black_clip: 0.003, ..MeasureOptions::default() };
+        let plain = measure_samples(&s, None, &o).unwrap();
+        let lined = measure_samples(&s, None, &MeasureOptions { grey_line: true, ..o }).unwrap();
         let (p, l) = (worst(&plain, 0.0, WHITE), worst(&lined, 0.0, WHITE));
         std::eprintln!("worst grey cast: near-grey balance alone {p:.3} stops, with the grey line {l:.3}");
         // one frame may bend the line only a little (the layers here differ by a fifth), so some

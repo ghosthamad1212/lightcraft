@@ -174,18 +174,55 @@ fn measure_scaled(frames: &[Samples], base: [f32; 3], process: Process, o: &Meas
     }
     // A frame too flat to measure alone takes the roll's points.
     let slope = slopes(&roll);
+    let colour_own = o.neutral && !o.grey_line;
     Ok(own
         .iter()
-        .map(|m| match m {
+        .zip(frames)
+        .map(|(m, f)| match m {
             Some(m) => {
                 // with the grey line, the lab's partial exposure correction; otherwise each frame
                 // keeps its own exposure in full
                 let follow = if o.partial_exposure { follow(&roll, m) } else { [1.0; 2] };
-                Measurement { black: shift(roll.black, m.black, base, slope, follow), white: shift(roll.white, m.white, base, slope, follow), ..roll }
+                let mut out = Measurement {
+                    black: if colour_own {
+                        own_colour(shift(roll.black, m.black, base, slope, follow), m.black, base)
+                    } else {
+                        shift(roll.black, m.black, base, slope, follow)
+                    },
+                    white: if colour_own {
+                        own_colour(shift(roll.white, m.white, base, slope, follow), m.white, base)
+                    } else {
+                        shift(roll.white, m.white, base, slope, follow)
+                    },
+                    ..roll
+                };
+                // The light is the frame's own: a roll shot under tungsten indoors and sodium lamps
+                // outside needs a different balance per frame, and one shared balance turns the
+                // frames unlike the roll's middle red or green. The film's part (base, the channels'
+                // slopes and points) stays shared; each frame's near-grey colours set its own
+                // balance, the roll's when the frame has too few of them.
+                if colour_own && let Some(b) = grey_balance(&out, &f.inner) {
+                    (out.balance, out.balance_mean) = (b, b);
+                }
+                out
             }
             None => roll,
         })
         .collect())
+}
+
+/// A roll point `shared` (at the level the roll gives the frame) with the frame's own point's
+/// channel relations: each channel's density offset from the three channels' mean is the frame's
+/// own, the mean stays. The film's base stays the roll's; the light the frame was shot under
+/// (tungsten indoors, sodium lamps outside) is the frame's. Never brighter than the base.
+fn own_colour(shared: [f32; 3], own: [f32; 3], base: [f32; 3]) -> [f32; 3] {
+    let d = |v: f32, ch: usize| libm::log2f(base[ch].max(MIN_TRANSMITTANCE) / v.max(MIN_TRANSMITTANCE));
+    let mean = |p: [f32; 3]| (d(p[0], 0) + d(p[1], 1) + d(p[2], 2)) / 3.0;
+    let (ms, mo) = (mean(shared), mean(own));
+    [0, 1, 2].map(|ch| {
+        let dens = ms + (d(own[ch], ch) - mo);
+        (base[ch] * libm::exp2f(-dens)).min(base[ch])
+    })
 }
 
 /// Each channel's density slope relative to green on the roll: its density range between the
@@ -300,7 +337,44 @@ mod tests {
         // The red frame alone used to go cyan (a cast of 6.7 stops, the roll 0.46); balancing on the
         // scene's near-grey colours keeps both grey.
         assert!(cast(a) < 0.1 && cast(r) < 0.1, "grey stays grey: alone {} stops, roll {} stops", cast(a), cast(r));
-        assert!(roll.iter().all(|m| m.balance == roll[0].balance && m.base == roll[0].base), "one colour for the roll");
+        assert!(roll.iter().all(|m| m.base == roll[0].base), "one film base for the roll");
+    }
+
+    #[test]
+    fn a_frame_under_another_light_keeps_its_own_balance_on_a_roll() {
+        // three frames in daylight and one under tungsten (red strong, blue weak), on one film
+        let light = |l: [f32; 3]| {
+            let (w, h) = (200usize, 120usize);
+            let px: Vec<[f32; 3]> = (0..w * h)
+                .map(|i| {
+                    let (x, y) = (i % w, i / w);
+                    if x >= 12 && x < w - 12 && y >= 12 && y < h - 12 {
+                        let g = 0.02 + 0.9 * (y as f32 / h as f32);
+                        [0, 1, 2].map(|ch| film::transmittance_at((g * l[ch] * 50.0).max(1.0), BASE[ch], crate::NEGATIVE_GAMMA))
+                    } else {
+                        BASE
+                    }
+                })
+                .collect();
+            samples(&(px, w, h))
+        };
+        let tungsten = [1.0, 0.6, 0.3];
+        let s = [light([1.0; 3]), light([1.0; 3]), light([1.0; 3]), light(tungsten)];
+        let roll = measure_roll(&s, Process::Adaptive, &MeasureOptions::default()).unwrap();
+        let alone = measure_roll(&s, Process::Frame, &MeasureOptions::default()).unwrap();
+        let grey = |m: &Measurement, g: f32| {
+            let a = m.analysis(None).unwrap();
+            let p = Params { tone: Tone::Linear, range: RANGE_STOPS, balance: m.balance, ..Params::default() };
+            let neg = [0, 1, 2].map(|ch| film::transmittance_at((g * tungsten[ch] * 50.0).max(1.0), BASE[ch], crate::NEGATIVE_GAMMA));
+            Converter::new(&a, &p, Encoding::Linear, None).convert(neg)
+        };
+        for g in [0.1, 0.3, 0.6] {
+            let (r, a) = (cast(grey(&roll[3], g)), cast(grey(&alone[3], g)));
+            std::eprintln!("tungsten frame, grey {g}: cast on the roll {r:.3} stops, alone {a:.3}");
+            // the roll's daylight balance used to turn it orange (about a stop and a half)
+            assert!(r < 0.2 && r <= a + 0.05, "grey {g}: roll {r}, alone {a}");
+        }
+        assert!(roll.iter().all(|m| m.base == roll[0].base), "one film base for the roll");
     }
 
     #[test]
