@@ -268,6 +268,19 @@ fn a_roll_converts_together_in_one_undo_step() {
 }
 
 #[test]
+fn a_roll_leaves_no_second_gray_point_without_the_first() {
+    let mut s = Session::with_demo();
+    let ids: Vec<u64> = s.visible_cloned().iter().take(2).map(|p| p.0).collect();
+    s.execute("develop.negativePick", &json!({"x": 0.3, "y": 0.3, "target": "gray"})).unwrap();
+    s.execute("develop.negativePick", &json!({"x": 0.7, "y": 0.6, "target": "gray2"})).unwrap();
+    s.execute("develop.negativeRoll", &json!({"ids": ids})).unwrap();
+    for id in ids {
+        let n = s.develop_of(crate::PhotoId(id)).unwrap().negative.clone();
+        assert!(n.gray2.is_none() || n.gray.is_some(), "photo {id}: a second gray point without the first: {n:?}");
+    }
+}
+
+#[test]
 fn film_details_are_set_on_the_photos_in_one_undo_step() {
     let mut s = Session::with_demo();
     let ids: Vec<u64> = s.visible_cloned().iter().take(2).map(|p| p.0).collect();
