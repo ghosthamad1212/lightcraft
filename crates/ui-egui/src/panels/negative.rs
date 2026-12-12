@@ -27,8 +27,7 @@ use super::right::fold_header;
 use crate::LightcraftApp;
 use crate::icons::Icon;
 use crate::theme::Tokens;
-use crate::widgets::button::Button;
-use crate::widgets::{divider, register, slider_salted, text_button};
+use crate::widgets::{divider, register, slider_salted};
 use lightcraft_develop::ControlSpec;
 
 /// The sliders under Advanced in either mode.
@@ -151,7 +150,7 @@ fn picker_row(app: &mut LightcraftApp, ui: &mut egui::Ui, tool: &str, label: &st
                     }
                 }
                 let clear = if tool == "negBase" { "clearBase" } else { "clearGray" };
-                if picked.is_some() && text_button(ui, &format!("negative-{clear}"), "Clear", false).clicked() {
+                if picked.is_some() && flat_button(ui, &format!("negative-{clear}"), "Clear", 0.0, false, true) {
                     set(app, ui, json!({ clear: true }));
                 }
             });
@@ -168,7 +167,7 @@ fn put_selector_away(app: &mut LightcraftApp) {
 
 /// The Done button: as Return (`tool.done`), back to the Edit panel.
 fn done_button(app: &mut LightcraftApp, ui: &mut egui::Ui) {
-    if text_button(ui, "negative-done", "Done", false).clicked() {
+    if flat_button(ui, "negative-done", "Done", 0.0, false, true) {
         let _ = app.run("tool.done", json!({}));
     }
 }
@@ -270,13 +269,62 @@ fn convert(app: &mut LightcraftApp, ui: &egui::Ui, frames: usize, p: Value) {
     }
 }
 
-/// A wide button for a section's main step.
-fn step_button(ui: &mut egui::Ui, widget: &str, label: &str, primary: bool, enabled: bool) -> bool {
-    let mut b = Button::new(label).widget(format!("button:{widget}")).min_width(ui.available_width()).enabled(enabled);
-    if primary {
-        b = b.primary();
+/// A flat, square button with a small spaced capital label, `width` wide (`button:{widget}`;
+/// its accessible name is the label as written). `strong` fills it with the accent.
+fn flat_button(ui: &mut egui::Ui, widget: &str, label: &str, width: f32, strong: bool, enabled: bool) -> bool {
+    flat_button_tip(ui, widget, label, width, strong, enabled, "")
+}
+
+/// [`flat_button`] with a tooltip (`tip`, translated; empty for none). A `width` of 0 fits the
+/// label.
+fn flat_button_tip(ui: &mut egui::Ui, widget: &str, label: &str, width: f32, strong: bool, enabled: bool, tip: &str) -> bool {
+    let t = Tokens::get(ui.ctx());
+    let text = crate::i18n::tr(label);
+    let width = if width > 0.0 {
+        width
+    } else {
+        let g = ui.painter().layout_no_wrap(text.to_uppercase(), t.semibold(10.5), t.text);
+        g.size().x + text.chars().count() as f32 * 1.4 + 20.0
+    };
+    let (_, r) = ui.allocate_space(vec2(width, 28.0));
+    let resp = crate::widgets::HitArea::new(text.to_string(), ui.scope_id().with(("flat-button", widget)))
+        .widget(format!("button:{widget}"))
+        .enabled(enabled)
+        .show_at(ui, r);
+    let fill = match (strong, resp.response.hovered() && enabled) {
+        (true, false) => t.accent,
+        (true, true) => t.accent.gamma_multiply(1.15),
+        (false, true) => t.hover,
+        (false, false) => t.button,
+    };
+    let ink = if !enabled {
+        t.text_disabled
+    } else if strong {
+        Color32::WHITE
+    } else {
+        t.text_label
+    };
+    let p = ui.painter();
+    p.rect(r, 1.0, fill, egui::Stroke::new(1.0, if strong { fill } else { t.button_border }), egui::StrokeKind::Inside);
+    let galley = egui::WidgetText::from(egui::RichText::new(text.to_uppercase()).font(t.semibold(10.5)).extra_letter_spacing(1.4)).into_galley(
+        ui,
+        Some(egui::TextWrapMode::Truncate),
+        r.width() - 6.0,
+        egui::TextStyle::Button,
+    );
+    ui.painter().galley(r.center() - galley.size() / 2.0, galley, ink);
+    resp.face_under_ring();
+    let clicked = enabled && resp.clicked();
+    if !tip.is_empty() {
+        let _ = resp.on_hover_text(crate::i18n::tr(tip));
     }
-    b.show(ui).clicked()
+    clicked
+}
+
+/// [`flat_button`] across the row.
+fn step_button(ui: &mut egui::Ui, widget: &str, label: &str, strong: bool, enabled: bool) -> bool {
+    let w = ui.available_width();
+    flat_button(ui, widget, label, w, strong, enabled)
 }
 
 /// The fold of everything past the essentials; starts closed.
@@ -399,17 +447,17 @@ fn crop_section(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &lightcraft_devel
     padded(ui, |ui| {
         ui.horizontal(|ui| {
             ui.label(egui::RichText::new(crate::i18n::tr("Rotate")).font(t.font(13.0)).color(t.text_dim));
-            if text_button(ui, "negative-rotateLeft", "Left", false).clicked() {
+            if flat_button(ui, "negative-rotateLeft", "Left", 0.0, false, true) {
                 run(app, ui, "photo.rotateLeft", json!({}));
             }
-            if text_button(ui, "negative-rotateRight", "Right", false).clicked() {
+            if flat_button(ui, "negative-rotateRight", "Right", 0.0, false, true) {
                 run(app, ui, "photo.rotateRight", json!({}));
             }
         });
     });
     control(app, ui, d, "crop.angle", true);
     padded(ui, |ui| {
-        if text_button(ui, "negative-cropOnPhoto", "Adjust the Crop on the Photo", false).clicked() {
+        if flat_button(ui, "negative-cropOnPhoto", "Adjust the Crop on the Photo", 0.0, false, true) {
             run(app, ui, "panel.crop", json!({}));
         }
     });
@@ -424,9 +472,7 @@ fn action_bar(app: &mut LightcraftApp, ui: &mut egui::Ui, n: &lightcraft_develop
         ui.horizontal(|ui| {
             let gap = ui.spacing().item_spacing.x;
             let w = ((ui.available_width() - gap * 4.0) / 5.0).max(24.0);
-            let button = |ui: &mut egui::Ui, id: &str, label: &str, tip: &str, enabled: bool| {
-                Button::new(label).widget(format!("button:{id}")).min_width(w).small().tooltip(tip).enabled(enabled).show(ui).clicked()
-            };
+            let button = |ui: &mut egui::Ui, id: &str, label: &str, tip: &str, enabled: bool| flat_button_tip(ui, id, label, w, false, enabled, tip);
             if button(ui, "negative-copy", "Copy", "Copy this photo's edit settings", true)
                 && let Err(e) = app.run("develop.copy", json!({}))
             {
@@ -582,7 +628,7 @@ pub fn show(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) {
             } else {
                 crate::i18n::tr("Export {n} Frames…").replace("{n}", &roll.len().to_string())
             };
-            if text_button(ui, "negative-export", &label, false).clicked()
+            if flat_button(ui, "negative-export", &label, 120.0, false, true)
                 && let Err(e) = app.run("dialog.export", json!({}))
             {
                 app.toast(ui.ctx(), e);
@@ -610,7 +656,7 @@ fn advanced(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &lightcraft_develop::
         ui.horizontal(|ui| {
             for (label, advanced) in [("Simple", false), ("Advanced", true)] {
                 let key = if advanced { "negativeMode-advanced" } else { "negativeMode-simple" };
-                if text_button(ui, key, label, n.advanced == advanced).clicked() && n.advanced != advanced {
+                if flat_button(ui, key, label, 0.0, n.advanced == advanced, true) && n.advanced != advanced {
                     if !advanced {
                         put_selector_away(app);
                     }
@@ -626,10 +672,10 @@ fn advanced(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &lightcraft_develop::
     let others = roll.len() - 1;
     padded(ui, |ui| {
         ui.horizontal(|ui| {
-            if text_button(ui, "negative-measure", "Measure Again", false).clicked() {
+            if flat_button(ui, "negative-measure", "Measure Again", 0.0, false, true) {
                 set(app, ui, json!({"measure": true, "border": border_of(ui)}));
             }
-            if others > 0 && text_button(ui, "negative-measureRoll", "Measure Each Frame", false).clicked() {
+            if others > 0 && flat_button(ui, "negative-measureRoll", "Measure Each Frame", 0.0, false, true) {
                 convert(app, ui, roll.len(), json!({"process": "frame", "border": border_of(ui)}));
             }
         });

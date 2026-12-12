@@ -72,7 +72,7 @@ pub enum DarkTheme {
     Midnight,
     /// The default on macOS.
     #[cfg_attr(target_os = "macos", default)]
-    Slate,
+    Film,
 }
 
 /// The theme the light appearance uses.
@@ -85,12 +85,12 @@ pub enum LightTheme {
 }
 
 impl DarkTheme {
-    pub const ALL: [DarkTheme; 3] = [DarkTheme::Charcoal, DarkTheme::Midnight, DarkTheme::Slate];
+    pub const ALL: [DarkTheme; 3] = [DarkTheme::Charcoal, DarkTheme::Midnight, DarkTheme::Film];
     pub fn kind(self) -> crate::theme::ThemeKind {
         match self {
             DarkTheme::Charcoal => crate::theme::ThemeKind::Charcoal,
             DarkTheme::Midnight => crate::theme::ThemeKind::Midnight,
-            DarkTheme::Slate => crate::theme::ThemeKind::Slate,
+            DarkTheme::Film => crate::theme::ThemeKind::Film,
         }
     }
 }
@@ -379,7 +379,7 @@ impl AppSettings {
         match kind {
             ThemeKind::Charcoal => self.dark_theme = DarkTheme::Charcoal,
             ThemeKind::Midnight => self.dark_theme = DarkTheme::Midnight,
-            ThemeKind::Slate => self.dark_theme = DarkTheme::Slate,
+            ThemeKind::Film => self.dark_theme = DarkTheme::Film,
             ThemeKind::Silver => self.light_theme = LightTheme::Silver,
             ThemeKind::Paper => self.light_theme = LightTheme::Paper,
         }
