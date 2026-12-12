@@ -70,6 +70,8 @@ fn default_groups() -> Vec<SettingsGroup> {
         Geometry,
         LensBlur,
         Calibration,
+        // Convert Negative is copied with the other groups by default (see SettingsGroup::default_copy)
+        Negative,
     ]
 }
 fn names(groups: &[SettingsGroup]) -> Vec<String> {
