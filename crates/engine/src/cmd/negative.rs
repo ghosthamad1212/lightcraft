@@ -319,6 +319,8 @@ pub fn specs() -> Vec<CommandSpec> {
                 template.enabled = true;
                 template.base = None;
                 template.gray = None;
+                // the second gray point only means something beside the first
+                template.gray2 = None;
                 let mut frames = Vec::with_capacity(ids.len());
                 let mut spaces = Vec::with_capacity(ids.len());
                 for id in &ids {

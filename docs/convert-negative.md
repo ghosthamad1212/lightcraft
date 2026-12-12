@@ -81,7 +81,8 @@ are their makers' trademarks and only say which stock a recipe takes after.
 | `photo.convertNegative` | Photo ▸ Convert Negative: switches the conversion on (measuring it if it has no measurement) and opens the panel. No photo selected: an error. |
 | `develop.negative` | Switches the conversion on or off and sets its choices; see the parameters below. Returns the conversion, with `presetName` and, when it measured, the `border` used (%). |
 | `develop.negativePick` | `{x, y, target?}`: the film base (`target: "base"`, the default) or the gray point (`"gray"`) from the scan at a normalized point (outside 0 … 1: the nearest edge). Switches the conversion on and to Advanced, and measures it first if it has no measurement. |
-| `develop.negativeRoll` | `{ids?, border?, preset?}`: converts every selected frame (or `ids`) in one undo step. Each frame is measured on its own scan; the film choices (preset, tone, look, white balance, sliders, picked film base) come from the active photo when it is converted. Returns `{converted, failed}`. |
+| `develop.negativeRoll` | `{ids?, process?, …}` plus the `develop.negative` choices: converts every selected frame (or `ids`) in one undo step with the active photo's conversion settings. `process` is `roll` (the default: one film base and colour for the roll, each frame's own density range), `roll_fixed` (one measurement for every frame) or `frame` (each frame measured alone). Picked film base and gray points are cleared on every frame, the active one included, because each frame is measured again. Returns `{changed, process, frames: [{id, measuredBase}]}`. |
+| `develop.negativeMatch` | `{ids?}`: Match Frames. Each selected frame takes the active photo's conversion settings, is measured on its own, then gets the Exposure, Temp and Tint that give it the active photo's overall brightness and colour, in one undo step. Returns `{changed, frames: [{id, exposure, temp, tint, limited}]}`; `limited` means a slider reached its end and the match is partial. |
 | `develop.set` | The sliders above, by id. |
 
 `develop.negative` parameters (each optional; an unknown name or a wrong type is an error, and then
@@ -96,7 +97,7 @@ nothing changes):
 | `look` | string | unchanged | `neutral`, `lab_warm`, `lab_cool`, `print`, `clean`, `scan_crisp`, `scan_open`; `""` = the preset's. The two scan looks also set the tone profile when `tone` is `""` |
 | `wb` | string | unchanged | `as_is`, `warm`, `cool`, `tungsten_film`; `""` = As Shot |
 | `measure` | bool | `false` | Measure the scan again (also while off) |
-| `border` | number | 8 | % of each edge the measurement leaves out, 0 … 45 |
+| `border` | number | 15 | % of each edge the measurement leaves out, 0 … 45 |
 | `clearBase`, `clearGray` | bool | `false` | Forget the picked film base or gray point |
 
 Switching on measures the scan when it has no measurement yet.
