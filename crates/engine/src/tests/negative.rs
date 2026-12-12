@@ -317,22 +317,32 @@ fn matching_gives_frames_the_active_frames_brightness_and_colour() {
     s.execute("develop.negativeRoll", &json!({"ids": ids.iter().map(|i| i.0).collect::<Vec<_>>(), "process": "frame"})).unwrap();
     let off = |a: [f64; 3], b: [f64; 3]| (0..3).map(|ch| (a[ch] / b[ch]).ln().abs()).fold(0.0, f64::max);
     let before: Vec<f64> = others.iter().map(|id| off(look(&mut s, crate::PhotoId(*id)), want)).collect();
+    let settings_before: Vec<_> = others.iter().map(|id| s.develop_of(crate::PhotoId(*id)).unwrap().negative.clone()).collect();
     let r = s.execute("develop.negativeMatch", &json!({"ids": ids.iter().map(|i| i.0).collect::<Vec<_>>()})).unwrap();
-    assert_eq!(r["changed"].as_u64(), Some(2), "{r}");
+    assert_eq!(r["changed"].as_u64(), Some(2), "every measured frame is converted: {r}");
     // (the demo's photos are positives read as negatives, so their casts are far apart: a slider
     // can run out, which the result says)
-    for ((id, before), frame) in others.iter().zip(before).zip(r["frames"].as_array().unwrap()) {
+    for (((id, before), frame), was) in others.iter().zip(before).zip(r["frames"].as_array().unwrap()).zip(&settings_before) {
         let after = off(look(&mut s, crate::PhotoId(*id)), want);
         std::eprintln!("frame {id}: {before:.3} -> {after:.3} (largest channel log ratio to the active frame), {frame}");
-        // every frame gets closer; one reported matched is close
-        assert!(after < before, "frame {id}: {before} -> {after}: {r}");
-        if frame["matched"] == true {
-            assert!(after < 0.1, "frame {id} reported matched: {after}: {r}");
+        if frame["applied"] == true {
+            // a frame changed is matched, closely, with every slider inside its range
+            assert!(after < before && after < 0.1 && frame["limited"] == false, "frame {id}: {before} -> {after}: {r}");
+        } else {
+            // one not matched, or matched only with a slider at its end, takes the copied
+            // conversion alone: Exposure, Temp, Tint and the mids stay at the active frame's
+            let now = s.develop_of(crate::PhotoId(*id)).unwrap().negative.clone();
+            assert!(
+                now.enabled && (now.exposure, now.temp, now.tint, now.mids_red) == (was.exposure, was.temp, was.tint, was.mids_red),
+                "frame {id}: {r}"
+            );
+            assert!((after - before).abs() < 0.01, "frame {id} looks as the copy left it: {before} -> {after}");
         }
     }
-    // the mid-tone balance takes the colour Temp and Tint cannot reach: with Temp and Tint alone,
-    // neither demo frame had room left
-    assert!(r["frames"].as_array().unwrap().iter().any(|f| f["matched"] == true), "{r}");
+    // the demo's photos are different scenes, positives read as negatives: too far apart to
+    // match inside the sliders, so they are reported and left alone (frames that do match are in
+    // the roll test below)
+    assert!(r["frames"].as_array().unwrap().iter().any(|f| f["applied"] == false && f["limited"] == true), "{r}");
     s.execute("edit.undo", &json!({})).unwrap();
     assert!(s.develop_of(crate::PhotoId(others[0])).unwrap().negative.roll.is_empty(), "one undo step takes the match back");
     assert!(s.execute("develop.negativeMatch", &json!({"ids": [reference.0]})).is_err(), "nothing to match");
@@ -360,9 +370,15 @@ fn exposure_roll(tag: &str) -> (std::path::PathBuf, Vec<&'static str>) {
     let (w, h) = (scene.width, scene.height);
     // an orange mask, a frame border of bare film, density rising with exposure
     let base = [0.85f32, 0.5, 0.28];
-    let frames = [("a_normal.png", 0.0f32), ("b_under.png", -1.0), ("c_over.png", 1.0), ("d_over2.png", 2.0)];
+    // each shot under a slightly different light, which Match is there to even out
+    let frames = [
+        ("a_normal.png", 0.0f32, [1.0f32, 1.0, 1.0]),
+        ("b_under.png", -1.0, [1.15, 1.0, 0.85]),
+        ("c_over.png", 1.0, [0.9, 1.0, 1.12]),
+        ("d_over2.png", 2.0, [1.0, 0.9, 1.0]),
+    ];
     let mut names = Vec::new();
-    for (name, stops) in frames.iter().copied().chain([("e_blank.png", f32::NAN)]) {
+    for (name, stops, light) in frames.iter().copied().chain([("e_blank.png", f32::NAN, [1.0; 3])]) {
         let data: Vec<[u8; 4]> = (0..w * h)
             .map(|i| {
                 let (x, y) = (i % w, i / w);
@@ -371,7 +387,7 @@ fn exposure_roll(tag: &str) -> (std::path::PathBuf, Vec<&'static str>) {
                     if edge || stops.is_nan() {
                         base[ch]
                     } else {
-                        let e = (scene.data[i][ch].max(1e-3) * 2f32.powf(stops) / 0.002).max(1.0);
+                        let e = (scene.data[i][ch].max(1e-3) * light[ch] * 2f32.powf(stops) / 0.002).max(1.0);
                         base[ch] * e.powf(-0.6)
                     }
                 };
@@ -414,7 +430,7 @@ fn match_never_leaves_a_frame_further_off_than_it_found_it_and_skips_a_blank_one
         assert_eq!(frames.len(), ids.len() - 1, "{r}");
         let blank = frames.iter().find(|f| f["id"] == ids[4].0).unwrap();
         assert!(blank["skipped"].is_string(), "the blank frame is skipped with a reason, not an error: {r}");
-        for f in frames.iter().filter(|f| f["skipped"].is_null()) {
+        for f in frames.iter().filter(|f| f["applied"] == true) {
             let id = crate::PhotoId(f["id"].as_u64().unwrap());
             let after = off(look(&mut s, id).unwrap(), want);
             let reported = f["error"].as_f64().unwrap();
@@ -425,7 +441,7 @@ fn match_never_leaves_a_frame_further_off_than_it_found_it_and_skips_a_blank_one
             }
         }
         // on frames of one scene a stop or two apart, sliders have room: all of them match
-        assert!(frames.iter().filter(|f| f["skipped"].is_null()).all(|f| f["matched"] == true), "reference {}: {r}", reference.0);
+        assert!(frames.iter().filter(|f| f["skipped"].is_null()).all(|f| f["applied"] == true), "reference {}: {r}", reference.0);
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
