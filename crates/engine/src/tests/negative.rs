@@ -311,7 +311,8 @@ fn matching_gives_frames_the_active_frames_brightness_and_colour() {
     for ((id, before), frame) in others.iter().zip(before).zip(r["frames"].as_array().unwrap()) {
         let after = off(look(&mut s, crate::PhotoId(*id)), want);
         std::eprintln!("frame {id}: {before:.3} -> {after:.3} (largest channel log ratio to the active frame), {frame}");
-        assert!(after < before * 0.5, "frame {id}: {before} -> {after}: {r}");
+        // a frame whose sliders ran out (`limited`) can only get closer; one with room matches closely
+        assert!(after < before, "frame {id}: {before} -> {after}: {r}");
         if frame["limited"] == false {
             assert!(after < 0.1, "frame {id} within the sliders should match closely: {after}: {r}");
         }
