@@ -840,7 +840,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Find Dust Spots",
             [],
             None,
-            "{sensitivity?: 0..100 (50), add?: bool (true)} — find sensor-dust spots (small soft dark spots on smooth areas) and add a heal spot on each (one undo step) → {spots: [{x, y, size}], added}",
+            "{sensitivity?: 0..100 (50), add?: bool (true)} — find dust spots (small soft spots on smooth areas: darker than around them, or brighter on a converted film negative) and add a heal spot on each (one undo step) → {spots: [{x, y, size}], added}",
             has_active,
             |s, p| {
                 let c = "spot.findDust";
@@ -848,7 +848,13 @@ pub fn specs() -> Vec<CommandSpec> {
                 // the uncropped photo, so positions are the spots' own coordinates
                 let job = s.render_job(id, 1600, 1600, false, false).ok_or_else(|| bad(c, "no photo"))?;
                 let img = job.run().rendered.map_err(|e| bad(c, e))?.image;
-                let found = lightcraft_pipeline::dust::detect(&img, f64_or(p, "sensitivity", 50.0) as f32);
+                // dust on a film negative is bright in the positive converted from it
+                let polarity = if lightcraft_pipeline::negative::enabled(&s.develop_of(id).unwrap_or_default()) {
+                    lightcraft_pipeline::dust::Polarity::Bright
+                } else {
+                    lightcraft_pipeline::dust::Polarity::Dark
+                };
+                let found = lightcraft_pipeline::dust::detect_as(&img, f64_or(p, "sensitivity", 50.0) as f32, polarity);
                 let out: Vec<Value> = found.iter().map(|d| json!({"x": d.x, "y": d.y, "size": d.radius})).collect();
                 if !p.get("add").and_then(Value::as_bool).unwrap_or(true) || found.is_empty() {
                     return Ok(json!({"spots": out, "added": 0}));

@@ -207,24 +207,80 @@ fn a_recipe_can_reset_a_negative_slider() {
 }
 
 #[test]
-fn convert_roll_converts_every_selected_frame_in_one_undo_step() {
+fn measurement_choices_are_stored_and_changing_them_measures_again() {
     let mut s = Session::with_demo();
-    let ids: Vec<u64> = s.visible().iter().take(3).map(|p| p.0).collect();
-    assert!(ids.len() >= 2, "the demo has several photos");
-    s.execute("library.select", &json!({"ids": [ids[0]], "active": ids[0]})).unwrap();
-    s.execute("develop.negative", &json!({"preset": "portra400"})).unwrap();
-    let r = s.execute("develop.negativeRoll", &json!({"ids": ids})).unwrap();
-    assert_eq!(r["converted"], ids.len(), "{r}");
-    assert_eq!(r["failed"], json!([]), "{r}");
-    for id in &ids {
-        let n = s.develop_of(lightcraft_catalog::PhotoId(*id)).unwrap().negative.clone();
-        assert!(n.enabled && n.measured.is_some(), "frame {id} converted and measured");
-        assert_eq!(n.preset, "Portra 400", "the roll shares the active frame's film");
+    s.execute("develop.negative", &json!({})).unwrap();
+    let first = negative(&s).measured.unwrap();
+    // choices the measurement does not read change nothing measured
+    s.execute("develop.negative", &json!({"autoBalance": "warm", "presat": 4})).unwrap();
+    let n = negative(&s);
+    assert_eq!((n.auto_balance.as_str(), n.presat), ("warm", Some(4.0)));
+    assert_eq!(n.measured, Some(first));
+    // a clip, a border or the clip method does
+    let r = s.execute("develop.negative", &json!({"whiteClip": 2, "clipMethod": "shared", "border": 12})).unwrap();
+    assert_eq!(r["border"], 12.0, "{r}");
+    let n = negative(&s);
+    assert_eq!((n.white_clip, n.clip_method.as_str(), n.border), (2.0, "shared", 12.0));
+    assert_ne!(n.measured, Some(first), "measured again");
+    s.execute("develop.negative", &json!({"presat": null})).unwrap();
+    assert_eq!(negative(&s).presat, None, "null is the preset's own");
+    for p in
+        [json!({"autoBalance": "sepia"}), json!({"clipMethod": 2}), json!({"whiteClip": 9}), json!({"presat": 0.5}), json!({"baseFromBorder": "yes"})]
+    {
+        assert!(s.execute("develop.negative", &p).is_err(), "{p}");
     }
+}
+
+#[test]
+fn a_second_gray_point_makes_a_neutral_pair() {
+    let mut s = Session::with_demo();
+    s.execute("develop.negativePick", &json!({"x": 0.3, "y": 0.3, "target": "gray"})).unwrap();
+    s.execute("develop.negativePick", &json!({"x": 0.7, "y": 0.6, "target": "gray2"})).unwrap();
+    let n = negative(&s);
+    assert!(n.gray.is_some() && n.gray2.is_some(), "{n:?}");
+    s.execute("develop.negative", &json!({"clearGray": true})).unwrap();
+    let n = negative(&s);
+    assert!(n.gray.is_none() && n.gray2.is_none(), "clearing removes both");
+}
+
+#[test]
+fn a_roll_converts_together_in_one_undo_step() {
+    let mut s = Session::with_demo();
+    let ids: Vec<u64> = s.visible_cloned().iter().take(3).map(|p| p.0).collect();
+    assert_eq!(ids.len(), 3, "the demo has photos to treat as a roll");
+    s.execute("develop.negative", &json!({"preset": "Portra 400"})).unwrap();
+    let r = s.execute("develop.negativeRoll", &json!({"ids": ids, "autoBalance": "average"})).unwrap();
+    assert_eq!((r["changed"].as_u64(), r["process"].as_str()), (Some(3), Some("roll")), "{r}");
+    let frames: Vec<_> = ids.iter().map(|id| s.develop_of(crate::PhotoId(*id)).unwrap().negative.clone()).collect();
+    for n in &frames {
+        assert!(n.enabled && n.preset == "Portra 400" && n.auto_balance == "average" && n.roll == "roll", "{n:?}");
+    }
+    let m: Vec<_> = frames.iter().map(|n| n.measured.unwrap()).collect();
+    assert!(m.iter().all(|x| x.base == m[0].base && x.balance == m[0].balance), "one base and one colour for the roll");
+    let fixed = s.execute("develop.negativeRoll", &json!({"ids": ids, "process": "roll_fixed"})).unwrap();
+    assert_eq!(fixed["process"], "roll_fixed");
+    let m: Vec<_> = ids.iter().map(|id| s.develop_of(crate::PhotoId(*id)).unwrap().negative.measured.unwrap()).collect();
+    assert!(m.windows(2).all(|w| w[0] == w[1]), "one measurement for every frame");
     s.execute("edit.undo", &json!({})).unwrap();
-    // one undo put every other frame back; the first keeps its own earlier conversion
-    for id in &ids[1..] {
-        assert!(!s.develop_of(lightcraft_catalog::PhotoId(*id)).unwrap().negative.enabled, "frame {id} unconverted by one undo");
+    assert_eq!(s.develop_of(crate::PhotoId(ids[1])).unwrap().negative.roll, "roll", "one undo step");
+    assert!(s.execute("develop.negativeRoll", &json!({"ids": ids, "process": "darkroom"})).is_err());
+    assert!(s.execute("develop.negativeRoll", &json!({"ids": []})).is_err());
+}
+
+#[test]
+fn film_details_are_set_on_the_photos_in_one_undo_step() {
+    let mut s = Session::with_demo();
+    let ids: Vec<u64> = s.visible_cloned().iter().take(2).map(|p| p.0).collect();
+    let r =
+        s.execute("photo.setFilm", &json!({"ids": ids, "stock": "Kodak Portra 800", "camera": "Pentax 67", "ratedIso": 1600, "push": 1})).unwrap();
+    assert_eq!(r["changed"], 2);
+    let film = |s: &Session, id: u64| s.catalog.photo(crate::PhotoId(id)).unwrap().meta.film.clone();
+    assert_eq!((film(&s, ids[1]).stock.as_str(), film(&s, ids[1]).rated_iso, film(&s, ids[1]).push), ("Kodak Portra 800", Some(1600), Some(1.0)));
+    s.execute("photo.setFilm", &json!({"ids": [ids[0]], "ratedIso": null, "camera": ""})).unwrap();
+    assert_eq!((film(&s, ids[0]).rated_iso, film(&s, ids[0]).camera.as_str(), film(&s, ids[0]).stock.as_str()), (None, "", "Kodak Portra 800"));
+    s.execute("edit.undo", &json!({})).unwrap();
+    assert_eq!(film(&s, ids[0]).rated_iso, Some(1600));
+    for p in [json!({"ratedIso": 0}), json!({"push": 9}), json!({"stock": 4})] {
+        assert!(s.execute("photo.setFilm", &p).is_err(), "{p}");
     }
-    assert!(s.execute("develop.negativeRoll", &json!({"ids": ids, "border": 90})).is_err());
 }

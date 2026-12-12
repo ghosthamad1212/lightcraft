@@ -1919,3 +1919,50 @@ fn the_conflict_policy_still_applies_to_files_already_on_disk() {
         assert_eq!(written.first().map(String::as_str), want, "{conflict:?}");
     }
 }
+
+/// A scanned film photo exports as what it was shot on: the film camera, lens and rated speed in
+/// place of the digitising camera's (kept as `digitizedWith`, its copy-stand exposure left out),
+/// and the stock, push, lab, roll and frame as film fields in the XMP.
+#[test]
+fn a_film_photo_exports_its_film_details() {
+    use lightcraft_catalog::{Catalog, FilmInfo, Photo, PhotoId, Source};
+    let mut p = Photo::new(PhotoId(1), Source::Demo { scene: 0 }, "a.nef", "nef", 10, 10, "2026-09-30T00:00:00");
+    p.meta.camera = "Nikon D5300".into();
+    p.meta.shutter = "1/60".into();
+    p.meta.iso = Some(100);
+    p.meta.film = FilmInfo {
+        stock: "Kodak Portra 800".into(),
+        camera: "Pentax 67".into(),
+        lens: "105mm f/2.4".into(),
+        rated_iso: Some(1600),
+        push: Some(1.0),
+        roll: "2026-14".into(),
+        frame: "7".into(),
+        ..FilmInfo::default()
+    };
+    let all = export_metadata(&p, &Catalog::new(), &ExportOptions::default()).unwrap();
+    assert_eq!((all.model.as_deref(), all.lens_model.as_deref(), all.iso), (Some("Pentax 67"), Some("105mm f/2.4"), Some(1600)));
+    assert!(all.exposure_time.is_none(), "the copy stand's shutter is not the shot's");
+    let film = |m: &lightcraft_meta::Metadata, k: &str| m.film.iter().find(|(n, _)| n == k).map(|(_, v)| v.clone());
+    assert_eq!(film(&all, "digitizedWith").as_deref(), Some("Nikon D5300"));
+    assert_eq!(film(&all, "filmStock").as_deref(), Some("Kodak Portra 800"));
+    assert_eq!(film(&all, "filmPush").as_deref(), Some("+1"));
+    let xmp = lightcraft_meta::write_xmp(&all, None);
+    for v in ["Kodak Portra 800", "Pentax 67", "Nikon D5300", "2026-14"] {
+        assert!(xmp.contains(v), "{v} in the XMP");
+    }
+    // Without camera details the stock still goes; the film camera does not.
+    let o = ExportOptions { metadata: MetadataPolicy::AllExceptCamera, ..Default::default() };
+    let m = export_metadata(&p, &Catalog::new(), &o).unwrap();
+    assert!(m.model.is_none() && film(&m, "filmCamera").is_none() && film(&m, "filmStock").is_some());
+    // An ordinary photo gets none of it; a converted negative names its film preset.
+    p.meta.film = FilmInfo::default();
+    assert!(export_metadata(&p, &Catalog::new(), &ExportOptions::default()).unwrap().film.is_empty());
+    let mut d = (*p.develop).clone();
+    d.negative.enabled = true;
+    d.negative.preset = "Portra 400".into();
+    p.develop = std::sync::Arc::new(d);
+    let m = export_metadata(&p, &Catalog::new(), &ExportOptions::default()).unwrap();
+    assert_eq!(film(&m, "filmStock").as_deref(), Some("Portra 400"));
+    assert_eq!(m.model.as_deref(), Some("Nikon D5300"), "no film camera given: the digitiser stays");
+}

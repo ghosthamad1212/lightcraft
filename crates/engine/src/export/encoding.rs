@@ -377,5 +377,54 @@ pub fn export_metadata(photo: &lightcraft_catalog::Photo, catalog: &lightcraft_c
         out.exposure_time = m.shutter_seconds();
         out.iso = m.iso;
     }
+    film_metadata(photo, o, &mut out);
     Some(out)
+}
+
+/// A film photo's details in `out`: the film's stock (the photo's own, else the film preset its
+/// conversion uses), and under the full policy its camera, lens and rated speed in place of the
+/// digitising camera's, which is kept as `digitizedWith`. The digitiser's exposure settings
+/// describe the copy stand, not the shot, so they are left out then.
+fn film_metadata(photo: &lightcraft_catalog::Photo, o: &ExportOptions, out: &mut Metadata) {
+    let f = &photo.meta.film;
+    let text = |s: &str| (!s.trim().is_empty()).then(|| s.trim().to_string());
+    let negative = &photo.develop.negative;
+    let preset = (lightcraft_pipeline::negative::enabled(&photo.develop))
+        .then(|| lightcraft_pipeline::negative::preset_of(negative))
+        .filter(|p| !matches!(p.name, "Standard" | "Monochrome"))
+        .map(|p| p.name.to_string());
+    let stock = text(&f.stock).or(preset);
+    if f.is_empty() && stock.is_none() {
+        return;
+    }
+    let mut add = |k: &str, v: Option<String>| {
+        if let Some(v) = v {
+            out.film.push((k.to_string(), v));
+        }
+    };
+    add("filmStock", stock);
+    add("filmPush", f.push.filter(|p| p.is_finite() && *p != 0.0).map(|p| format!("{p:+}")));
+    add("filmLab", text(&f.lab));
+    add("filmRoll", text(&f.roll));
+    add("filmFrame", text(&f.frame));
+    if o.metadata != MetadataPolicy::All {
+        return;
+    }
+    add("filmRatedIso", f.rated_iso.map(|v| v.to_string()));
+    let camera = text(&f.camera);
+    if let Some(camera) = camera {
+        add("filmCamera", Some(camera.clone()));
+        add("filmLens", text(&f.lens));
+        add("digitizedWith", text(&photo.meta.camera));
+        out.make = None;
+        out.model = Some(camera);
+        out.lens_make = None;
+        out.lens_model = text(&f.lens);
+        out.focal_length = None;
+        out.f_number = None;
+        out.exposure_time = None;
+        out.iso = f.rated_iso;
+    } else if let Some(lens) = text(&f.lens) {
+        out.film.push(("filmLens".into(), lens));
+    }
 }

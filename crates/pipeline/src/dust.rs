@@ -2,6 +2,10 @@
 //! on smooth areas (sky, walls). Classical: a blurred copy gives the surroundings, the darkening
 //! is compared with the local texture so detail doesn't trigger it, and each candidate blob
 //! must be small and roughly round.
+//!
+//! On a converted film negative dust is the other way round: a speck or fibre on the film (or on
+//! the digitising camera's sensor) blocks light, so the scan is darker there, and the positive
+//! made from it is *brighter* than its surroundings. [`Polarity::Bright`] looks for that.
 
 use lightcraft_raster::{Plane, Rgba8, blur::gaussian};
 
@@ -15,8 +19,23 @@ pub struct DustSpot {
     pub strength: f32,
 }
 
+/// Which way dust differs from its surroundings in the rendered image.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Polarity {
+    /// Darker: sensor dust on an ordinary photo.
+    #[default]
+    Dark,
+    /// Brighter: dust on a film negative, seen in the positive converted from it.
+    Bright,
+}
+
 /// Dust spots in a rendered image; `sensitivity` 0..100 (higher finds fainter spots).
 pub fn detect(img: &Rgba8, sensitivity: f32) -> Vec<DustSpot> {
+    detect_as(img, sensitivity, Polarity::Dark)
+}
+
+/// [`detect`] for spots of the given polarity.
+pub fn detect_as(img: &Rgba8, sensitivity: f32, polarity: Polarity) -> Vec<DustSpot> {
     let (w, h) = (img.width, img.height);
     if w < 32 || h < 32 {
         return Vec::new();
@@ -31,8 +50,19 @@ pub fn detect(img: &Rgba8, sensitivity: f32) -> Vec<DustSpot> {
     let detail = Plane::from_fn(w, h, |x, y| (l.data[y * w + x] - around.data[y * w + x]).abs());
     let texture = gaussian(&detail, (0.02 * long).max(3.0));
     let min_dark = 0.03 - 0.022 * (sensitivity / 100.0).clamp(0.0, 1.0);
-    let dark: Vec<f32> = (0..w * h).map(|i| (around.data[i] - l.data[i]).max(0.0)).collect();
-    let candidate = |i: usize| dark[i] > min_dark && dark[i] > 3.0 * texture.data[i] && l.data[i] > 0.08;
+    // how far each pixel departs from its surroundings in the direction dust does
+    let dark: Vec<f32> = (0..w * h)
+        .map(|i| match polarity {
+            Polarity::Dark => (around.data[i] - l.data[i]).max(0.0),
+            Polarity::Bright => (l.data[i] - around.data[i]).max(0.0),
+        })
+        .collect();
+    // (dark dust is lost in black, bright dust in white)
+    let visible = |v: f32| match polarity {
+        Polarity::Dark => v > 0.08,
+        Polarity::Bright => v < 0.92,
+    };
+    let candidate = |i: usize| dark[i] > min_dark && dark[i] > 3.0 * texture.data[i] && visible(l.data[i]);
     // blobs of candidate pixels (4-connected)
     let mut seen = vec![false; w * h];
     let mut out = Vec::new();
@@ -84,9 +114,8 @@ pub fn detect(img: &Rgba8, sensitivity: f32) -> Vec<DustSpot> {
 mod tests {
     use super::*;
 
-    /// A smooth sky gradient with three soft dark spots: all found, nothing else.
-    #[test]
-    fn finds_spots_on_smooth_areas() {
+    /// A smooth sky gradient with three soft spots, darker (`sign` 1) or brighter (−1).
+    fn sky(sign: f32) -> (Rgba8, [(f32, f32, f32); 3]) {
         let (w, h) = (600usize, 400usize);
         let spots = [(120.0f32, 90.0f32, 4.0f32), (400.0, 200.0, 6.0), (500.0, 330.0, 3.0)];
         let data: Vec<[u8; 4]> = (0..w * h)
@@ -95,13 +124,21 @@ mod tests {
                 let mut v = 0.55 + 0.25 * (y / h as f32) + 0.05 * (x / w as f32);
                 for (cx, cy, r) in spots {
                     let d2 = (x - cx).powi(2) + (y - cy).powi(2);
-                    v -= 0.06 * (-d2 / (2.0 * r * r)).exp();
+                    v -= sign * 0.06 * (-d2 / (2.0 * r * r)).exp();
                 }
                 let b = (v * 255.0) as u8;
                 [b, b, (b as f32 * 1.1).min(255.0) as u8, 255]
             })
             .collect();
-        let found = detect(&Rgba8 { width: w, height: h, data }, 50.0);
+        (Rgba8 { width: w, height: h, data }, spots)
+    }
+
+    /// Three soft dark spots on a smooth sky: all found, nothing else.
+    #[test]
+    fn finds_spots_on_smooth_areas() {
+        let (img, spots) = sky(1.0);
+        let (w, h) = (img.width, img.height);
+        let found = detect(&img, 50.0);
         assert_eq!(found.len(), 3, "{found:?}");
         for (cx, cy, _) in spots {
             assert!(
@@ -124,5 +161,20 @@ mod tests {
             .collect();
         let found = detect(&Rgba8 { width: 600, height: 400, data }, 50.0);
         assert!(found.len() <= 3, "{} false spots", found.len());
+    }
+
+    /// Dust on a converted negative is bright: the bright search finds it, the dark one does not,
+    /// and neither finds the other kind.
+    #[test]
+    fn bright_spots_of_a_converted_negative_are_found_by_the_bright_search_only() {
+        let (bright, spots) = sky(-1.0);
+        let (w, h) = (bright.width as f64, bright.height as f64);
+        assert!(detect(&bright, 50.0).is_empty(), "the dark search misses white dust");
+        let found = detect_as(&bright, 50.0, Polarity::Bright);
+        assert_eq!(found.len(), 3, "{found:?}");
+        for (cx, cy, _) in spots {
+            assert!(found.iter().any(|s| (s.x * w - cx as f64).abs() < 3.0 && (s.y * h - cy as f64).abs() < 3.0), "{cx},{cy}: {found:?}");
+        }
+        assert!(detect_as(&sky(1.0).0, 50.0, Polarity::Bright).is_empty(), "and the bright search ignores dark spots");
     }
 }
