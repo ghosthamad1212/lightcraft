@@ -12,7 +12,7 @@ no detail, nothing was assumed about the product.
 |---|---|---|
 | Open the scan | Camera or scanner capture of the negative | Import as any photo |
 | Exclude the border from analysis | A "border buffer" (default about 5 %) keeps holder and sprockets out of the tonal analysis | `develop.negative {border}` (default 8 %, 0 to 45 %); the measurement looks inside the crop |
-| Film base | The unexposed border is sampled; the orange mask is removed per channel | `lightcraft_film::measure` looks for unexposed film in the strip the border buffer leaves out (brighter than nearly all of the image, short of clipping, sprocket holes dropped) and takes the base from it; with none there, the brightest 0.1 % of the image. `measuredBase` in the result says which. Picker `develop.negativePick {target: base}` overrides; the preset's typical mask colour is the last fallback. `baseFromBorder: false` turns the border search off |
+| Film base | The unexposed border is sampled; the orange mask is removed per channel | `lightcraft_film::measure` looks for unexposed film in the strip the border buffer leaves out: flat blocks (judged on cell averages, so sensor noise in a thin channel does not hide them) at least as bright as the thinnest picture just inside them, so light that falls off towards the edges does not hide the rebate; sprocket holes and a dark holder are dropped; with none there, the brightest 0.1 % of the image. `measuredBase` in the result says which. Picker `develop.negativePick {target: base}` overrides; the preset's typical mask colour is the last fallback. `baseFromBorder: false` turns the border search off |
 | Per-channel normalisation | Each channel is levelled between black and white points; white and black clip amounts; a clip method that protects the colour balance | `Analysis` black and white per channel in density space. `whiteClip` / `blackClip` (% of samples, default 0.3). `clipMethod: channel` clips each channel on its own; `shared` ranks samples by overall density and takes the points as the colour of the samples that clip together, so a strongly coloured extreme (blue sky, red brick) does not tint the greys |
 | Pick the film or colour model | Choose the stock or a colour/tone model; pre-saturation before converting | Film presets, `tone` (Lab, Linear, Cinematic), `look` (Neutral, Lab Warm, Lab Cool, Print, Clean), `presat` 1..5 (null = the preset's) |
 | Automatic colour | Neutral, warm, cool, average and blended automatic balances, or none | `autoBalance`: `neutral` (scene median grey, default), `warm` / `cool` (neutral then a temperature lean), `average` (mean density grey, steadier when one colour fills the frame), `blend`, `off` |
@@ -53,5 +53,17 @@ All synthetic, in `crates/film/src/{roll,measure,lib}.rs`:
 - With channel slopes the levels do not know: one neutral spot leaves a dark grey cast by more than 0.3
   stops; the pair makes both the light and the dark grey neutral, and a grey between them within 0.1.
 
-None of this is a real scan: the negatives come from the same straight-line film model the converter
+- The same frame under light that falls off 5 % and 10 % towards the corners, with a near-base shadow
+  in the brightest middle and a band of near-base shadow just inside the border, and at six times the
+  size with ±15 % pixel noise: the rebate is still found, its base between the edge's corner and side
+  light. Comparing against single pixels instead of cell averages takes the sprocket holes for the base.
+
+One real scan was checked by hand, not as a test (it shows people, so it is not in the repository): a
+Nikon D5300 camera scan of Portra 800. Before, the rebate was missed and the base came from the
+brightest picture: blue 0.051 against the rebate's 0.037 (38 % too bright), and the rebate rendered
+blue. Now the base comes from the rebate (0.335, 0.099, 0.037) and the rebate renders near black. Some
+picture areas next to the rebate are still about 10 % brighter in blue than the rebate after the camera
+colour matrix, which a conversion before that matrix would remove.
+
+Apart from that scan, none of this is a real scan: the negatives come from the same straight-line film model the converter
 inverts. Nothing here was run on a Mac.
