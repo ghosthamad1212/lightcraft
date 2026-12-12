@@ -95,15 +95,12 @@ pub fn measure_roll(frames: &[Samples], process: Process, o: &MeasureOptions) ->
     if roll.white.iter().zip(roll.black).any(|(w, b)| *w >= b) {
         return Err("the roll has no tonal range between black and white".into());
     }
-    let fitted = if o.neutral && (o.grey_line || o.light_correction) {
+    let lined = if o.neutral && o.grey_line {
         let all: Vec<&[[f32; 3]]> = frames.iter().map(|f| f.inner.as_slice()).collect();
         crate::greyline::fit(&all, &roll)
     } else {
         None
     };
-    // the roll's line, against the provisional points, for the light correction
-    let reference = roll;
-    let lined = fitted.filter(|_| o.grey_line);
     if let Some(fit) = lined {
         // one grey line for the whole roll, pooled over every frame's grey samples
         roll = fit.apply(&roll);
@@ -148,33 +145,12 @@ pub fn measure_roll(frames: &[Samples], process: Process, o: &MeasureOptions) ->
     let slope = slopes(&roll);
     Ok(own
         .iter()
-        .zip(frames)
-        .map(|(m, f)| match m {
+        .map(|m| match m {
             Some(m) => {
                 // with the grey line, the lab's partial exposure correction; otherwise each frame
                 // keeps its own exposure in full
                 let follow = if o.partial_exposure { follow(&roll, m) } else { [1.0; 2] };
-                let mut out = Measurement {
-                    black: shift(roll.black, m.black, base, slope, follow),
-                    white: shift(roll.white, m.white, base, slope, follow),
-                    ..roll
-                };
-                if let Some(fit) = fitted.as_ref().filter(|_| o.light_correction) {
-                    // a frame under a coloured light leans off the roll's line all over: take
-                    // most of that out (a warm light keeps some warmth), but not a lean that
-                    // comes from a large coloured area of the scene
-                    let (cast, sure) = crate::greyline::lean(&f.inner, &reference, fit);
-                    let share = sure * if cast[0] > cast[2] { 1.0 - crate::greyline::WARMTH_KEPT } else { 1.0 };
-                    // every channel's points move denser by its cast over the least dense
-                    // channel's (the black point cannot pass the base): a gain on the channel
-                    let least = cast.iter().copied().fold(0.0f32, f32::min);
-                    for ch in 0..3 {
-                        let k = libm::exp2f(-share * (cast[ch] - least));
-                        out.black[ch] = (out.black[ch] * k).min(base[ch]);
-                        out.white[ch] = (out.white[ch] * k).min(base[ch]);
-                    }
-                }
-                out
+                Measurement { black: shift(roll.black, m.black, base, slope, follow), white: shift(roll.white, m.white, base, slope, follow), ..roll }
             }
             None => roll,
         })

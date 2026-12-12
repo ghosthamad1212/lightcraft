@@ -9,12 +9,6 @@
 //! along the line, not off it, so frames shot at different exposures add range rather than
 //! confusion.
 //!
-//! On a roll, a frame lit by a light with a colour of its own (tungsten) leans off the roll's
-//! line all over; [`lean`] tells that from a frame where a lawn or a sky fills a large area. The
-//! roll takes most of such a cast out of that frame and, for a warm light, keeps some warmth, as a
-//! print of a tungsten scene does. One frame alone has no line of the light to compare with, so
-//! it gets no such correction.
-//!
 //! The thresholds are starting values, not measured ones.
 
 use crate::{Measurement, film::MIN_TRANSMITTANCE};
@@ -34,8 +28,6 @@ const HUE_BINS: usize = 36;
 const MIN_CANDIDATES: usize = 300;
 const MIN_SPAN: f32 = 0.83;
 const MAX_RESIDUAL: f32 = 0.17;
-/// Share of a warm light's cast a frame keeps when the roll takes the rest out.
-pub const WARMTH_KEPT: f32 = 0.4;
 
 /// The line fitted to a frame or a roll, written into a measurement's points.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -50,11 +42,6 @@ pub struct Fit {
 
 fn density(v: f32, base: f32) -> f32 {
     libm::log2f(base.max(MIN_TRANSMITTANCE) / v.max(MIN_TRANSMITTANCE))
-}
-
-fn smoothstep(lo: f32, hi: f32, x: f32) -> f32 {
-    let t = ((x - lo) / (hi - lo)).clamp(0.0, 1.0);
-    t * t * (3.0 - 2.0 * t)
 }
 
 /// Fits the grey line to the samples of `frames` (one frame, or every frame of a roll), starting
@@ -157,52 +144,6 @@ pub fn fit(frames: &[&[[f32; 3]]], m: &Measurement) -> Option<Fit> {
     Some(Fit { offset, slope, typical, candidates: cand.len() })
 }
 
-/// How frame `samples` leans off a roll's grey line `fit` (taken with the roll's points `m`):
-/// the cast of its picture, in log2 density per channel relative to green, and how surely that
-/// is the light's colour rather than the scene's (0 to 1). A frame lit by one coloured light
-/// (tungsten, fluorescent) leans one way all over: its brightest parts and nearly every coloured
-/// sample point the same way. A daylight frame with a lawn or a sky leans only where those are.
-pub fn lean(samples: &[[f32; 3]], m: &Measurement, fit: &Fit) -> ([f32; 3], f32) {
-    let range = [0, 1, 2].map(|ch| density(m.white[ch], m.base[ch]) - density(m.black[ch], m.base[ch]));
-    let off: Vec<(f32, [f32; 3])> = samples
-        .iter()
-        .filter(|p| p.iter().all(|v| v.is_finite()))
-        .map(|p| {
-            let d = [0, 1, 2].map(|ch| density(p[ch], m.base[ch]));
-            let r = [0, 1, 2].map(|ch| if ch == 1 { 0.0 } else { d[ch] - fit.offset[ch] - fit.slope[ch] * d[1] });
-            (d[1], r)
-        })
-        .collect();
-    if off.len() < MIN_CANDIDATES || range.iter().any(|r| r.is_nan() || *r <= 1e-3) {
-        return ([0.0; 3], 0.0);
-    }
-    // the brightest 5 % of the picture: the densest on the negative
-    let mut order: Vec<usize> = (0..off.len()).collect();
-    order.sort_by(|a, b| off[*b].0.total_cmp(&off[*a].0));
-    let top = &order[..(off.len() / 20).max(1)];
-    let mut cast = [0.0f32; 3];
-    for i in top {
-        for ch in [0, 2] {
-            cast[ch] += off[*i].1[ch] / top.len() as f32;
-        }
-    }
-    let norm = |r: [f32; 3]| (r[0] / range[0], r[2] / range[2]);
-    let (cx, cy) = norm(cast);
-    let len = libm::hypotf(cx, cy);
-    if len.is_nan() || len <= 0.0 {
-        return ([0.0; 3], 0.0);
-    }
-    let mut leans: Vec<f32> = off
-        .iter()
-        .map(|(_, r)| norm(*r))
-        .filter(|(x, y)| libm::hypotf(*x, *y) > CHROMA_AREA)
-        .map(|(x, y)| (x * cx + y * cy) / (libm::hypotf(x, y) * len))
-        .collect();
-    leans.sort_by(f32::total_cmp);
-    let uniform = leans.get(leans.len() / 5).copied().unwrap_or(-1.0);
-    (cast, smoothstep(0.03, 0.08, len) * smoothstep(0.5, 0.8, uniform))
-}
-
 impl Fit {
     /// `m` with red's and blue's black and white points on the line at green's, so a grey of
     /// any density levels the same in every channel. Never brighter than the base.
@@ -295,28 +236,6 @@ mod tests {
             std::eprintln!("frame {i}: worst grey cast, roll median {p:.3} stops, roll grey line {l:.3}");
             assert!(l < 0.2 && l <= p, "frame {i}: {p} vs {l}");
         }
-    }
-
-    #[test]
-    fn on_a_roll_a_tungsten_frame_keeps_some_warmth_and_a_lawn_frame_stays_neutral() {
-        let tungsten = [1.7, 1.0, 0.55];
-        let frames = [
-            frame([0.0; 3], 0.0, 0.0, WHITE),
-            frame([0.0; 3], 0.0, 0.5, WHITE),
-            frame([0.08, 0.3, 0.04], 0.45, 0.0, WHITE),
-            frame([0.0; 3], 0.0, 0.0, tungsten),
-            frame([0.0; 3], 0.0, -0.5, WHITE),
-        ];
-        let o = MeasureOptions { light_correction: true, ..MeasureOptions::default() };
-        let roll = measure_roll(&frames, Process::Adaptive, &o).unwrap();
-        let warm = |c: [f32; 3]| libm::log2f(c[0] / c[2]);
-        // printed at the roll's one filtration, the frame keeps the light's whole cast
-        let fixed = measure_roll(&frames, Process::Fixed, &o).unwrap();
-        let (lit, full) = (grey(&roll[3], 0.3, 0.0, tungsten), grey(&fixed[3], 0.3, 0.0, tungsten));
-        std::eprintln!("tungsten frame grey {lit:?}: {:.2} stops warm; at the roll's filtration {:.2}", warm(lit), warm(full));
-        assert!(warm(lit) > 0.1 && warm(lit) < warm(full) * 0.6, "some warmth kept, most taken out: {lit:?} vs {full:?}");
-        let lawn = grey(&roll[2], 0.3, 0.0, WHITE);
-        assert!(cast(lawn) < 0.1, "the lawn frame's greys stay grey: {lawn:?}");
     }
 
     #[test]
