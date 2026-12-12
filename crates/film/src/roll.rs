@@ -12,7 +12,7 @@
 use crate::{
     MeasureOptions, Measurement, Samples,
     film::MIN_TRANSMITTANCE,
-    measure::{measure_samples, neutral_balance, typical},
+    measure::{grey_balance, measure_samples, neutral_balance, typical},
 };
 
 /// How a roll's measurement reaches each frame.
@@ -117,7 +117,11 @@ pub fn measure_roll(frames: &[Samples], process: Process, o: &MeasureOptions) ->
             }
             out
         };
-        roll.balance = neutral_balance(&roll, mid(|t| t.0));
+        // The roll's near-grey colours, pooled over its frames, made grey; the median above when
+        // the roll has too few of them.
+        let step = (frames.iter().map(|f| f.inner.len()).sum::<usize>() / 400_000).max(1);
+        let pooled: Vec<[f32; 3]> = frames.iter().flat_map(|f| f.inner.iter().step_by(step).copied()).collect();
+        roll.balance = grey_balance(&roll, &pooled).unwrap_or_else(|| neutral_balance(&roll, mid(|t| t.0)));
         roll.balance_mean = neutral_balance(&roll, mid(|t| t.1));
     }
     if process == Process::Fixed {
@@ -228,7 +232,9 @@ mod tests {
         let roll = measure_roll(&s, Process::Adaptive, &MeasureOptions::default()).unwrap();
         let (a, r) = (grey_out(&alone[0], 0.3, 0.0), grey_out(&roll[0], 0.3, 0.0));
         std::eprintln!("grey on the red frame: alone {a:?} (cast {}), roll {r:?} (cast {})", cast(a), cast(r));
-        assert!(cast(r) < cast(a) * 0.15 && cast(r) < 0.75, "the roll's balance is steadier: {} vs {} stops", cast(r), cast(a));
+        // The red frame alone used to go cyan (a cast of 6.7 stops, the roll 0.46); balancing on the
+        // scene's near-grey colours keeps both grey.
+        assert!(cast(a) < 0.1 && cast(r) < 0.1, "grey stays grey: alone {} stops, roll {} stops", cast(a), cast(r));
         assert!(roll.iter().all(|m| m.balance == roll[0].balance && m.base == roll[0].base), "one colour for the roll");
     }
 
