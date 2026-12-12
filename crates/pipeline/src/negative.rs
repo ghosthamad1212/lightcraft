@@ -248,7 +248,8 @@ pub fn scan_colour_in(rec2020: [f32; 3], space: Option<[[f64; 3]; 3]>) -> [f64; 
     into_space(space).apply(rec2020.map(f64::from)).map(|v| if v.is_finite() { v.clamp(0.0, 1.0) } else { 0.0 })
 }
 
-/// The measurement options `n` stores: its border, clips and clip method.
+/// The measurement options `n` stores: its border, clips, clip method and whether the balance
+/// fits a grey line.
 pub fn measure_options(n: &Negative) -> MeasureOptions {
     let n = n.sanitized();
     MeasureOptions {
@@ -257,6 +258,7 @@ pub fn measure_options(n: &Negative) -> MeasureOptions {
         white_clip: (n.white_clip / 100.0) as f32,
         base_from_border: n.base_from_border,
         clip: ClipMethod::parse(&n.clip_method).unwrap_or_default(),
+        grey_line: AutoBalance::parse(&n.auto_balance) == Some(AutoBalance::GreyLine),
         ..MeasureOptions::default()
     }
 }

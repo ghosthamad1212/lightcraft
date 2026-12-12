@@ -35,6 +35,7 @@
 pub mod analysis;
 pub mod color;
 pub mod film;
+pub mod greyline;
 pub mod look;
 pub mod measure;
 pub mod preset;
