@@ -95,7 +95,21 @@ pub fn measure_roll(frames: &[Samples], process: Process, o: &MeasureOptions) ->
     if roll.white.iter().zip(roll.black).any(|(w, b)| *w >= b) {
         return Err("the roll has no tonal range between black and white".into());
     }
-    if o.neutral {
+    let lined = if o.neutral && o.grey_line {
+        let all: Vec<&[[f32; 3]]> = frames.iter().map(|f| f.inner.as_slice()).collect();
+        crate::greyline::fit(&all, &roll)
+    } else {
+        None
+    };
+    if let Some(fit) = lined {
+        // one grey line for the whole roll, pooled over every frame's grey samples
+        roll = fit.apply(&roll);
+        // then the roll's near-grey colours made grey: the bend the line leaves in the mid-tones
+        let step = (frames.iter().map(|f| f.inner.len()).sum::<usize>() / 400_000).max(1);
+        let pooled: Vec<[f32; 3]> = frames.iter().flat_map(|f| f.inner.iter().step_by(step).copied()).collect();
+        roll.balance = grey_balance(&roll, &pooled).unwrap_or_else(|| neutral_balance(&roll, fit.typical));
+        roll.balance_mean = roll.balance;
+    } else if o.neutral {
         // The roll's grey: per channel, the median over frames of each frame's own median and
         // mean, so one frame filled with a single colour cannot pull the whole roll.
         let per_frame: Vec<([f32; 3], [f32; 3])> = frames.iter().filter_map(typical).collect();
@@ -131,8 +145,34 @@ pub fn measure_roll(frames: &[Samples], process: Process, o: &MeasureOptions) ->
     let slope = slopes(&roll);
     Ok(own
         .iter()
-        .map(|m| match m {
-            Some(m) => Measurement { black: shift(roll.black, m.black, base, slope), white: shift(roll.white, m.white, base, slope), ..roll },
+        .zip(frames)
+        .map(|(m, f)| match m {
+            Some(m) => {
+                // with the grey line, the lab's partial exposure correction; otherwise each frame
+                // keeps its own exposure in full
+                let follow = if lined.is_some() { follow(&roll, m) } else { [1.0; 2] };
+                let mut out = Measurement {
+                    black: shift(roll.black, m.black, base, slope, follow),
+                    white: shift(roll.white, m.white, base, slope, follow),
+                    ..roll
+                };
+                if let Some(fit) = &lined {
+                    // a frame under a coloured light leans off the roll's line all over: take
+                    // most of that out (a warm light keeps some warmth), but not a lean that
+                    // comes from a large coloured area of the scene
+                    let (cast, sure) = crate::greyline::lean(&f.inner, &roll, fit);
+                    let share = sure * if cast[0] > cast[2] { 1.0 - crate::greyline::WARMTH_KEPT } else { 1.0 };
+                    // every channel's points move denser by its cast over the least dense
+                    // channel's (the black point cannot pass the base): a gain on the channel
+                    let least = cast.iter().copied().fold(0.0f32, f32::min);
+                    for ch in 0..3 {
+                        let k = libm::exp2f(-share * (cast[ch] - least));
+                        out.black[ch] = (out.black[ch] * k).min(base[ch]);
+                        out.white[ch] = (out.white[ch] * k).min(base[ch]);
+                    }
+                }
+                out
+            }
             None => roll,
         })
         .collect())
@@ -151,12 +191,27 @@ fn slopes(roll: &Measurement) -> [f32; 3] {
     })
 }
 
+/// How far a frame's points follow its own exposure away from the roll's (the rest stays at the
+/// roll's): most of the way for a frame denser than the roll (over-exposed), less for a thinner
+/// one, and half for a low-key scene (its own green range under 40 % of the roll's), so a night
+/// frame stays dark rather than being lifted to the roll's mid-grey, as a printer's automatic
+/// exposure and its operator do. Starting values, not measured ones.
+fn follow(roll: &Measurement, own: &Measurement) -> [f32; 2] {
+    let d = |v: f32| libm::log2f(roll.base[1].max(MIN_TRANSMITTANCE) / v.max(MIN_TRANSMITTANCE));
+    let span = |m: &Measurement| d(m.white[1]) - d(m.black[1]);
+    let low_key = span(own) < 0.4 * span(roll);
+    // [thinner, denser]
+    if low_key { [0.5, 0.5] } else { [0.7, 0.85] }
+}
+
 /// The roll's points `shared` moved to frame `own`'s exposure: one offset for the frame, in
 /// green's density units, scaled onto each channel by its slope, so the roll's channel
-/// relations (its colour) stay. Never brighter than the base.
-fn shift(shared: [f32; 3], own: [f32; 3], base: [f32; 3], slope: [f32; 3]) -> [f32; 3] {
+/// relations (its colour) stay; it goes `follow` of the way ([thinner, denser] than the roll).
+/// Never brighter than the base.
+fn shift(shared: [f32; 3], own: [f32; 3], base: [f32; 3], slope: [f32; 3], follow: [f32; 2]) -> [f32; 3] {
     let d = |v: f32, ch: usize| libm::log2f(base[ch].max(MIN_TRANSMITTANCE) / v.max(MIN_TRANSMITTANCE));
     let offset = (0..3).map(|ch| (d(own[ch], ch) - d(shared[ch], ch)) / slope[ch]).sum::<f32>() / 3.0;
+    let offset = offset * if offset < 0.0 { follow[0] } else { follow[1] };
     let mut out = [0.0; 3];
     for ch in 0..3 {
         out[ch] = (shared[ch] * libm::exp2f(-offset * slope[ch])).min(base[ch]);

@@ -324,3 +324,15 @@ fn matching_gives_frames_the_active_frames_brightness_and_colour() {
     assert!(s.develop_of(crate::PhotoId(others[0])).unwrap().negative.roll.is_empty(), "one undo step takes the match back");
     assert!(s.execute("develop.negativeMatch", &json!({"ids": [reference.0]})).is_err(), "nothing to match");
 }
+
+#[test]
+fn choosing_the_grey_line_measures_again_and_leaving_it_does_too() {
+    let mut s = Session::with_demo();
+    s.execute("develop.negative", &json!({})).unwrap();
+    let plain = negative(&s).measured.unwrap();
+    s.execute("develop.negative", &json!({"autoBalance": "grey_line"})).unwrap();
+    let lined = negative(&s).measured.unwrap();
+    assert_ne!(lined, plain, "the grey line is fitted when measuring");
+    s.execute("develop.negative", &json!({"autoBalance": "warm"})).unwrap();
+    assert_eq!(negative(&s).measured, Some(plain), "back to a plain balance, measured as before");
+}
