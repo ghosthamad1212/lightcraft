@@ -284,3 +284,39 @@ fn film_details_are_set_on_the_photos_in_one_undo_step() {
         assert!(s.execute("photo.setFilm", &p).is_err(), "{p}");
     }
 }
+
+#[test]
+fn matching_gives_frames_the_active_frames_brightness_and_colour() {
+    let mut s = Session::with_demo();
+    let ids: Vec<crate::PhotoId> = s.visible_cloned().iter().take(3).copied().collect();
+    s.execute("develop.negative", &json!({"preset": "Portra 400"})).unwrap();
+    for (control, value) in [("negative.exposure", 0.6), ("negative.temp", 20.0), ("negative.tint", -10.0)] {
+        s.execute("develop.set", &json!({"control": control, "value": value})).unwrap();
+    }
+    let reference = s.active().unwrap();
+    let look = |s: &mut Session, id: crate::PhotoId| {
+        let src = s.source_now(id, crate::cmd::negative::SCAN).unwrap();
+        crate::cmd::negative::converted_mean(&src, &s.develop_of(id).unwrap()).unwrap()
+    };
+    let want = look(&mut s, reference);
+    let others: Vec<u64> = ids.iter().filter(|id| **id != reference).map(|id| id.0).collect();
+    // what copying the settings alone gives (each frame measured on its own)
+    s.execute("develop.negativeRoll", &json!({"ids": ids.iter().map(|i| i.0).collect::<Vec<_>>(), "process": "frame"})).unwrap();
+    let off = |a: [f64; 3], b: [f64; 3]| (0..3).map(|ch| (a[ch] / b[ch]).ln().abs()).fold(0.0, f64::max);
+    let before: Vec<f64> = others.iter().map(|id| off(look(&mut s, crate::PhotoId(*id)), want)).collect();
+    let r = s.execute("develop.negativeMatch", &json!({"ids": ids.iter().map(|i| i.0).collect::<Vec<_>>()})).unwrap();
+    assert_eq!(r["changed"].as_u64(), Some(2), "{r}");
+    // (the demo's photos are positives read as negatives, so their casts are far apart: a slider
+    // can run out, which the result says)
+    for ((id, before), frame) in others.iter().zip(before).zip(r["frames"].as_array().unwrap()) {
+        let after = off(look(&mut s, crate::PhotoId(*id)), want);
+        std::eprintln!("frame {id}: {before:.3} -> {after:.3} (largest channel log ratio to the active frame), {frame}");
+        assert!(after < before * 0.5, "frame {id}: {before} -> {after}: {r}");
+        if frame["limited"] == false {
+            assert!(after < 0.1, "frame {id} within the sliders should match closely: {after}: {r}");
+        }
+    }
+    s.execute("edit.undo", &json!({})).unwrap();
+    assert!(s.develop_of(crate::PhotoId(others[0])).unwrap().negative.roll.is_empty(), "one undo step takes the match back");
+    assert!(s.execute("develop.negativeMatch", &json!({"ids": [reference.0]})).is_err(), "nothing to match");
+}

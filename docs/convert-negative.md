@@ -10,7 +10,7 @@ saved in a preset and undone, and previews and exports convert with the same num
 1. Select the scan and choose **Photo ▸ Convert Negative**. The conversion goes on and the **Convert
    Negative** panel opens. Switching it on measures the scan once: the film base (the unexposed film,
    orange on colour negative film), each channel's black and white point, and a balance that makes the
-   scene average grey. The measurement looks inside the crop, 8 % in from each edge, so the film holder
+   scene average grey. The measurement looks inside the crop, 15 % in from each edge, so the film holder
    and the sprocket holes stay out of it.
 2. **Simple** shows the film preset (Standard, Portra 160 / 400, Ektar 100, Gold 200, ColorPlus 200,
    UltraMax 400, Superia 400, C200, Pro 400H, CineStill 800, Monochrome) and six sliders: Exposure,
