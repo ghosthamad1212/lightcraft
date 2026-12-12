@@ -1,0 +1,20 @@
+[package]
+name = "lightcraft-film-color"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "LightCraft film colour engine: a linear negative scan to a positive in the working space, in documented stages (L1)"
+
+[lints]
+workspace = true
+
+[dependencies]
+lightcraft-color = { workspace = true }
+# Pure-Rust libm: the same numbers on every target, the browser included.
+libm = { workspace = true }
+
+[dev-dependencies]
+# The spectral film model from the accuracy work: an independent reference to test against.
+lightcraft-film = { workspace = true }
+# Parses and validates the WGSL twin, as wgpu does before handing it to a driver (MIT OR Apache-2.0; already in the tree through wgpu).
+naga = { version = "30.0.1", features = ["wgsl-in"] }
