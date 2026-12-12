@@ -81,6 +81,24 @@ fn samples_of(
     lightcraft_pipeline::negative::samples_in(&framed(src, d), &o, space).map_err(|e| bad(c, e))
 }
 
+/// A scan's first conversion: the capture sharpening a raw file starts with sharpens the camera's
+/// noise, which inverting a dense negative lifts (most in the blue layer, under the orange mask),
+/// so the converted picture shows a crisp digital speckle over the film's grain. Turns that default
+/// sharpening off; sharpening the user set stays. Whether it changed anything.
+fn film_detail(d: &mut DevelopSettings) -> bool {
+    let raw = DevelopSettings::for_raw(0.0, 0.0).detail;
+    let t = &mut d.detail;
+    let untouched = t.sharpen_amount == raw.sharpen_amount
+        && t.sharpen_radius == raw.sharpen_radius
+        && t.sharpen_detail == raw.sharpen_detail
+        && t.sharpen_masking == raw.sharpen_masking;
+    if untouched && t.sharpen_amount > 0.0 {
+        t.sharpen_amount = 0.0;
+        return true;
+    }
+    false
+}
+
 /// Measures one scan alone with the options `n` stores.
 fn measure_one(samples: &lightcraft_pipeline::negative::film::Samples, n: &Negative, c: &str) -> Result<lightcraft_develop::NegativeMeasurement> {
     let o = lightcraft_pipeline::negative::measure_options(n);
@@ -231,7 +249,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Convert Negative",
             [],
             None,
-            "{on?: bool (default true; false changes the other choices and leaves the conversion off), measure?: bool (measure the scan again, also while off), clearBase?: bool, clearGray?: bool (both gray points), advanced?: bool, preset?: film preset name, tone?, look?: names (\"\" = the preset's), wb?: name (\"\" = As Shot: presets set none), presat?: 1..5 (null = the preset's), autoBalance?: neutral|warm|cool|average|blend|off, border?: 0..45 (% of each edge the measurement leaves out, default 15), whiteClip?, blackClip?: 0..5 (% of samples clipped, default 0.3), clipMethod?: channel|shared (shared keeps the colour balance), baseFromBorder?: bool (take the film base from unexposed film in the border strip when there is some; default true)} — the photo is a film negative, converted to a positive; switching it on measures the scan, and so does changing what the measurement reads (border, clips, clip method) → the conversion; `measuredBase` says where the film base came from (border or image)",
+            "{on?: bool (default true; false changes the other choices and leaves the conversion off), measure?: bool (measure the scan again, also while off), clearBase?: bool, clearGray?: bool (both gray points), advanced?: bool, preset?: film preset name, tone?, look?: names (\"\" = the preset's), wb?: name (\"\" = As Shot: presets set none), presat?: 1..5 (null = the preset's), autoBalance?: neutral|warm|cool|average|blend|off, border?: 0..45 (% of each edge the measurement leaves out, default 15), whiteClip?, blackClip?: 0..5 (% of samples clipped, default 0.3), clipMethod?: channel|shared (shared keeps the colour balance), baseFromBorder?: bool (take the film base from unexposed film in the border strip when there is some; default true)} — the photo is a film negative, converted to a positive; switching it on measures the scan, and so does changing what the measurement reads (border, clips, clip method) → the conversion; `measuredBase` says where the film base came from (border or image); a scan's first conversion turns off the capture sharpening a raw file starts with (it sharpens camera noise, not grain), saying so in `sharpening`",
             has_active,
             |s, p| {
                 let c = "develop.negative";
@@ -253,8 +271,10 @@ pub fn specs() -> Vec<CommandSpec> {
                 } else {
                     None
                 };
+                let first = on && !current.enabled && current.measured.is_none();
                 let mut out = Value::Null;
                 super::develop::edit(s, c, "Convert Negative", |d: &mut DevelopSettings| {
+                    let grain = first && film_detail(d);
                     let n = &mut d.negative;
                     n.enabled = on;
                     choices.apply(n);
@@ -280,6 +300,9 @@ pub fn specs() -> Vec<CommandSpec> {
                     out = state(n, c)?;
                     if measuring {
                         out["border"] = json!(n.border);
+                    }
+                    if grain {
+                        out["sharpening"] = json!("off: the film's grain is the texture");
                     }
                     Ok(())
                 })?;

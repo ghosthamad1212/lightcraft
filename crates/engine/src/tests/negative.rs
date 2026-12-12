@@ -321,3 +321,22 @@ fn matching_gives_frames_the_active_frames_brightness_and_colour() {
     assert!(s.develop_of(crate::PhotoId(others[0])).unwrap().negative.roll.is_empty(), "one undo step takes the match back");
     assert!(s.execute("develop.negativeMatch", &json!({"ids": [reference.0]})).is_err(), "nothing to match");
 }
+
+#[test]
+fn a_raws_default_sharpening_goes_off_on_its_first_conversion_and_a_chosen_one_stays() {
+    let mut s = Session::with_demo();
+    let id = s.active().unwrap();
+    let mut d = (*s.develop_of(id).unwrap()).clone();
+    d.detail = lightcraft_develop::DevelopSettings::for_raw(0.0, 0.0).detail;
+    let op = s.develop_op(id, d.clone(), "t").unwrap();
+    s.commit("t", op).unwrap();
+    let r = s.execute("develop.negative", &json!({})).unwrap();
+    assert!(r["sharpening"].is_string(), "{r}");
+    assert_eq!(s.develop_of(id).unwrap().detail.sharpen_amount, 0.0);
+    // sharpening set after converting is kept when the conversion goes off and on again
+    s.execute("develop.set", &json!({"control": "detail.sharpenAmount", "value": 60})).unwrap();
+    s.execute("develop.negative", &json!({"on": false})).unwrap();
+    let r = s.execute("develop.negative", &json!({})).unwrap();
+    assert!(r["sharpening"].is_null(), "{r}");
+    assert_eq!(s.develop_of(id).unwrap().detail.sharpen_amount, 60.0);
+}
