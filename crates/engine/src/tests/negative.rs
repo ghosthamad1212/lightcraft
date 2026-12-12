@@ -306,8 +306,7 @@ fn matching_gives_frames_the_active_frames_brightness_and_colour() {
     let before: Vec<f64> = others.iter().map(|id| off(look(&mut s, crate::PhotoId(*id)), want)).collect();
     let settings_before: Vec<_> = others.iter().map(|id| s.develop_of(crate::PhotoId(*id)).unwrap().negative.clone()).collect();
     let r = s.execute("develop.negativeMatch", &json!({"ids": ids.iter().map(|i| i.0).collect::<Vec<_>>()})).unwrap();
-    let applied = r["frames"].as_array().unwrap().iter().filter(|f| f["applied"] == true).count();
-    assert_eq!(r["changed"].as_u64(), Some(applied as u64), "{r}");
+    assert_eq!(r["changed"].as_u64(), Some(2), "every measured frame is converted: {r}");
     // (the demo's photos are positives read as negatives, so their casts are far apart: a slider
     // can run out, which the result says)
     for (((id, before), frame), was) in others.iter().zip(before).zip(r["frames"].as_array().unwrap()).zip(&settings_before) {
@@ -317,8 +316,14 @@ fn matching_gives_frames_the_active_frames_brightness_and_colour() {
             // a frame changed is matched, closely, with every slider inside its range
             assert!(after < before && after < 0.1 && frame["limited"] == false, "frame {id}: {before} -> {after}: {r}");
         } else {
-            // one not matched, or matched only with a slider at its end, is left as it was
-            assert_eq!(&s.develop_of(crate::PhotoId(*id)).unwrap().negative, was, "frame {id} is left alone: {r}");
+            // one not matched, or matched only with a slider at its end, takes the copied
+            // conversion alone: Exposure, Temp, Tint and the mids stay at the active frame's
+            let now = s.develop_of(crate::PhotoId(*id)).unwrap().negative.clone();
+            assert!(
+                now.enabled && (now.exposure, now.temp, now.tint, now.mids_red) == (was.exposure, was.temp, was.tint, was.mids_red),
+                "frame {id}: {r}"
+            );
+            assert!((after - before).abs() < 0.01, "frame {id} looks as the copy left it: {before} -> {after}");
         }
     }
     // the demo's photos are different scenes, positives read as negatives: too far apart to
