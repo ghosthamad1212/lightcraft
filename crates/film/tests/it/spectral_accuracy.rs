@@ -157,6 +157,25 @@ fn a_grey_scene_stays_grey_on_every_setup_and_exposure() {
 }
 
 #[test]
+fn a_frame_half_filled_with_one_colour_keeps_its_greys_grey() {
+    // Half the frame a teal sofa, then the chart's last twelve patches (its six greys among them).
+    // A balance that makes the median grey turns the greys red (chroma 25 on average); the
+    // near-grey balance measured mean 2.0 and max 8.2 over three such colours.
+    let chart = spectral::COLOR_CHECKER;
+    let scene: [[u8; 3]; 24] = core::array::from_fn(|i| if i < 12 { [20, 110, 120] } else { chart[i] });
+    let mut worst = Vec::new();
+    for (f, l, c) in setups() {
+        let out = convert(&scan_of(&f, l, &c, 0.0, &scene), Preset::default_preset().params(&Sliders::default()), false);
+        worst.push(out[18..24].iter().map(|o| spectral::lab_of_srgb(*o)).map(|lab| lab[1].hypot(lab[2])).fold(0.0, f64::max));
+    }
+    let mean = worst.iter().sum::<f64>() / worst.len() as f64;
+    let max = worst.iter().cloned().fold(0.0, f64::max);
+    eprintln!("one-colour frame: grey chroma mean {mean:.2}, max {max:.2}");
+    assert!(mean < 5.0, "mean grey chroma {mean:.2}");
+    assert!(max < 14.0, "largest grey chroma {max:.2}");
+}
+
+#[test]
 #[ignore = "research report, prints numbers: cargo test -p lightcraft-film --test it -- --ignored --nocapture"]
 fn report_native_grey() {
     let greys: [[u8; 3]; 24] = core::array::from_fn(|i| [(40 + i * 9) as u8; 3]);
@@ -712,5 +731,45 @@ fn report_paper_print() {
             all.iter().map(|s| s.neutral_chroma).fold(0.0, f64::max),
             greys.map(|g| (g / n * 10.0).round() / 10.0)
         );
+    }
+}
+
+/// [`convert`] with the balance `auto` makes of the measurement.
+fn convert_balanced(s: &Scan, p: Params, auto: lightcraft_film::look::AutoBalance) -> Vec<[f64; 3]> {
+    let o = MeasureOptions { border: 0.1, ..MeasureOptions::default() };
+    let m = measure::measure(&s.px, s.w, s.h, &o).unwrap_or_else(|e| panic!("{e}"));
+    let Some(a) = m.analysis(None) else { panic!("no analysis") };
+    let p = Params { balance: auto.balance(m.balance, m.balance_mean), ..p };
+    let c = Converter::new(&a, &p, Encoding::Linear, None);
+    s.centres.iter().map(|i| c.convert(s.px[*i]).map(f64::from)).collect()
+}
+
+#[test]
+#[ignore = "research report, prints numbers: cargo test -p lightcraft-film --test it -- --ignored --nocapture"]
+fn report_grey_pixel_balance() {
+    use lightcraft_film::look::AutoBalance;
+    let chart = spectral::COLOR_CHECKER;
+    // Scenes one colour dominates: half the frame a warm wall, a teal sofa or a red cloth, with the
+    // six greys of the chart and six of its colours.
+    let dominated: Vec<[[u8; 3]; 24]> =
+        [[205u8, 170, 110], [20, 110, 120], [170, 40, 50]].iter().map(|d| core::array::from_fn(|i| if i < 12 { *d } else { chart[i] })).collect();
+    // Neutral is the near-grey balance; with the median instead it measured chart 5.32, neutral
+    // chroma 2.39, one-colour scenes 25.1 mean and 49.8 max.
+    for auto in [AutoBalance::Neutral, AutoBalance::Average, AutoBalance::Blend, AutoBalance::Off] {
+        let p = Preset::default_preset().params(&Sliders::default());
+        let all: Vec<Score> = setups().iter().map(|(f, l, c)| score(&convert_balanced(&scan(f, *l, c, 0.0), p, auto))).collect();
+        let n = all.len() as f64;
+        let mean = all.iter().map(|s| s.mean).sum::<f64>() / n;
+        let neutral = all.iter().map(|s| s.neutral_chroma).sum::<f64>() / n;
+        let mut grey = Vec::new();
+        for d in &dominated {
+            for (f, l, c) in setups() {
+                let out = convert_balanced(&scan_of(&f, l, &c, 0.0, d), p, auto);
+                grey.push(out[18..24].iter().map(|o| spectral::lab_of_srgb(*o)).map(|lab| lab[1].hypot(lab[2])).fold(0.0, f64::max));
+            }
+        }
+        let gm = grey.iter().sum::<f64>() / grey.len() as f64;
+        let gx = grey.iter().cloned().fold(0.0, f64::max);
+        eprintln!("{auto:?}: chart hue/chroma {mean:.2}, chart neutral chroma {neutral:.2}; one-colour scenes grey chroma mean {gm:.2} max {gx:.2}");
     }
 }
