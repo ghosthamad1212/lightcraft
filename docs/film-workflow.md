@@ -11,8 +11,8 @@ no detail, nothing was assumed about the product.
 | Step in the public workflow | What the guides say | Here |
 |---|---|---|
 | Open the scan | Camera or scanner capture of the negative | Import as any photo |
-| Exclude the border from analysis | A "border buffer" (default about 5 %) keeps holder and sprockets out of the tonal analysis | `develop.negative {border}` (default 8 %, 0 to 45 %); the measurement looks inside the crop |
-| Film base | The unexposed border is sampled; the orange mask is removed per channel | `lightcraft_film::measure` looks for unexposed film in the strip the border buffer leaves out (brighter than nearly all of the image, short of clipping, sprocket holes dropped) and takes the base from it; with none there, the brightest 0.1 % of the image. `measuredBase` in the result says which. Picker `develop.negativePick {target: base}` overrides; the preset's typical mask colour is the last fallback. `baseFromBorder: false` turns the border search off |
+| Exclude the border from analysis | A "border buffer" keeps holder, sprockets and light leaks out of the tonal analysis | `develop.negative {border}` (default 15 %, 0 to 45 %; the film base is still searched for in the outer 10 % of that strip, so a wide buffer does not mix picture into it); the measurement looks inside the crop |
+| Film base | The unexposed border is sampled; the orange mask is removed per channel | `lightcraft_film::measure` looks for unexposed film in the strip the border buffer leaves out: flat blocks (judged on cell averages, so sensor noise in a thin channel does not hide them) at least as bright as the thinnest picture just inside them, so light that falls off towards the edges does not hide the rebate; sprocket holes and a dark holder are dropped; with none there, the brightest 0.1 % of the image. `measuredBase` in the result says which. Picker `develop.negativePick {target: base}` overrides; the preset's typical mask colour is the last fallback. `baseFromBorder: false` turns the border search off |
 | Per-channel normalisation | Each channel is levelled between black and white points; white and black clip amounts; a clip method that protects the colour balance | `Analysis` black and white per channel in density space. `whiteClip` / `blackClip` (% of samples, default 0.3). `clipMethod: channel` clips each channel on its own; `shared` ranks samples by overall density and takes the points as the colour of the samples that clip together, so a strongly coloured extreme (blue sky, red brick) does not tint the greys |
 | Pick the film or colour model | Choose the stock or a colour/tone model; pre-saturation before converting | Film presets, `tone` (Lab, Linear, Cinematic), `look` (Neutral, Lab Warm, Lab Cool, Print, Clean, Crisp Scan, Open Scan; the two scan looks bring their own contrast unless a tone is chosen), `presat` 1..5 (null = the preset's) |
 | Automatic colour | Neutral, warm, cool, average and blended automatic balances, or none | `autoBalance`: `neutral` (scene median grey, default), `warm` / `cool` (neutral then a temperature lean), `average` (mean density grey, steadier when one colour fills the frame), `blend`, `off` |
@@ -21,6 +21,7 @@ no detail, nothing was assumed about the product.
 | Gray point | Click something neutral | `develop.negativePick {target: gray}`; a second neutral of a different tone with `{target: gray2}` makes a pair, which solves each channel's slope as well as its gain, so a light and a dark grey both come out neutral (`Converter::with_neutral_pair`) |
 | Colour balance and toning | Mid-tone colour balance; highlight and shadow toning with a range; soft highlights and shadows | Controls `negative.midsRed/Green/Blue`, `negative.highsRed/Green/Blue`, `negative.highsRange`, `negative.lowsRed/Green/Blue`, `negative.lowsRange`, `negative.softHighs`, `negative.softLows` (added on top of the preset's toning) |
 | Roll | Analyse the whole roll as one, or convert one frame and sync | `develop.negativeRoll {ids?, process}`: the active frame's conversion goes to every frame in one undo step. `roll` (default): one film base (the median of the bases found in the frames' borders), one colour balance (the median over frames of each frame's grey, colour and level apart) and per-roll channel slopes; each frame keeps its own exposure, moved along those slopes. `roll_fixed`: one measurement for every frame, so exposure differences stay. `frame`: each alone. Copy and paste or sync still work as before |
+| Match | Make other frames look like a chosen one | `develop.negativeMatch {ids?}`: each selected frame takes the active frame's conversion settings, is measured on its own, then its Exposure, Temp and Tint are solved so the converted picture inside the border buffer has the active frame's overall brightness and colour (geometric mean per channel, two passes for the tone curve). One undo step; `limited` in the result says a slider hit its end and the match is partial |
 | Density maths | Print stage: `(in × exposure + black)^grade`; base per channel; black offset | Density model in `film.rs`: `D = D_base + γ·log10 E`, per-channel γ; levels and tone profile follow |
 
 ## Accuracy
@@ -57,5 +58,22 @@ All synthetic, in `crates/film/src/{roll,measure,lib}.rs`:
   neutral, with softer highlights). Tests check only those relations between them; neither has been
   compared with a real scanner's output.
 
-None of this is a real scan: the negatives come from the same straight-line film model the converter
+
+- The same frame under light that falls off 5 % and 10 % towards the corners, with a near-base shadow
+  in the brightest middle and a band of near-base shadow just inside the border, and at six times the
+  size with ±15 % pixel noise: the rebate is still found, its base between the edge's corner and side
+  light. Comparing against single pixels instead of cell averages takes the sprocket holes for the base.
+
+One real scan was checked by hand, not as a test (it shows people, so it is not in the repository): a
+Nikon D5300 camera scan of Portra 800. Before, the rebate was missed and the base came from the
+brightest picture: blue 0.051 against the rebate's 0.037 (38 % too bright), and the rebate rendered
+blue. Now the base comes from the rebate (0.335, 0.099, 0.037) and the rebate renders near black. Some
+picture areas next to the rebate are still about 10 % brighter in blue than the rebate after the camera
+colour matrix, which a conversion before that matrix would remove.
+
+With the 15 % buffer the same scan still takes its base from the rebate (0.335, 0.099, 0.036; 0.337,
+0.100, 0.035 at 8 %). A synthetic frame with a dense red light leak 12 % in from the edge keeps its
+measurement within 2 % at the 15 % default; at 8 % the leak moves it.
+
+Apart from that scan, none of this is a real scan: the negatives come from the same straight-line film model the converter
 inverts. Nothing here was run on a Mac.

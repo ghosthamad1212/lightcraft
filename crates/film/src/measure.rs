@@ -30,6 +30,9 @@ impl ClipMethod {
     }
 }
 
+/// The deepest the rebate search looks in from each edge, as a fraction of the side.
+const REBATE_DEPTH: f32 = 0.10;
+
 /// How a scan is measured.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct MeasureOptions {
@@ -54,7 +57,7 @@ pub struct MeasureOptions {
 impl Default for MeasureOptions {
     fn default() -> Self {
         Self {
-            border: 0.08,
+            border: 0.15,
             base_clip: 0.001,
             black_clip: 0.003,
             white_clip: 0.003,
@@ -130,49 +133,132 @@ pub fn sample(pixels: &[[f32; 3]], w: usize, h: usize, o: &MeasureOptions) -> Re
     }
     let ring_base = if o.base_from_border && border > 0.0 {
         let bright = quantiles(&inner, 1.0 - o.base_clip.clamp(0.0, 0.5)).ok_or("empty histogram")?;
-        let mut ring = Vec::new();
-        for y in (0..h).step_by(step) {
-            for x in (0..w).step_by(step) {
-                if (!(x0..x1).contains(&x) || !(y0..y1).contains(&y))
-                    && let Some(p) = pixels.get(y * w + x)
-                {
-                    ring.push(*p);
-                }
-            }
-        }
-        film_base_in(&ring, bright)
+        // The rebate lies at the outer edge: search at most the outer tenth, so a wide buffer
+        // does not bring picture into the search.
+        let edge = border.min(REBATE_DEPTH);
+        let (ex, ey) = ((w as f32 * edge) as usize, (h as f32 * edge) as usize);
+        rebate_base(pixels, w, h, (ex, w.saturating_sub(ex), ey, h.saturating_sub(ey)), bright)
     } else {
         None
     };
     Ok(Samples { inner, ring_base })
 }
 
-/// Unexposed film among `ring` samples (the strip the border leaves out), given the image's
-/// brightest values `bright`: samples brighter than nearly all of the image but short of
-/// clipping (the film holder is dark, sprocket holes and gaps show the bare light), with the
-/// brightest cluster (unclipped holes) dropped. `None` when there is too little of it.
-fn film_base_in(ring: &[[f32; 3]], bright: [f32; 3]) -> Option<[f32; 3]> {
-    let mut cand: Vec<[f32; 3]> = ring
-        .iter()
-        .copied()
-        .filter(|p| p.iter().all(|v| v.is_finite()) && p.iter().all(|v| *v < 0.98))
-        .filter(|p| p.iter().zip(bright).all(|(v, b)| *v >= 0.85 * b && *v > 1e-4))
-        .collect();
-    if cand.len() < 16 || cand.len() * 50 < ring.len() {
+/// Unexposed film (the rebate) in the strip outside `inner` (x0, x1, y0, y1), looked for block
+/// by block and judged against the image right next to it, not against the whole image: a light
+/// table or a lens is brighter in the middle than at the edges, so the rebate can be darker than
+/// the brightest picture pixels in the centre and still be the thinnest film at the edge. A block
+/// counts when it is flat (film base has no detail), short of clipping and not dark (the light
+/// through sprocket holes clips or comes near it; the holder is black), and at least as bright on
+/// every channel as nearly all of the picture beside it. Of those, the brightest cluster (bare
+/// light through unclipped sprocket holes) is dropped. `None` when too few blocks qualify, or the
+/// result is far darker than the picture's brightest (a strip of picture, not film).
+fn rebate_base(pixels: &[[f32; 3]], w: usize, h: usize, inner: (usize, usize, usize, usize), bright: [f32; 3]) -> Option<[f32; 3]> {
+    let (x0, x1, y0, y1) = inner;
+    let strip = x0.min(y0);
+    // blocks sized to the scan, not the strip: a rebate is a few percent of the frame however wide
+    // a strip the buffer leaves out
+    let bs = (w.min(h) / 60).clamp(4, (strip / 3).max(4));
+    if strip < 4 || w < 2 * bs || h < 2 * bs {
+        return None;
+    }
+    let at = |x: usize, y: usize| pixels.get(y * w + x).copied().filter(|p| p.iter().all(|v| v.is_finite()));
+    // per-channel mean of a square of pixels
+    let cell_mean = |x0: usize, y0: usize, size: usize| -> Option<[f32; 3]> {
+        let (mut n, mut sum) = (0f32, [0f32; 3]);
+        for y in y0..(y0 + size).min(h) {
+            for x in x0..(x0 + size).min(w) {
+                let p = at(x, y)?;
+                for ch in 0..3 {
+                    sum[ch] += p[ch];
+                }
+                n += 1.0;
+            }
+        }
+        (n > 0.0).then(|| sum.map(|v| v / n))
+    };
+    // per-channel mean of a block, and the spread between the means of its 4x4 cells: averaging
+    // each cell first keeps sensor noise in a thin channel (a camera scan's blue rebate is a few
+    // percent of full scale) from hiding a flat rebate, while edges, holes and gradients still show
+    let stats = |bx: usize, by: usize, size: usize| -> Option<([f32; 3], [f32; 3])> {
+        let cell = (size / 4).max(1);
+        let mut cells: Vec<[f32; 3]> = Vec::with_capacity(16);
+        for cy in 0..4 {
+            for cx in 0..4 {
+                cells.push(cell_mean(bx + cx * cell, by + cy * cell, cell)?);
+            }
+        }
+        let mean = [0, 1, 2].map(|ch| cells.iter().map(|c| c[ch]).sum::<f32>() / 16.0);
+        let cv = [0, 1, 2].map(|ch| {
+            let var = cells.iter().map(|c| (c[ch] - mean[ch]).powi(2)).sum::<f32>() / 16.0;
+            var.sqrt() / mean[ch].max(1e-6)
+        });
+        Some((mean, cv))
+    };
+    // the thinnest picture beside a point: the 99th percentile, per channel and of the channel
+    // sum, of cell means (the same size as a block's cells, so both sides carry the same noise) in
+    // a window just inside
+    let beside = |cx: usize, cy: usize| -> Option<([f32; 3], f32)> {
+        let (r, cell) = (3 * bs, (bs / 4).max(1));
+        let (ix, iy) = (cx.clamp(x0, x1 - 1), cy.clamp(y0, y1 - 1));
+        let (wx0, wx1) = (ix.saturating_sub(r).max(x0), (ix + r).min(x1));
+        let (wy0, wy1) = (iy.saturating_sub(r).max(y0), (iy + r).min(y1));
+        let mut v: [Vec<f32>; 3] = Default::default();
+        let mut sums = Vec::new();
+        for y in (wy0..wy1.saturating_sub(cell - 1)).step_by(cell) {
+            for x in (wx0..wx1.saturating_sub(cell - 1)).step_by(cell) {
+                let Some(p) = cell_mean(x, y, cell) else { continue };
+                for ch in 0..3 {
+                    v[ch].push(p[ch]);
+                }
+                sums.push(p[0] + p[1] + p[2]);
+            }
+        }
+        sums.sort_by(f32::total_cmp);
+        let mut out = [0.0; 3];
+        for ch in 0..3 {
+            v[ch].sort_by(f32::total_cmp);
+            out[ch] = *v[ch].get(v[ch].len() * 99 / 100)?;
+        }
+        Some((out, *sums.get(sums.len() * 99 / 100)?))
+    };
+    let mut blocks: Vec<[f32; 3]> = Vec::new();
+    for by in (0..h - bs + 1).step_by(bs) {
+        for bx in (0..w - bs + 1).step_by(bs) {
+            let outside = bx + bs <= x0 || bx >= x1 || by + bs <= y0 || by >= y1;
+            if !outside {
+                continue;
+            }
+            let Some((mean, cv)) = stats(bx, by, bs) else { continue };
+            let flat = cv.iter().all(|c| *c < 0.04);
+            let usable = mean.iter().all(|v| (0.01..0.97).contains(v));
+            if !(flat && usable) {
+                continue;
+            }
+            // as bright overall as the thinnest picture beside it, and close in every channel: a
+            // scene's deepest shadows reach the base in one layer, and the light still varies a
+            // little between the rebate and the window
+            let Some((near, near_sum)) = beside(bx + bs / 2, by + bs / 2) else { continue };
+            let level = mean.iter().sum::<f32>() >= near_sum * 0.97;
+            if level && mean.iter().zip(near).all(|(m, n)| *m >= n * 0.9) {
+                blocks.push(mean);
+            }
+        }
+    }
+    if blocks.len() < 3 {
         return None;
     }
     let sum = |p: &[f32; 3]| p[0] + p[1] + p[2];
-    cand.sort_by(|a, b| sum(a).total_cmp(&sum(b)));
-    let reference = sum(cand.get(cand.len() * 3 / 10)?);
-    cand.retain(|p| sum(p) <= reference * 1.25);
+    blocks.sort_by(|a, b| sum(a).total_cmp(&sum(b)));
+    let reference = sum(blocks.get(blocks.len() * 3 / 10)?);
+    blocks.retain(|p| sum(p) <= reference * 1.25);
     let mut base = [0.0f32; 3];
     for (ch, b) in base.iter_mut().enumerate() {
-        let mut v: Vec<f32> = cand.iter().map(|p| p[ch]).collect();
+        let mut v: Vec<f32> = blocks.iter().map(|p| p[ch]).collect();
         v.sort_by(f32::total_cmp);
         *b = *v.get(v.len() / 2)?;
     }
-    // Film base is brighter than (nearly) everything exposed; a strip of image is not.
-    (sum(&base) > sum(&bright) * 1.03).then_some(base)
+    (sum(&base) >= sum(&bright) * 0.8).then_some(base)
 }
 
 /// Per-channel quantile `q` of linear samples (binned on their sRGB encoding, which spreads the
@@ -342,8 +428,8 @@ mod tests {
         assert!(measure(&[[0.5; 3]; 100], 10, 10, &MeasureOptions::default()).is_err(), "flat image");
         let px = scan(40, 30);
         assert!(measure(&px, 40, 30, &MeasureOptions { border: f32::NAN, ..MeasureOptions::default() }).is_ok());
-        // One sample has no range: an error too.
-        assert!(measure(&px, 40, 30, &MeasureOptions { max_samples: 0, ..MeasureOptions::default() }).is_err());
+        // One sample has no range: an error too (this border leaves a 34 x 28 window, one step wide).
+        assert!(measure(&px, 40, 30, &MeasureOptions { max_samples: 0, border: 0.08, ..MeasureOptions::default() }).is_err());
         let nan = vec![[f32::NAN, f32::INFINITY, -1.0]; 100];
         assert!(measure(&nan, 10, 10, &MeasureOptions::default()).is_err());
     }
@@ -368,6 +454,27 @@ mod tests {
             }
         }
         px
+    }
+
+    #[test]
+    fn a_light_leak_at_the_edge_does_not_move_the_default_measurement() {
+        // A frame with a strong red light leak along the left edge, 12 % of the width: on the
+        // negative, dense, and densest in the red-recording layer.
+        let (w, h) = (300, 200);
+        let clean = framed(w, h);
+        let mut leaked = clean.clone();
+        for y in 0..h {
+            for x in 14..36 {
+                leaked[y * w + x] = [0.002, 0.05, 0.08];
+            }
+        }
+        let o = MeasureOptions::default();
+        let (a, b) = (measure(&clean, w, h, &o).unwrap(), measure(&leaked, w, h, &o).unwrap());
+        for ch in 0..3 {
+            for (pa, pb) in [(a.white[ch], b.white[ch]), (a.black[ch], b.black[ch]), (a.balance[ch], b.balance[ch])] {
+                assert!((pa - pb).abs() <= pa.abs() * 0.02, "the leak moved the measurement: {a:?} vs {b:?}");
+            }
+        }
     }
 
     #[test]
@@ -413,5 +520,81 @@ mod tests {
         std::eprintln!("a grey through per-channel clip {per_channel:?}, shared {shared:?}");
         assert!(spread(shared) < 1.1 && spread(per_channel) > spread(shared) * 1.2, "{per_channel:?} vs {shared:?}");
         assert_eq!(ClipMethod::parse("shared"), Some(ClipMethod::Shared));
+    }
+
+    /// [`framed`] lit unevenly: the light falls off by `falloff` from the centre to the corners,
+    /// as a light table or a lens does, and the scene has a shadow almost at the base in the
+    /// middle, where the light is brightest, and in a band all round just inside the border strip.
+    fn falloff_frame_clean(w: usize, h: usize, falloff: f32) -> Vec<[f32; 3]> {
+        let mut px = framed(w, h);
+        for y in 0..h {
+            for x in 0..w {
+                let (dx, dy) = ((x as f32 / w as f32 - 0.5) * 2.0, (y as f32 / h as f32 - 0.5) * 2.0);
+                let k = 1.0 - falloff * (dx * dx + dy * dy) / 2.0;
+                let edge = x.min(w - 1 - x).min(y).min(h - 1 - y);
+                let p = &mut px[y * w + x];
+                let centre = (x as isize - w as isize / 2).abs() < 20 && (y as isize - h as isize / 2).abs() < 20;
+                if (edge >= 14 && centre) || (30..45).contains(&edge) {
+                    *p = [0, 1, 2].map(|ch| film::transmittance(1.05, BASE[ch]));
+                }
+                *p = p.map(|v| (v * k).min(1.0));
+            }
+        }
+        px
+    }
+
+    /// The same, drawn `scale` times larger, with uniform pixel noise of `noise` (relative, ±)
+    /// such as a camera sensor adds to a thin channel. Noise only means something at a camera
+    /// scan's pixel counts, where a block of rebate holds hundreds of pixels.
+    fn falloff_frame(w: usize, h: usize, falloff: f32, noise: f32, scale: usize) -> Vec<[f32; 3]> {
+        let small = falloff_frame_clean(w, h, falloff);
+        let (sw, sh) = (w * scale, h * scale);
+        let mut px = Vec::with_capacity(sw * sh);
+        for y in 0..sh {
+            for x in 0..sw {
+                let p = small[(y / scale) * w + x / scale];
+                let mut i = 0u32;
+                px.push(p.map(|v| {
+                    i += 1;
+                    let hash = (x as u32).wrapping_mul(73_856_093) ^ (y as u32).wrapping_mul(19_349_663) ^ i.wrapping_mul(83_492_791);
+                    let u = (hash.wrapping_mul(2_654_435_761) >> 8) as f32 / (1u32 << 24) as f32 * 2.0 - 1.0;
+                    (v * (1.0 + noise * u)).min(1.0)
+                }));
+            }
+        }
+        px
+    }
+
+    #[test]
+    fn the_rebate_is_found_under_light_that_falls_off_towards_the_edges() {
+        let (w, h) = (300, 200);
+        let o = MeasureOptions { border: 0.1, ..MeasureOptions::default() };
+        // noise 0.15 is about the pixel spread of a camera scan's blue rebate (9%)
+        for (falloff, noise, scale) in [(0.0, 0.0, 1), (0.05, 0.0, 1), (0.1, 0.0, 1), (0.0, 0.15, 6), (0.1, 0.15, 6)] {
+            let px = falloff_frame(w, h, falloff, noise, scale);
+            let m = measure(&px, w * scale, h * scale, &o).unwrap();
+            assert!(m.base_from_border, "falloff {falloff}, noise {noise}: {m:?}");
+            // the rebate as the edge's light leaves it: between the corners and the side middles
+            for ch in 0..3 {
+                let (lo, hi) = (BASE[ch] * (1.0 - falloff) * 0.98, BASE[ch] * (1.0 - falloff * 0.25) * 1.02);
+                assert!((lo..=hi).contains(&m.base[ch]), "falloff {falloff}: base {:?}, rebate {BASE:?}", m.base);
+            }
+        }
+    }
+
+    #[test]
+    fn a_flat_bright_area_at_the_edge_of_a_borderless_scan_is_not_taken_for_film() {
+        // A scan cropped to the picture: a flat bright sky across the top, running into the strip.
+        let (w, h) = (300, 200);
+        let mut px = Vec::with_capacity(w * h);
+        for y in 0..h {
+            for x in 0..w {
+                let s = if y < 60 { 0.9 } else { 0.2 + 0.6 * (x as f32 / w as f32) };
+                let e = libm::exp2f(s * RANGE_STOPS);
+                px.push([0, 1, 2].map(|ch| film::transmittance(e, BASE[ch])));
+            }
+        }
+        let m = measure(&px, w, h, &MeasureOptions { border: 0.1, ..MeasureOptions::default() }).unwrap();
+        assert!(!m.base_from_border, "{m:?}");
     }
 }
