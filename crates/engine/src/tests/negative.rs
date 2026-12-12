@@ -324,15 +324,15 @@ fn matching_gives_frames_the_active_frames_brightness_and_colour() {
     for ((id, before), frame) in others.iter().zip(before).zip(r["frames"].as_array().unwrap()) {
         let after = off(look(&mut s, crate::PhotoId(*id)), want);
         std::eprintln!("frame {id}: {before:.3} -> {after:.3} (largest channel log ratio to the active frame), {frame}");
-        // a frame whose sliders all ran out (`limited`) can only get closer; one with room matches closely
+        // every frame gets closer; one reported matched is close
         assert!(after < before, "frame {id}: {before} -> {after}: {r}");
-        if frame["limited"] == false {
-            assert!(after < 0.1, "frame {id} within the sliders should match closely: {after}: {r}");
+        if frame["matched"] == true {
+            assert!(after < 0.1, "frame {id} reported matched: {after}: {r}");
         }
     }
     // the mid-tone balance takes the colour Temp and Tint cannot reach: with Temp and Tint alone,
     // neither demo frame had room left
-    assert!(r["frames"].as_array().unwrap().iter().any(|f| f["limited"] == false), "{r}");
+    assert!(r["frames"].as_array().unwrap().iter().any(|f| f["matched"] == true), "{r}");
     s.execute("edit.undo", &json!({})).unwrap();
     assert!(s.develop_of(crate::PhotoId(others[0])).unwrap().negative.roll.is_empty(), "one undo step takes the match back");
     assert!(s.execute("develop.negativeMatch", &json!({"ids": [reference.0]})).is_err(), "nothing to match");
@@ -348,4 +348,84 @@ fn choosing_the_grey_line_measures_again_and_leaving_it_does_too() {
     assert_ne!(lined, plain, "the grey line is fitted when measuring");
     s.execute("develop.negative", &json!({"autoBalance": "warm"})).unwrap();
     assert_eq!(negative(&s).measured, Some(plain), "back to a plain balance, measured as before");
+}
+
+/// A roll of negatives of one scene shot at different exposures, plus a blank frame: what Match
+/// meets on a real roll. Written as PNGs, since Match reads files.
+fn exposure_roll(tag: &str) -> (std::path::PathBuf, Vec<&'static str>) {
+    let dir = std::env::temp_dir().join(format!("lc-match-{tag}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let scene = lightcraft_scenes::demo_library()[2].render(240, 160);
+    let (w, h) = (scene.width, scene.height);
+    // an orange mask, a frame border of bare film, density rising with exposure
+    let base = [0.85f32, 0.5, 0.28];
+    let frames = [("a_normal.png", 0.0f32), ("b_under.png", -1.0), ("c_over.png", 1.0), ("d_over2.png", 2.0)];
+    let mut names = Vec::new();
+    for (name, stops) in frames.iter().copied().chain([("e_blank.png", f32::NAN)]) {
+        let data: Vec<[u8; 4]> = (0..w * h)
+            .map(|i| {
+                let (x, y) = (i % w, i / w);
+                let edge = x < w / 12 || x >= w - w / 12 || y < h / 12 || y >= h - h / 12;
+                let t = |ch: usize| {
+                    if edge || stops.is_nan() {
+                        base[ch]
+                    } else {
+                        let e = (scene.data[i][ch].max(1e-3) * 2f32.powf(stops) / 0.002).max(1.0);
+                        base[ch] * e.powf(-0.6)
+                    }
+                };
+                let e = |v: f32| (lightcraft_color::transfer::linear_to_srgb(v.clamp(0.0, 1.0)) * 255.0).round() as u8;
+                [e(t(0)), e(t(1)), e(t(2)), 255]
+            })
+            .collect();
+        let png = lightcraft_codecs::encode_png(
+            &lightcraft_codecs::EncodeImage::rgba8(&lightcraft_raster::Rgba8 { width: w, height: h, data }),
+            &Default::default(),
+        )
+        .unwrap();
+        std::fs::write(dir.join(name), png).unwrap();
+        names.push(name);
+    }
+    (dir, names)
+}
+
+#[test]
+fn match_never_leaves_a_frame_further_off_than_it_found_it_and_skips_a_blank_one() {
+    let (dir, names) = exposure_roll("roll");
+    let mut s = Session::new().with_fs();
+    let r = s.execute("library.import", &json!({"paths": [dir.to_string_lossy()]})).unwrap();
+    let mut ids: Vec<crate::PhotoId> = r["imported"].as_array().unwrap().iter().filter_map(|v| v.as_u64()).map(crate::PhotoId).collect();
+    ids.sort_by_key(|id| s.catalog.photo(*id).unwrap().file_name.clone());
+    assert_eq!(ids.len(), names.len(), "{r}");
+    let look = |s: &mut Session, id: crate::PhotoId| {
+        let src = s.source_now(id, crate::cmd::negative::SCAN).unwrap();
+        crate::cmd::negative::converted_mean(&src, &s.develop_of(id).unwrap())
+    };
+    let off = |a: [f64; 3], b: [f64; 3]| (0..3).map(|ch| (a[ch] / b[ch]).log2().abs()).fold(0.0, f64::max);
+    for reference in [ids[0], ids[1]] {
+        // convert the reference, then copy its settings to the others as Match will, by hand
+        s.selection = crate::Selection::single(reference);
+        s.execute("develop.negative", &json!({"preset": "Portra 400"})).unwrap();
+        let want = look(&mut s, reference).unwrap();
+        let all: Vec<u64> = ids.iter().map(|i| i.0).collect();
+        let r = s.execute("develop.negativeMatch", &json!({"ids": all})).unwrap();
+        let frames = r["frames"].as_array().unwrap();
+        assert_eq!(frames.len(), ids.len() - 1, "{r}");
+        let blank = frames.iter().find(|f| f["id"] == ids[4].0).unwrap();
+        assert!(blank["skipped"].is_string(), "the blank frame is skipped with a reason, not an error: {r}");
+        for f in frames.iter().filter(|f| f["skipped"].is_null()) {
+            let id = crate::PhotoId(f["id"].as_u64().unwrap());
+            let after = off(look(&mut s, id).unwrap(), want);
+            let reported = f["error"].as_f64().unwrap();
+            std::eprintln!("reference {}: frame {}: {after:.3} stops off, {f}", reference.0, id.0);
+            assert!((after - reported).abs() < 0.01, "the reported error is the real one: {after} vs {f}");
+            if f["matched"] == true {
+                assert!(after < 0.06, "{f}");
+            }
+        }
+        // on frames of one scene a stop or two apart, sliders have room: all of them match
+        assert!(frames.iter().filter(|f| f["skipped"].is_null()).all(|f| f["matched"] == true), "reference {}: {r}", reference.0);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
 }
