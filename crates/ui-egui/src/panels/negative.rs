@@ -23,7 +23,6 @@ use lightcraft_pipeline::negative::film::PRESETS;
 use serde_json::{Value, json};
 
 use super::edit::control;
-use super::right::fold_header;
 use crate::LightcraftApp;
 use crate::icons::Icon;
 use crate::theme::Tokens;
@@ -366,7 +365,7 @@ fn flat_button(ui: &mut egui::Ui, widget: &str, label: &str, width: f32, strong:
 
 /// [`flat_button`] with a tooltip (`tip`, translated; empty for none). A `width` of 0 fits the
 /// label.
-fn flat_button_tip(ui: &mut egui::Ui, widget: &str, label: &str, width: f32, strong: bool, enabled: bool, tip: &str) -> bool {
+pub(crate) fn flat_button_tip(ui: &mut egui::Ui, widget: &str, label: &str, width: f32, strong: bool, enabled: bool, tip: &str) -> bool {
     let t = Tokens::get(ui.ctx());
     let text = crate::i18n::tr(label);
     let width = if width > 0.0 {
@@ -447,6 +446,42 @@ fn section_title(ui: &mut egui::Ui, title: &str) {
         .into_galley(ui, Some(egui::TextWrapMode::Truncate), r.width() - 32.0, egui::TextStyle::Body);
     ui.painter().galley(egui::pos2(r.left() + 16.0, r.center().y - galley.size().y / 2.0), galley, t.text);
     ui.add_space(6.0);
+}
+
+/// [`section_title`] that folds its section shut and open (`section:{id}`, kept in
+/// [`crate::state::UiState::folded_sections`]). Says whether the section is open.
+fn fold_section_title(app: &mut LightcraftApp, ui: &mut egui::Ui, id: &str, title: &str) -> bool {
+    let t = Tokens::get(ui.ctx());
+    ui.add_space(8.0);
+    let (_, r) = ui.allocate_space(vec2(ui.available_width(), 36.0));
+    let title = crate::i18n::tr(title);
+    let resp = crate::panels::detail::host::target(ui, ("fold-header", id), r, crate::panels::detail::host::Target::new(title));
+    let open = !app.ui.section_folded(id);
+    crate::widgets::announce_disclosure(&resp, true, open, title);
+    crate::widgets::register(ui, format!("section:{id}"), r);
+    let p = ui.painter();
+    if resp.hovered() {
+        p.rect_filled(r, 0.0, t.hover);
+    }
+    if resp.has_focus() {
+        p.rect_stroke(r.shrink(1.0), 0.0, egui::Stroke::new(1.5, t.accent), egui::StrokeKind::Inside);
+    }
+    p.hline(r.x_range(), r.top(), egui::Stroke::new(1.0, t.divider));
+    p.hline(r.x_range(), r.bottom(), egui::Stroke::new(1.0, t.divider));
+    let galley = egui::WidgetText::from(egui::RichText::new(title.to_uppercase()).font(t.semibold(11.0)).extra_letter_spacing(2.0)).into_galley(
+        ui,
+        Some(egui::TextWrapMode::Truncate),
+        r.width() - 56.0,
+        egui::TextStyle::Body,
+    );
+    ui.painter().galley(egui::pos2(r.left() + 16.0, r.center().y - galley.size().y / 2.0), galley, t.text);
+    let chevron = egui::Rect::from_center_size(egui::pos2(r.right() - 22.0, r.center().y), vec2(10.0, 10.0));
+    crate::icons::paint(ui.painter(), chevron, if open { Icon::ChevronDown } else { Icon::ChevronRight }, t.text_dim);
+    if craft::ui::contract::clicked(&resp) {
+        app.ui.toggle_folded(id);
+    }
+    ui.add_space(if open { 6.0 } else { 0.0 });
+    open
 }
 
 /// The scan as it is (the negative, before any conversion) at the top of the panel, with the crop
@@ -708,25 +743,26 @@ pub fn show(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) {
             app.ui.toggle_folded(MORE);
         }
     }
-    if fold_header(app, ui, MORE, "More") {
+    if fold_section_title(app, ui, MORE, "More") {
         advanced(app, ui, &d, &roll);
     }
     padded(ui, |ui| {
-        ui.horizontal(|ui| {
+        ui.vertical(|ui| {
             let label = if roll.len() == 1 {
                 crate::i18n::tr("Export…").to_string()
             } else {
                 crate::i18n::tr("Export {n} Frames…").replace("{n}", &roll.len().to_string())
             };
-            if flat_button(ui, "negative-export", &label, 120.0, false, true)
+            if step_button(ui, "negative-export", &label, false, true)
                 && let Err(e) = app.run("dialog.export", json!({}))
             {
                 app.toast(ui.ctx(), e);
             }
-            if !app.ui.settings.film_only {
-                done_button(app, ui);
-            }
         });
+        if !app.ui.settings.film_only {
+            ui.add_space(6.0);
+            done_button(app, ui);
+        }
     });
 }
 

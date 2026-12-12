@@ -41,7 +41,10 @@ pub fn show(app: &mut LightcraftApp, ui: &mut egui::Ui) {
             let left_end = left_ui
                 .horizontal_centered(|ui| {
                     ui.spacing_mut().item_spacing.x = 2.0;
-                    if left_rect.width() >= 270.0 {
+                    if app.ui.settings.film_only {
+                        // the film converter: scans in, pictures out, and the grid or the one frame
+                        film_side(app, ui);
+                    } else if left_rect.width() >= 270.0 {
                         for &(id, icon, mode, tip) in VIEW_MODES {
                             if icon_button(ui, id, icon, vec2(32.0, 32.0), app.ui.view == mode, true, tip).clicked() {
                                 let _ = app.run(&format!("view.{id}"), json!({}));
@@ -71,8 +74,32 @@ pub fn show(app: &mut LightcraftApp, ui: &mut egui::Ui) {
                 .response
                 .rect
                 .right();
-            centre(app, ui, full, left_end + 12.0, right_start - 12.0);
+            if !app.ui.settings.film_only {
+                centre(app, ui, full, left_end + 12.0, right_start - 12.0);
+            }
         });
+}
+
+/// Film Only's left side: Import and Export, then the grid and the one frame.
+fn film_side(app: &mut LightcraftApp, ui: &mut egui::Ui) {
+    ui.spacing_mut().item_spacing.x = 4.0;
+    if crate::panels::negative::flat_button_tip(ui, "film-import", "Import", 0.0, false, true, "Import scans of your negatives")
+        && let Err(e) = app.run("file.addPhotos", json!({}))
+    {
+        app.toast(ui.ctx(), e);
+    }
+    let any = app.session.active().is_some();
+    if crate::panels::negative::flat_button_tip(ui, "film-export", "Export", 0.0, false, any, "Export the selected frames")
+        && let Err(e) = app.run("dialog.export", json!({}))
+    {
+        app.toast(ui.ctx(), e);
+    }
+    ui.add_space(10.0);
+    for &(id, icon, mode, tip) in VIEW_MODES.iter().filter(|(id, ..)| matches!(*id, "photoGrid" | "detail")) {
+        if icon_button(ui, id, icon, vec2(32.0, 32.0), app.ui.view == mode, true, tip).clicked() {
+            let _ = app.run(&format!("view.{id}"), json!({}));
+        }
+    }
 }
 
 /// Five 19-point stars, three 22-point flags, seven 3-point gaps, a 6-point group gap
