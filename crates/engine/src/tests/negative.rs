@@ -311,12 +311,15 @@ fn matching_gives_frames_the_active_frames_brightness_and_colour() {
     for ((id, before), frame) in others.iter().zip(before).zip(r["frames"].as_array().unwrap()) {
         let after = off(look(&mut s, crate::PhotoId(*id)), want);
         std::eprintln!("frame {id}: {before:.3} -> {after:.3} (largest channel log ratio to the active frame), {frame}");
-        // a frame whose sliders ran out (`limited`) can only get closer; one with room matches closely
+        // a frame whose sliders all ran out (`limited`) can only get closer; one with room matches closely
         assert!(after < before, "frame {id}: {before} -> {after}: {r}");
         if frame["limited"] == false {
             assert!(after < 0.1, "frame {id} within the sliders should match closely: {after}: {r}");
         }
     }
+    // the mid-tone balance takes the colour Temp and Tint cannot reach: with Temp and Tint alone,
+    // neither demo frame had room left
+    assert!(r["frames"].as_array().unwrap().iter().any(|f| f["limited"] == false), "{r}");
     s.execute("edit.undo", &json!({})).unwrap();
     assert!(s.develop_of(crate::PhotoId(others[0])).unwrap().negative.roll.is_empty(), "one undo step takes the match back");
     assert!(s.execute("develop.negativeMatch", &json!({"ids": [reference.0]})).is_err(), "nothing to match");

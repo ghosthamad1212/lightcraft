@@ -127,6 +127,19 @@ fn matched(n: &Negative, now: [f64; 3], want: [f64; 3]) -> (f64, f64, f64) {
     (exposure, t_new * 50.0, u_new * 50.0)
 }
 
+/// The mid-tone balance (`mids_*`, ±50 for ±25 % at full weight) moved so a conversion whose
+/// overall colour is `now` comes out `want`, luminance aside: for the colour Temp and Tint could
+/// not reach.
+fn matched_mids(n: &Negative, now: [f64; 3], want: [f64; 3]) -> [f64; 3] {
+    let k = [0, 1, 2].map(|ch| want[ch] / now[ch].max(1e-6));
+    let g = (k[0] * k[1] * k[2]).cbrt();
+    let old = [n.mids_red, n.mids_green, n.mids_blue];
+    [0, 1, 2].map(|ch| {
+        let gain = (1.0 + old[ch].clamp(-50.0, 50.0) / 50.0 * 0.25) * k[ch] / g;
+        ((gain - 1.0) / 0.25 * 50.0).clamp(-50.0, 50.0)
+    })
+}
+
 /// A number parameter inside `lo..=hi`: `None` when absent.
 fn number(p: &Value, key: &str, lo: f64, hi: f64, c: &str) -> Result<Option<f64>> {
     match p.get(key) {
@@ -350,7 +363,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Match Frames",
             [],
             None,
-            "{ids?: photo ids (default the selection)} — make the selected frames look like the active one: each takes the active photo's conversion settings, is measured on its own, then its Exposure, Temp and Tint are set so its converted picture (inside the border buffer) has the active one's overall brightness and colour; one undo step → {changed, frames: [{id, exposure, temp, tint, limited}]} (`limited`: a slider hit its end, so the match is partial)",
+            "{ids?: photo ids (default the selection)} — make the selected frames look like the active one: each takes the active photo's conversion settings, is measured on its own, then its Exposure, Temp and Tint are set so its converted picture (inside the border buffer) has the active one's overall brightness and colour, and the mid-tone balance takes the colour Temp and Tint cannot reach; one undo step → {changed, frames: [{id, exposure, temp, tint, mids, limited}]} (`limited`: the sliders ran out, so the match is partial)",
             has_selection,
             |s, p| {
                 let c = "develop.negativeMatch";
@@ -376,16 +389,30 @@ pub fn specs() -> Vec<CommandSpec> {
                     let space = scan_space(s, id);
                     let own = measure_one(&samples_of(&src, &d, &template, space, c)?, &template, c)?;
                     d.negative = Negative { measured: Some(own), scan_space: space, ..template.clone() };
-                    // twice: the tone curve bends the first estimate
-                    for _ in 0..2 {
-                        let now =
-                            converted_mean(&src, &d).ok_or_else(|| bad(c, format!("photo {} has nothing to measure inside its border", id.0)))?;
+                    // Exposure, Temp and Tint first; the colour Temp and Tint cannot reach then
+                    // goes to the mid-tone balance. A few rounds: the tone curve bends each estimate.
+                    let measure = |d: &DevelopSettings| {
+                        converted_mean(&src, d).ok_or_else(|| bad(c, format!("photo {} has nothing to measure inside its border", id.0)))
+                    };
+                    for round in 0..4 {
+                        let now = measure(&d)?;
                         let (e, t, u) = matched(&d.negative, now, want);
                         (d.negative.exposure, d.negative.temp, d.negative.tint) = (e, t, u);
+                        if round > 0 && (t.abs() >= 50.0 || u.abs() >= 50.0) {
+                            let now = measure(&d)?;
+                            let mids = matched_mids(&d.negative, now, want);
+                            (d.negative.mids_red, d.negative.mids_green, d.negative.mids_blue) = (mids[0], mids[1], mids[2]);
+                        }
                     }
                     let n = &d.negative;
-                    let limited = n.exposure.abs() >= 5.0 || n.temp.abs() >= 50.0 || n.tint.abs() >= 50.0;
-                    report.push(json!({"id": id.0, "exposure": n.exposure, "temp": n.temp, "tint": n.tint, "limited": limited}));
+                    let at_end = |v: f64, end: f64| v.abs() >= end;
+                    let colour_left = at_end(n.temp, 50.0) || at_end(n.tint, 50.0);
+                    let mids_left = [n.mids_red, n.mids_green, n.mids_blue].iter().any(|v| at_end(*v, 50.0));
+                    let limited = at_end(n.exposure, 5.0) || (colour_left && mids_left);
+                    report.push(json!({
+                        "id": id.0, "exposure": n.exposure, "temp": n.temp, "tint": n.tint,
+                        "mids": [n.mids_red, n.mids_green, n.mids_blue], "limited": limited
+                    }));
                     ops.extend(s.develop_op(id, d, label));
                 }
                 let n = ops.len();
