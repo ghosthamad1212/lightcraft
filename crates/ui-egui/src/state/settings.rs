@@ -185,6 +185,8 @@ pub struct AppSettings {
     pub keymap: crate::shortcuts::Keymap,
     /// Auto (follow the system), Dark or Light.
     pub appearance_mode: AppearanceMode,
+    /// The app as a film-negative converter only ([`crate::film_mode`]); on by default on macOS.
+    pub film_only: bool,
     /// The theme of the dark appearance.
     pub dark_theme: DarkTheme,
     /// The theme of the light appearance.
@@ -262,6 +264,7 @@ impl Default for AppSettings {
             background_prep: Default::default(),
             keymap: Default::default(),
             appearance_mode: AppearanceMode::Dark,
+            film_only: cfg!(target_os = "macos"),
             dark_theme: DarkTheme::Charcoal,
             light_theme: LightTheme::Silver,
             favorite_themes: Vec::new(),

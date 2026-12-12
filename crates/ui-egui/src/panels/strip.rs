@@ -152,7 +152,13 @@ fn top_group(app: &mut LightcraftApp, ui: &mut egui::Ui, t: &Tokens, has_photo: 
     ui.vertical_centered(|ui| {
         ui.spacing_mut().item_spacing.y = GAP;
         let sz = vec2(t.strip_w, BUTTON_H);
-        if icon_button(ui, "presets", Icon::Presets, sz, app.ui.presets, has_photo, "Presets (Shift+P)").clicked() {
+        let film_only = app.ui.settings.film_only;
+        if film_only {
+            // the film converter's own tools: the conversion and the crop
+            if icon_button(ui, "negative", Icon::Sliders, sz, app.ui.right == RightPanel::Negative, has_photo, "Convert Negative").clicked() {
+                let _ = app.run("panel.negative", json!({}));
+            }
+        } else if icon_button(ui, "presets", Icon::Presets, sz, app.ui.presets, has_photo, "Presets (Shift+P)").clicked() {
             let _ = app.run("panel.presets", json!({}));
         }
         for (id, icon, panel, tip) in [
@@ -162,6 +168,9 @@ fn top_group(app: &mut LightcraftApp, ui: &mut egui::Ui, t: &Tokens, has_photo: 
             ("masking", Icon::Mask, RightPanel::Masking, "Masking (M)"),
             ("redeye", Icon::Eye, RightPanel::RedEye, "Red Eye"),
         ] {
+            if film_only && crate::film_mode::panel_for(panel) != panel {
+                continue;
+            }
             let on = app.ui.right == panel || (panel == RightPanel::Edit && app.ui.right == RightPanel::Profiles);
             if icon_button(ui, id, icon, sz, on, has_photo, tip).clicked() {
                 let _ = app.run(&format!("panel.{id}"), json!({}));

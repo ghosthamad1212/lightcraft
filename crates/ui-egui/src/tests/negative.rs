@@ -21,7 +21,7 @@ fn negative(h: &Headless) -> lightcraft_develop::Negative {
 #[test]
 fn photo_menu_opens_the_panel_and_the_selector_picks_the_film_base() {
     let app = LightcraftApp::new(lightcraft_engine::Session::with_demo(), Services { png: None, ..Default::default() });
-    let mut h = Headless::new(app, [1400.0, 900.0], 1.0);
+    let mut h = Headless::new(app, [1400.0, 2400.0], 1.0);
     let tree = h.request("ui.menu.tree", json!({}), T);
     assert!(tree.to_string().contains("Convert Negative"), "listed in the menus");
     let r = h.request("ui.menu.invoke", json!({"command": "photo.convertNegative"}), T);
@@ -69,7 +69,7 @@ fn photo_menu_opens_the_panel_and_the_selector_picks_the_film_base() {
 
 fn demo() -> Headless {
     let app = LightcraftApp::new(lightcraft_engine::Session::with_demo(), Services { png: None, ..Default::default() });
-    Headless::new(app, [1400.0, 900.0], 1.0)
+    Headless::new(app, [1400.0, 2400.0], 1.0)
 }
 
 fn click(h: &mut Headless, id: &str) {

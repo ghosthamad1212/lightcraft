@@ -398,6 +398,15 @@ fn ui_commands_1(app: &mut LightcraftApp, ctx: &egui::Context, id: &str, p: &Val
             app.ui.second_window = p.get("show").and_then(Value::as_bool).unwrap_or(!app.ui.second_window);
             Ok(json!({"show": app.ui.second_window}))
         }
+        "view.filmOnly" => {
+            // {on?}: the app as a film-negative converter only (crate::film_mode), or everything
+            app.ui.settings.film_only = p.get("on").and_then(Value::as_bool).unwrap_or(!app.ui.settings.film_only);
+            if app.ui.settings.film_only {
+                app.ui.right = crate::film_mode::panel_for(app.ui.right);
+                app.ui.presets = false;
+            }
+            Ok(json!({"on": app.ui.settings.film_only}))
+        }
         "view.photoCounts" => {
             app.ui.show_counts = p.get("show").and_then(Value::as_bool).unwrap_or(!app.ui.show_counts);
             Ok(json!({"show": app.ui.show_counts}))
