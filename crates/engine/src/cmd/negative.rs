@@ -372,7 +372,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Match Frames",
             [],
             None,
-            "{ids?: photo ids (default the selection)} — make the selected frames look like the active one: each takes the active photo's conversion settings, is measured on its own, then its Exposure, Temp and Tint are set so its converted picture (inside the border buffer) has the active one's overall brightness and colour, and the mid-tone balance takes the colour Temp and Tint cannot reach; one undo step → {changed, frames: [{id, exposure, temp, tint, mids, error, matched, limited} or {id, skipped}]} (`error`: the largest channel's remaining difference in stops; `matched`: within 0.05 stop; `limited`: not matched because a slider ran out; the closest state found is kept, never a worse one; a frame that cannot be measured is skipped with the reason)",
+            "{ids?: photo ids (default the selection)} — make the selected frames look like the active one: each takes the active photo's conversion settings, is measured on its own, then its Exposure, Temp and Tint are set so its converted picture (inside the border buffer) has the active one's overall brightness and colour, and the mid-tone balance takes the colour Temp and Tint cannot reach; one undo step → {changed, frames: [{id, exposure, temp, tint, mids, error, matched, limited, applied} or {id, skipped}]} (`error`: the largest channel's remaining difference in stops; `matched`: within 0.05 stop; `limited`: a slider ran to its end; `applied`: matched and not limited, the only frames changed, the rest are left as they were; a frame that cannot be measured is skipped with the reason)",
             has_selection,
             |s, p| {
                 let c = "develop.negativeMatch";
@@ -434,15 +434,20 @@ pub fn specs() -> Vec<CommandSpec> {
                         }
                     }
                     let n = &best.negative;
+                    // A slider at its end means the frame needed more than a roll's frames differ by
+                    // (another scene, a cast the sliders cannot hold): the mean can come out right while
+                    // the picture does not, so such a frame, like one not matched, is left as it was.
+                    let at_end = n.exposure.abs() >= 5.0 || [n.temp, n.tint, n.mids_red, n.mids_green, n.mids_blue].iter().any(|v| v.abs() >= 50.0);
                     let matched_ok = best_err < MATCHED;
-                    let limited = !matched_ok
-                        && (n.exposure.abs() >= 5.0 || [n.temp, n.tint, n.mids_red, n.mids_green, n.mids_blue].iter().any(|v| v.abs() >= 50.0));
+                    let applied = matched_ok && !at_end;
                     report.push(json!({
                         "id": id.0, "exposure": n.exposure, "temp": n.temp, "tint": n.tint,
                         "mids": [n.mids_red, n.mids_green, n.mids_blue],
-                        "error": best_err, "matched": matched_ok, "limited": limited
+                        "error": best_err, "matched": matched_ok, "limited": at_end, "applied": applied
                     }));
-                    ops.extend(s.develop_op(id, best, label));
+                    if applied {
+                        ops.extend(s.develop_op(id, best, label));
+                    }
                 }
                 let n = ops.len();
                 if n > 0 {
