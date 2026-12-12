@@ -68,6 +68,9 @@ fn the_picker_stores_the_base_and_the_gray_point() {
     let r = s.execute("develop.negative", &json!({})).unwrap();
     assert_eq!((r["enabled"].as_bool(), r["baseFrom"].as_str()), (Some(true), Some("picked")), "converting keeps the picked edge: {r}");
     assert_eq!(negative(&s).base, Some(base));
+    // as the Mac panel converts: with Advanced and a border, which measures again, the pick stays
+    let r = s.execute("develop.negative", &json!({"on": true, "advanced": true, "border": 10})).unwrap();
+    assert_eq!((r["baseFrom"].as_str(), negative(&s).base), (Some("picked"), Some(base)), "{r}");
     s.execute("develop.negativePick", &json!({"x": 2.0, "y": -1.0, "target": "gray"})).unwrap();
     assert!(negative(&s).gray.is_some(), "points outside the photo clamp to its edge");
     s.execute("develop.negative", &json!({"clearBase": true, "clearGray": true})).unwrap();
