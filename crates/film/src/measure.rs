@@ -75,7 +75,8 @@ pub struct Measurement {
     pub black: [f32; 3],
     /// The densest value (the positive's white).
     pub white: [f32; 3],
-    /// Per-channel mid-tone gammas that neutralise the scene's median (1 = none).
+    /// Per-channel mid-tone gammas that neutralise the scene's near-grey colours, or its median
+    /// when it has too few (1 = none); see [`grey_balance`].
     pub balance: [f32; 3],
     /// The same from the scene's average density instead of its median: steadier on scenes
     /// with a large area of one colour, which pulls a median.
@@ -224,7 +225,7 @@ pub fn measure_samples(s: &Samples, base: Option<[f32; 3]>, o: &MeasureOptions) 
         }
     }
     if o.neutral {
-        m.balance = neutral_balance(&m, median);
+        m.balance = grey_balance(&m, px).unwrap_or_else(|| neutral_balance(&m, median));
         m.balance_mean = neutral_balance(&m, mean);
     }
     Ok(m)
@@ -272,6 +273,50 @@ fn shared_points(px: &[[f32; 3]], black_clip: f32, white_clip: f32) -> Option<([
     let white = mean_of(share(white_clip));
     let black = mean_of((n - 1).saturating_sub(share(black_clip)).saturating_sub(band - 1));
     Some((black, white))
+}
+
+/// How far (natural log) a channel of a balanced positive may sit from the mean of the three for
+/// [`grey_balance`] to count the sample as grey: about 15 %.
+const GREY_TOLERANCE: f32 = 0.15;
+
+/// The balance that makes the scene's near-grey colours grey. Starts from the levels alone (no
+/// balance), keeps the mid-tone samples whose positive is within [`GREY_TOLERANCE`] of grey, makes
+/// their mean density grey, and repeats with that balance. A median is pulled by whatever colour
+/// fills most of the frame (a teal sofa, a warm wall); the grey colours a scene almost always has
+/// (white cloth, concrete, shadows) are not. `None` when fewer than 2 % of the samples look grey.
+/// On the spectral model this keeps the chart's greys within 2 ΔE of grey on average where half
+/// the frame is one colour, against 25 for the median (`report_grey_pixel_balance`).
+pub(crate) fn grey_balance(m: &Measurement, px: &[[f32; 3]]) -> Option<[f32; 3]> {
+    let a = m.analysis(None)?;
+    let step = (px.len() / 200_000).max(1);
+    let total = px.len().div_ceil(step);
+    let mut balance = None;
+    let mut b = [1.0; 3];
+    for _ in 0..4 {
+        let c = Converter::new(&a, &Params { tone: Tone::Linear, balance: b, ..Params::default() }, Encoding::Linear, None);
+        let mut log_sum = [0.0f64; 3];
+        let mut n = 0usize;
+        for p in px.iter().step_by(step) {
+            let o = c.convert(*p);
+            if !(0.03..0.9).contains(&((o[0] + o[1] + o[2]) / 3.0)) {
+                continue;
+            }
+            let l = o.map(|v| libm::logf(v.max(1e-4)));
+            let g = (l[0] + l[1] + l[2]) / 3.0;
+            if l.iter().all(|v| (v - g).abs() < GREY_TOLERANCE) {
+                for (acc, v) in log_sum.iter_mut().zip(p) {
+                    *acc += f64::from(libm::log2f(v.max(crate::film::MIN_TRANSMITTANCE)));
+                }
+                n += 1;
+            }
+        }
+        if n * 50 < total {
+            break;
+        }
+        b = neutral_balance(m, log_sum.map(|v| libm::exp2f((v / n as f64) as f32)));
+        balance = Some(b);
+    }
+    balance
 }
 
 /// Per-channel gammas that bring each channel's `typical` positive (a median or mean scan value)
