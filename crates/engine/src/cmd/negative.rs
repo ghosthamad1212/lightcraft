@@ -372,8 +372,10 @@ pub fn specs() -> Vec<CommandSpec> {
                     let Some(d) = s.develop_of(id) else { continue };
                     let mut d = (*d).clone();
                     let src = s.source_now(id, SCAN).map_err(|e| bad(c, e))?;
-                    let own = measure_one(&samples_of(&src, &d, &template, c)?, &template, c)?;
-                    d.negative = Negative { measured: Some(own), ..template.clone() };
+                    // a new measurement takes the frame's own scan space, as converting it alone would
+                    let space = scan_space(s, id);
+                    let own = measure_one(&samples_of(&src, &d, &template, space, c)?, &template, c)?;
+                    d.negative = Negative { measured: Some(own), scan_space: space, ..template.clone() };
                     // twice: the tone curve bends the first estimate
                     for _ in 0..2 {
                         let now =
