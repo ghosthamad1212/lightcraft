@@ -73,7 +73,10 @@ pub fn show(app: &mut LightcraftApp, ui: &mut egui::Ui) {
                 filter_button(app, ui, &t, sr);
             }
             let x = right_icons(app, ui, &t, full);
-            appearance_button(app, ui, &t, full, x);
+            // (film mode picks its look in View ▸ Appearance)
+            if !app.ui.settings.film_only {
+                appearance_button(app, ui, &t, full, x);
+            }
         });
     if let Some(slot) = slot {
         ui.ctx().layer_painter(ui.layer_id()).set(slot, egui::Shape::rect_filled(panel.response.rect, 0.0, t.chrome));
@@ -252,6 +255,10 @@ fn right_icons(app: &mut LightcraftApp, ui: &mut egui::Ui, t: &Tokens, full: Rec
     ] {
         let warn = id == "cloud" && unsaved.is_some();
         if id == "cloud" && !warn {
+            continue;
+        }
+        // the film converter keeps help and activity; Import and Export are in its bottom bar
+        if app.ui.settings.film_only && matches!(id, "discord" | "share" | "import") {
             continue;
         }
         let r = Rect::from_center_size(pos2(x, full.center().y), vec2(28.0, 28.0));

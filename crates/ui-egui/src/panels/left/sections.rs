@@ -233,6 +233,9 @@ pub fn section_drag_feedback(app: &mut LightcraftApp, ctx: &egui::Context) {
 fn section_header(app: &mut LightcraftApp, ui: &mut egui::Ui, section: SidebarSection, r: Rect, rows: usize, pinned: bool) -> HeaderOutcome {
     let id = section.id();
     let title = crate::i18n::tr(section.title());
+    // the film converter's flat look: section names in capitals, as its panel headers are
+    let caps = app.ui.settings.film_only.then(|| title.to_uppercase());
+    let title = caps.as_deref().unwrap_or(title);
     let widget = if pinned { "sidebarSectionPinned" } else { "sidebarSection" };
     let button = header_button(section);
     // the list takes the header but for the room the button keeps at the visible edge
