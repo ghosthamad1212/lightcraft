@@ -377,7 +377,7 @@ impl Default for Negative {
             measured: None,
             presat: None,
             auto_balance: String::new(),
-            border: 8.0,
+            border: 15.0,
             white_clip: 0.3,
             black_clip: 0.3,
             clip_method: String::new(),
@@ -446,7 +446,7 @@ impl Negative {
         n.soft_highs = fit(n.soft_highs, 0.0, 100.0, 0.0);
         n.soft_lows = fit(n.soft_lows, 0.0, 100.0, 0.0);
         n.presat = n.presat.map(|v| fit(v, 1.0, 5.0, 3.0));
-        n.border = fit(n.border, 0.0, 45.0, 8.0);
+        n.border = fit(n.border, 0.0, 45.0, 15.0);
         n.white_clip = fit(n.white_clip, 0.0, 5.0, 0.3);
         n.black_clip = fit(n.black_clip, 0.0, 5.0, 0.3);
         n.fade = fit(n.fade, -100.0, 100.0, 0.0);
