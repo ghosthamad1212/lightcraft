@@ -66,7 +66,7 @@ impl Default for MeasureOptions {
         Self {
             border: 0.15,
             base_clip: 0.001,
-            black_clip: 0.003,
+            black_clip: 0.01,
             white_clip: 0.003,
             neutral: true,
             max_samples: 1_000_000,
@@ -233,6 +233,8 @@ fn rebate_base(pixels: &[[f32; 3]], w: usize, h: usize, inner: (usize, usize, us
         Some((out, *sums.get(sums.len() * 99 / 100)?))
     };
     let mut blocks: Vec<[f32; 3]> = Vec::new();
+    // how much brighter than the thinnest picture beside it each block is
+    let mut clear: Vec<(usize, usize, [f32; 3], f32)> = Vec::new();
     for by in (0..h - bs + 1).step_by(bs) {
         for bx in (0..w - bs + 1).step_by(bs) {
             let outside = bx + bs <= x0 || bx >= x1 || by + bs <= y0 || by >= y1;
@@ -241,7 +243,7 @@ fn rebate_base(pixels: &[[f32; 3]], w: usize, h: usize, inner: (usize, usize, us
             }
             let Some((mean, cv)) = stats(bx, by, bs) else { continue };
             let flat = cv.iter().all(|c| *c < 0.04);
-            let usable = mean.iter().all(|v| (0.01..0.97).contains(v));
+            let usable = mean.iter().all(|v| (0.002..0.97).contains(v));
             if !(flat && usable) {
                 continue;
             }
@@ -252,6 +254,7 @@ fn rebate_base(pixels: &[[f32; 3]], w: usize, h: usize, inner: (usize, usize, us
             let level = mean.iter().sum::<f32>() >= near_sum * 0.97;
             if level && mean.iter().zip(near).all(|(m, n)| *m >= n * 0.9) {
                 blocks.push(mean);
+                clear.push((bx, by, mean, mean.iter().sum::<f32>() / near_sum.max(1e-6)));
             }
         }
     }
@@ -259,12 +262,55 @@ fn rebate_base(pixels: &[[f32; 3]], w: usize, h: usize, inner: (usize, usize, us
         return None;
     }
     let sum = |p: &[f32; 3]| p[0] + p[1] + p[2];
+    // the fallback below takes only blocks clearly brighter than the picture beside them: unexposed
+    // film is, a flat bright sky running into the strip is not
+    // and even across the strip, as a block next to it is (unexposed film is; a gradient of the
+    // picture running into the edge is not)
+    let even = |a: &[f32; 3], b: &[f32; 3]| (0..3).all(|ch| (a[ch] / b[ch].max(1e-6) - 1.0).abs() < 0.01);
+    let clear_blocks: Vec<[f32; 3]> = clear
+        .iter()
+        .filter(|(bx, by, m, c)| {
+            *c >= 1.1
+                && clear.iter().any(|(ox, oy, om, _)| {
+                    let across = if *bx < x0 || *bx >= x1 { *oy == *by && ox.abs_diff(*bx) == bs } else { *ox == *bx && oy.abs_diff(*by) == bs };
+                    across && even(m, om)
+                })
+        })
+        .map(|(_, _, m, _)| *m)
+        .collect();
     blocks.sort_by(|a, b| sum(a).total_cmp(&sum(b)));
-    let reference = sum(blocks.get(blocks.len() * 3 / 10)?);
-    blocks.retain(|p| sum(p) <= reference * 1.25);
+    // per channel, the median of the blocks within 25 % (darker side) or 10 % of `reference`
+    let base_near = |reference: f32, below: f32, above: f32| -> Option<[f32; 3]> {
+        let near: Vec<&[f32; 3]> = blocks.iter().filter(|p| sum(p) >= reference * below && sum(p) <= reference * above).collect();
+        let mut base = [0.0f32; 3];
+        for (ch, b) in base.iter_mut().enumerate() {
+            let mut v: Vec<f32> = near.iter().map(|p| p[ch]).collect();
+            v.sort_by(f32::total_cmp);
+            *b = *v.get(v.len() / 2)?;
+        }
+        Some(base)
+    };
+    // The darker part of the rebate first: a light leak or a sprocket hole only brightens it.
+    let base = base_near(sum(blocks.get(blocks.len() * 3 / 10)?), 0.0, 1.25)?;
+    if sum(&base) >= sum(&bright) * 0.8 {
+        return Some(base);
+    }
+    // Under light that falls off towards the scan's edges, part of the rebate (a corner, the
+    // middle of a long side) reads well below the picture's thinnest areas: then the brightest
+    // part of the rebate, nearest the light the picture had, if it is a part, not a few blocks.
+    let mut blocks = clear_blocks;
+    if blocks.len() < 3 {
+        return None;
+    }
+    blocks.sort_by(|a, b| sum(a).total_cmp(&sum(b)));
+    let top = sum(blocks.get(blocks.len() * 9 / 10)?);
+    let near: Vec<[f32; 3]> = blocks.into_iter().filter(|p| sum(p) >= top * 0.9 && sum(p) <= top * 1.1).collect();
+    if near.len() < 3 {
+        return None;
+    }
     let mut base = [0.0f32; 3];
     for (ch, b) in base.iter_mut().enumerate() {
-        let mut v: Vec<f32> = blocks.iter().map(|p| p[ch]).collect();
+        let mut v: Vec<f32> = near.iter().map(|p| p[ch]).collect();
         v.sort_by(f32::total_cmp);
         *b = *v.get(v.len() / 2)?;
     }
@@ -660,5 +706,32 @@ mod tests {
         }
         let m = measure(&px, w, h, &MeasureOptions { border: 0.1, ..MeasureOptions::default() }).unwrap();
         assert!(!m.base_from_border, "{m:?}");
+    }
+
+    #[test]
+    fn the_rebate_is_found_when_uneven_light_leaves_part_of_it_darker_than_the_picture() {
+        // light that falls off over the top of the scan: the rebate there reads 45 % darker than
+        // the thin middle of the picture; the rest of the rebate has the picture's light
+        let (w, h) = (300usize, 200usize);
+        let px: Vec<[f32; 3]> = (0..w * h)
+            .map(|i| {
+                let (x, y) = (i % w, i / w);
+                let light = if y < 60 { 0.55 } else { 1.0 };
+                let rebate = x < 12 || x >= w - 12 || y < 12 || y >= h - 12;
+                let thin = (120..180).contains(&x) && (80..120).contains(&y);
+                let e = if rebate {
+                    1.0
+                } else if thin {
+                    1.05
+                } else {
+                    2.0
+                };
+                [0, 1, 2].map(|ch| film::transmittance(e, BASE[ch]) * light)
+            })
+            .collect();
+        let m = measure(&px, w, h, &MeasureOptions { border: 0.1, ..MeasureOptions::default() }).unwrap();
+        assert!(m.base_from_border, "{m:?}");
+        // the part of the rebate in the picture's light
+        assert!((0..3).all(|ch| (m.base[ch] / BASE[ch] - 1.0).abs() < 0.05), "{:?} vs {:?}", m.base, BASE);
     }
 }

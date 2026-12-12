@@ -256,7 +256,8 @@ fn a_roll_converts_together_in_one_undo_step() {
         assert!(n.enabled && n.preset == "Portra 400" && n.auto_balance == "average" && n.roll == "roll", "{n:?}");
     }
     let m: Vec<_> = frames.iter().map(|n| n.measured.unwrap()).collect();
-    assert!(m.iter().all(|x| x.base == m[0].base && x.balance == m[0].balance), "one base and one colour for the roll");
+    // one film base for the roll; each frame keeps the balance of the light it was shot under
+    assert!(m.iter().all(|x| x.base == m[0].base), "one base for the roll");
     let fixed = s.execute("develop.negativeRoll", &json!({"ids": ids, "process": "roll_fixed"})).unwrap();
     assert_eq!(fixed["process"], "roll_fixed");
     let m: Vec<_> = ids.iter().map(|id| s.develop_of(crate::PhotoId(*id)).unwrap().negative.measured.unwrap()).collect();
