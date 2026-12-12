@@ -140,6 +140,15 @@ fn matched_mids(n: &Negative, now: [f64; 3], want: [f64; 3]) -> [f64; 3] {
     })
 }
 
+/// How far a converted picture's mean is from the one matched to: the largest channel's
+/// difference, in stops.
+fn match_error(now: [f64; 3], want: [f64; 3]) -> f64 {
+    (0..3).map(|ch| (now[ch].max(1e-6) / want[ch].max(1e-6)).log2().abs()).fold(0.0, f64::max)
+}
+
+/// A frame within this many stops of the reference in every channel counts as matched.
+const MATCHED: f64 = 0.05;
+
 /// A number parameter inside `lo..=hi`: `None` when absent.
 fn number(p: &Value, key: &str, lo: f64, hi: f64, c: &str) -> Result<Option<f64>> {
     match p.get(key) {
@@ -363,7 +372,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Match Frames",
             [],
             None,
-            "{ids?: photo ids (default the selection)} — make the selected frames look like the active one: each takes the active photo's conversion settings, is measured on its own, then its Exposure, Temp and Tint are set so its converted picture (inside the border buffer) has the active one's overall brightness and colour, and the mid-tone balance takes the colour Temp and Tint cannot reach; one undo step → {changed, frames: [{id, exposure, temp, tint, mids, limited}]} (`limited`: the sliders ran out, so the match is partial)",
+            "{ids?: photo ids (default the selection)} — make the selected frames look like the active one: each takes the active photo's conversion settings, is measured on its own, then its Exposure, Temp and Tint are set so its converted picture (inside the border buffer) has the active one's overall brightness and colour, and the mid-tone balance takes the colour Temp and Tint cannot reach; one undo step → {changed, frames: [{id, exposure, temp, tint, mids, error, matched, limited} or {id, skipped}]} (`error`: the largest channel's remaining difference in stops; `matched`: within 0.05 stop; `limited`: not matched because a slider ran out; the closest state found is kept, never a worse one; a frame that cannot be measured is skipped with the reason)",
             has_selection,
             |s, p| {
                 let c = "develop.negativeMatch";
@@ -385,35 +394,55 @@ pub fn specs() -> Vec<CommandSpec> {
                     let Some(d) = s.develop_of(id) else { continue };
                     let mut d = (*d).clone();
                     let src = s.source_now(id, SCAN).map_err(|e| bad(c, e))?;
-                    // a new measurement takes the frame's own scan space, as converting it alone would
+                    // a new measurement takes the frame's own scan space, as converting it alone would;
+                    // a frame that cannot be measured (blank, flat) is left as it is and said so
                     let space = scan_space(s, id);
-                    let own = measure_one(&samples_of(&src, &d, &template, space, c)?, &template, c)?;
-                    d.negative = Negative { measured: Some(own), scan_space: space, ..template.clone() };
-                    // Exposure, Temp and Tint first; the colour Temp and Tint cannot reach then
-                    // goes to the mid-tone balance. A few rounds: the tone curve bends each estimate.
-                    let measure = |d: &DevelopSettings| {
-                        converted_mean(&src, d).ok_or_else(|| bad(c, format!("photo {} has nothing to measure inside its border", id.0)))
+                    let own = match samples_of(&src, &d, &template, space, c).and_then(|x| measure_one(&x, &template, c)) {
+                        Ok(m) => m,
+                        Err(e) => {
+                            report.push(json!({"id": id.0, "skipped": e.to_string()}));
+                            continue;
+                        }
                     };
-                    for round in 0..4 {
-                        let now = measure(&d)?;
+                    d.negative = Negative { measured: Some(own), scan_space: space, ..template.clone() };
+                    // Exposure, Temp and Tint first; the colour Temp and Tint cannot reach then goes
+                    // to the mid-tone balance. Each round re-measures, since the tone curve bends every
+                    // estimate, and the closest state wins: a round that misses never replaces a better one.
+                    let measure = |d: &DevelopSettings| converted_mean(&src, d);
+                    let Some(first) = measure(&d) else {
+                        report.push(json!({"id": id.0, "skipped": "nothing to measure inside its border"}));
+                        continue;
+                    };
+                    let (mut best, mut best_err, mut now) = (d.clone(), match_error(first, want), first);
+                    for _ in 0..8 {
                         let (e, t, u) = matched(&d.negative, now, want);
                         (d.negative.exposure, d.negative.temp, d.negative.tint) = (e, t, u);
-                        if round > 0 && (t.abs() >= 50.0 || u.abs() >= 50.0) {
-                            let now = measure(&d)?;
-                            let mids = matched_mids(&d.negative, now, want);
+                        if (t.abs() >= 50.0 || u.abs() >= 50.0)
+                            && let Some(after) = measure(&d)
+                        {
+                            let mids = matched_mids(&d.negative, after, want);
                             (d.negative.mids_red, d.negative.mids_green, d.negative.mids_blue) = (mids[0], mids[1], mids[2]);
                         }
+                        let Some(after) = measure(&d) else { break };
+                        now = after;
+                        let err = match_error(now, want);
+                        if err < best_err {
+                            (best, best_err) = (d.clone(), err);
+                        }
+                        if best_err < MATCHED {
+                            break;
+                        }
                     }
-                    let n = &d.negative;
-                    let at_end = |v: f64, end: f64| v.abs() >= end;
-                    let colour_left = at_end(n.temp, 50.0) || at_end(n.tint, 50.0);
-                    let mids_left = [n.mids_red, n.mids_green, n.mids_blue].iter().any(|v| at_end(*v, 50.0));
-                    let limited = at_end(n.exposure, 5.0) || (colour_left && mids_left);
+                    let n = &best.negative;
+                    let matched_ok = best_err < MATCHED;
+                    let limited = !matched_ok
+                        && (n.exposure.abs() >= 5.0 || [n.temp, n.tint, n.mids_red, n.mids_green, n.mids_blue].iter().any(|v| v.abs() >= 50.0));
                     report.push(json!({
                         "id": id.0, "exposure": n.exposure, "temp": n.temp, "tint": n.tint,
-                        "mids": [n.mids_red, n.mids_green, n.mids_blue], "limited": limited
+                        "mids": [n.mids_red, n.mids_green, n.mids_blue],
+                        "error": best_err, "matched": matched_ok, "limited": limited
                     }));
-                    ops.extend(s.develop_op(id, d, label));
+                    ops.extend(s.develop_op(id, best, label));
                 }
                 let n = ops.len();
                 if n > 0 {
