@@ -56,10 +56,6 @@ pub struct MeasureOptions {
     /// balance then comes from the grey candidates. Falls back to the plain balance when the
     /// samples do not fix a line.
     pub grey_line: bool,
-    /// On a roll (Adaptive): take most of a whole-frame cast from a coloured light out of that
-    /// frame, measured as its lean off the roll's grey line (fitted for this even when
-    /// `grey_line` is off).
-    pub light_correction: bool,
     /// On a roll (Adaptive): frames follow their own exposure only part of the way, so night
     /// frames stay dark.
     pub partial_exposure: bool,
@@ -77,7 +73,6 @@ impl Default for MeasureOptions {
             base_from_border: true,
             clip: ClipMethod::Channel,
             grey_line: false,
-            light_correction: false,
             partial_exposure: false,
         }
     }

@@ -66,6 +66,37 @@ pub fn measure_roll(frames: &[Samples], process: Process, o: &MeasureOptions) ->
         return frames.iter().map(|f| measure_samples(f, None, o)).collect();
     }
     let base = roll_base(frames, o)?;
+    // Frames digitised at different camera exposures, or under a light that drifted, read the
+    // same film brighter or darker: each frame's own film edge says by how much, per channel.
+    // The roll is measured with every frame scaled so its edge reads as the roll's base, and
+    // each frame's points are then taken back to its own scan.
+    let gain: Vec<[f32; 3]> = frames
+        .iter()
+        .map(|f| match f.ring_base {
+            Some(r) => [0, 1, 2].map(|ch| {
+                let k = base[ch] / r[ch].max(MIN_TRANSMITTANCE);
+                if k.is_finite() && k > 0.0 { k } else { 1.0 }
+            }),
+            None => [1.0; 3],
+        })
+        .collect();
+    let scaled: Vec<Samples> = frames
+        .iter()
+        .zip(&gain)
+        .map(|(f, k)| Samples { inner: f.inner.iter().map(|p| [0, 1, 2].map(|ch| p[ch] * k[ch])).collect(), ring_base: f.ring_base.map(|_| base) })
+        .collect();
+    let back = |m: Measurement, k: &[f32; 3]| Measurement {
+        base: [0, 1, 2].map(|ch| m.base[ch] / k[ch]),
+        black: [0, 1, 2].map(|ch| m.black[ch] / k[ch]),
+        white: [0, 1, 2].map(|ch| m.white[ch] / k[ch]),
+        ..m
+    };
+    let in_roll = measure_scaled(&scaled, base, process, o)?;
+    Ok(in_roll.into_iter().zip(&gain).map(|(m, k)| back(m, k)).collect())
+}
+
+/// [`measure_roll`] on frames already brought to one scan level, whose film edges read `base`.
+fn measure_scaled(frames: &[Samples], base: [f32; 3], process: Process, o: &MeasureOptions) -> Result<Vec<Measurement>, String> {
     // Each frame measured alone against the shared base, without a balance.
     let own: Vec<Option<Measurement>> =
         frames.iter().map(|f| measure_samples(f, Some(base), &MeasureOptions { neutral: false, ..*o }).ok()).collect();
@@ -95,15 +126,12 @@ pub fn measure_roll(frames: &[Samples], process: Process, o: &MeasureOptions) ->
     if roll.white.iter().zip(roll.black).any(|(w, b)| *w >= b) {
         return Err("the roll has no tonal range between black and white".into());
     }
-    let fitted = if o.neutral && (o.grey_line || o.light_correction) {
+    let lined = if o.neutral && o.grey_line {
         let all: Vec<&[[f32; 3]]> = frames.iter().map(|f| f.inner.as_slice()).collect();
         crate::greyline::fit(&all, &roll)
     } else {
         None
     };
-    // the roll's line, against the provisional points, for the light correction
-    let reference = roll;
-    let lined = fitted.filter(|_| o.grey_line);
     if let Some(fit) = lined {
         // one grey line for the whole roll, pooled over every frame's grey samples
         roll = fit.apply(&roll);
@@ -148,33 +176,12 @@ pub fn measure_roll(frames: &[Samples], process: Process, o: &MeasureOptions) ->
     let slope = slopes(&roll);
     Ok(own
         .iter()
-        .zip(frames)
-        .map(|(m, f)| match m {
+        .map(|m| match m {
             Some(m) => {
                 // with the grey line, the lab's partial exposure correction; otherwise each frame
                 // keeps its own exposure in full
                 let follow = if o.partial_exposure { follow(&roll, m) } else { [1.0; 2] };
-                let mut out = Measurement {
-                    black: shift(roll.black, m.black, base, slope, follow),
-                    white: shift(roll.white, m.white, base, slope, follow),
-                    ..roll
-                };
-                if let Some(fit) = fitted.as_ref().filter(|_| o.light_correction) {
-                    // a frame under a coloured light leans off the roll's line all over: take
-                    // most of that out (a warm light keeps some warmth), but not a lean that
-                    // comes from a large coloured area of the scene
-                    let (cast, sure) = crate::greyline::lean(&f.inner, &reference, fit);
-                    let share = sure * if cast[0] > cast[2] { 1.0 - crate::greyline::WARMTH_KEPT } else { 1.0 };
-                    // every channel's points move denser by its cast over the least dense
-                    // channel's (the black point cannot pass the base): a gain on the channel
-                    let least = cast.iter().copied().fold(0.0f32, f32::min);
-                    for ch in 0..3 {
-                        let k = libm::exp2f(-share * (cast[ch] - least));
-                        out.black[ch] = (out.black[ch] * k).min(base[ch]);
-                        out.white[ch] = (out.white[ch] * k).min(base[ch]);
-                    }
-                }
-                out
+                Measurement { black: shift(roll.black, m.black, base, slope, follow), white: shift(roll.white, m.white, base, slope, follow), ..roll }
             }
             None => roll,
         })
@@ -314,6 +321,40 @@ mod tests {
         assert!(fixed.windows(2).all(|w| w[0] == w[1]));
         assert!(measure_roll(&[], Process::Adaptive, &MeasureOptions::default()).is_err());
         assert_eq!(Process::parse("roll"), Some(Process::Adaptive));
+    }
+
+    #[test]
+    fn frames_digitised_at_different_camera_exposures_convert_as_if_scanned_alike() {
+        // a bracket on film, each frame digitised at its own camera exposure (the whole scan,
+        // film edge too, brighter or darker, the edge kept below clipping): the scan level is
+        // not the film's, and must not show in the positive
+        let stops = [-1.0, 0.0, 1.0, 0.5];
+        let scan = [0.5f32, 1.0, 1.5, 0.7];
+        let plain: Vec<Samples> = stops.iter().map(|st| samples(&frame([0.0; 3], 0.0, *st))).collect();
+        let scanned: Vec<Samples> = stops
+            .iter()
+            .zip(scan)
+            .map(|(st, k)| {
+                let (px, w, h) = frame([0.0; 3], 0.0, *st);
+                samples(&(px.into_iter().map(|p| p.map(|v| v * k)).collect(), w, h))
+            })
+            .collect();
+        for process in [Process::Adaptive, Process::Fixed] {
+            let want = measure_roll(&plain, process, &MeasureOptions::default()).unwrap();
+            let got = measure_roll(&scanned, process, &MeasureOptions::default()).unwrap();
+            for (i, st) in stops.iter().enumerate() {
+                for g in [0.1, 0.3, 0.6] {
+                    let a = grey_out(&want[i], g, *st);
+                    let neg =
+                        [0, 1, 2].map(|ch| film::transmittance_at((g * libm::exp2f(*st) * 50.0).max(1.0), BASE[ch], crate::NEGATIVE_GAMMA) * scan[i]);
+                    let an = got[i].analysis(None).unwrap();
+                    let p = Params { tone: Tone::Linear, range: RANGE_STOPS, balance: got[i].balance, ..Params::default() };
+                    let b = Converter::new(&an, &p, Encoding::Linear, None).convert(neg);
+                    let off = (0..3).map(|ch| libm::log2f(b[ch].max(1e-4) / a[ch].max(1e-4)).abs()).fold(0.0f32, f32::max);
+                    assert!(off < 0.05, "{process:?}, frame at {st} stops scanned x{}, grey {g}: {b:?} vs {a:?}", scan[i]);
+                }
+            }
+        }
     }
 
     #[test]
