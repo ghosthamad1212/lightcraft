@@ -178,14 +178,35 @@ fn the_roll_converts_together_and_syncs_the_film() {
     h.request("engine.execute", json!({"command": "edit.redo", "params": {}}), T);
 
     h.request("engine.execute", json!({"command": "develop.negative", "params": {"preset": "Gold 200"}}), T);
+    let r = h.request("engine.execute", json!({"command": "develop.negativePick", "params": {"x": 0.5, "y": 0.01, "target": "base"}}), T);
+    assert_eq!(r["ok"], true, "{r}");
+    let picked = of(&h, ids[0]).base;
+    assert!(picked.is_some());
     click(&mut h, "button:negative-syncRoll");
     for id in &ids[1..] {
         assert_eq!(of(&h, *id).preset, "Gold 200", "frame {id} took the active frame's film");
     }
+    assert_eq!(of(&h, ids[0]).base, picked, "Sync keeps the film base picked on the frame being edited");
 
     click(&mut h, "section:neg-advanced");
     click(&mut h, "button:negative-measureRoll");
     assert_ne!(of(&h, ids[1]).measured, of(&h, ids[0]).measured, "each frame measured from its own scan");
     assert_eq!(of(&h, ids[1]).preset, "Gold 200");
     assert_eq!(h.app.session.active().map(|x| x.0), Some(ids[0]));
+}
+
+/// Film Only gives the film panel its room, also once the dock has laid the panels out.
+#[test]
+fn film_only_widens_a_narrow_film_panel() {
+    let app = LightcraftApp::new(lightcraft_engine::Session::with_demo(), Services { png: None, ..Default::default() });
+    let mut h = Headless::new(app, [1400.0, 2400.0], 1.0);
+    h.app.ui.settings.film_only = false;
+    h.settle(SETTLE);
+    let before = h.app.ui.right_width;
+    assert!(before < crate::film_mode::PANEL_WIDTH, "the panel starts narrower: {before}");
+    let r = h.request("ui.menu.invoke", json!({"command": "view.filmOnly"}), T);
+    assert_eq!(r["ok"], true, "{r}");
+    h.settle(SETTLE);
+    assert!(h.app.ui.settings.film_only);
+    assert!(h.app.ui.right_width >= crate::film_mode::PANEL_WIDTH, "{before} -> {}", h.app.ui.right_width);
 }
