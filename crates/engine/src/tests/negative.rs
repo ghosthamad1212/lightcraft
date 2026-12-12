@@ -490,3 +490,22 @@ fn a_crop_that_leaves_the_film_edge_out_still_takes_the_base_from_it() {
     assert!((0..3).all(|ch| (got[ch] / edge[ch] - 1.0).abs() < 0.02), "the same base as with the edge in view: {got:?} vs {edge:?}");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn a_raws_default_sharpening_goes_off_on_its_first_conversion_and_a_chosen_one_stays() {
+    let mut s = Session::with_demo();
+    let id = s.active().unwrap();
+    let mut d = (*s.develop_of(id).unwrap()).clone();
+    d.detail = lightcraft_develop::DevelopSettings::for_raw(0.0, 0.0).detail;
+    let op = s.develop_op(id, d.clone(), "t").unwrap();
+    s.commit("t", op).unwrap();
+    let r = s.execute("develop.negative", &json!({})).unwrap();
+    assert!(r["sharpening"].is_string(), "{r}");
+    assert_eq!(s.develop_of(id).unwrap().detail.sharpen_amount, 0.0);
+    // sharpening set after converting is kept when the conversion goes off and on again
+    s.execute("develop.set", &json!({"control": "detail.sharpenAmount", "value": 60})).unwrap();
+    s.execute("develop.negative", &json!({"on": false})).unwrap();
+    let r = s.execute("develop.negative", &json!({})).unwrap();
+    assert!(r["sharpening"].is_null(), "{r}");
+    assert_eq!(s.develop_of(id).unwrap().detail.sharpen_amount, 60.0);
+}
