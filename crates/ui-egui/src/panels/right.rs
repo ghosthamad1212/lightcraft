@@ -90,6 +90,15 @@ pub fn show(app: &mut LightcraftApp, ui: &mut egui::Ui) {
             }
             super::scopes::show(app, ui, id);
         }
+        // the film panel's Copy / Paste / Sync / Match / Reset stay at its foot as it scrolls
+        let film = if app.ui.settings.film_only { crate::film_mode::panel_for(app.ui.right) } else { app.ui.right };
+        if film == RightPanel::Negative {
+            egui::Panel::bottom("negative-footer")
+                .frame(egui::Frame::NONE.fill(t.chrome).stroke(egui::Stroke::new(1.0, t.divider)))
+                .show_separator_line(false)
+                .resizable(false)
+                .show(ui, |ui| super::negative::footer(app, ui, id));
+        }
         // each panel keeps its own scroll position: Edit is where it was after Masking or Crop
         let mut area = egui::ScrollArea::vertical().id_salt(scroll_salt(app.ui.right)).auto_shrink([false, false]);
         if let Some(offset) = held {

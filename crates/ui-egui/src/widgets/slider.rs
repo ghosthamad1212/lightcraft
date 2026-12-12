@@ -241,7 +241,8 @@ fn show_row(props: &mut RowProps<'_>, ui: &mut Ui) {
                     } else {
                         None
                     };
-                    let face = (enabled && ui.is_enabled()).then(|| track_face(&spec.track)).flatten();
+                    // a dense (Film) panel mutes a coloured track toward the grey ones, so it reads as a hint
+                    let face = (enabled && ui.is_enabled()).then(|| track_face(&spec.track, dense.then_some(t.track))).flatten();
                     let mut field = SliderField::new(name.clone(), Bind::given(value).reset(spec.default), spec.min..=spec.max)
                         .id(id)
                         .step(spec.step)
@@ -265,7 +266,8 @@ fn show_row(props: &mut RowProps<'_>, ui: &mut Ui) {
                         field = field.track_face(face);
                     }
                     if dense {
-                        field = field.layout(SliderFieldLayout::Inline).field_sizing(Sizing::Content);
+                        // the number cell keeps one width, so every track on the panel ends at the same place
+                        field = field.layout(SliderFieldLayout::Inline);
                     }
                     // The row takes the room it measures at the panel's width and is shown there. Measured in the
                     // flow of the run it is in, so the body's measuring run and its real run record and check the same
@@ -451,8 +453,14 @@ fn kelvin_value_at(position: f64, _min: f64, _max: f64) -> f64 {
 
 /// The colour ramp of a coloured track (temperature, tint, the mixer's bands, gradients), drawn in the real
 /// slider's groove; a plain track keeps the framework's own.
-fn track_face(track: &Track) -> Option<TrackFace<'static>> {
-    super::track_stops(track).map(|stops| TrackFace::new(face::Face::new(stops)))
+fn track_face(track: &Track, muted_toward: Option<egui::Color32>) -> Option<TrackFace<'static>> {
+    super::track_stops(track).map(|stops| {
+        let stops = match muted_toward {
+            Some(grey) => stops.into_iter().map(|c| c.lerp_to_gamma(grey, 0.55)).collect(),
+            None => stops,
+        };
+        TrackFace::new(face::Face::new(stops))
+    })
 }
 
 /// A passive face: no binding, hit parts, focus stops or accessibility node. The real slider owns the groove's

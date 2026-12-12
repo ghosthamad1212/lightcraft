@@ -65,10 +65,18 @@ pub fn show(app: &mut LightcraftApp, ui: &mut egui::Ui) {
                 window_handle(ui, bar);
             }
             nav_buttons(app, ui, search_left);
-            search_field(app, ui, &t, sr);
-            filter_button(app, ui, &t, sr);
+            if app.ui.settings.film_only {
+                // the film converter has no library search: the app's name in its place, quiet
+                wordmark(ui, &t, sr);
+            } else {
+                search_field(app, ui, &t, sr);
+                filter_button(app, ui, &t, sr);
+            }
             let x = right_icons(app, ui, &t, full);
-            appearance_button(app, ui, &t, full, x);
+            // (film mode picks its look in View ▸ Appearance)
+            if !app.ui.settings.film_only {
+                appearance_button(app, ui, &t, full, x);
+            }
         });
     if let Some(slot) = slot {
         ui.ctx().layer_painter(ui.layer_id()).set(slot, egui::Shape::rect_filled(panel.response.rect, 0.0, t.chrome));
@@ -96,6 +104,21 @@ fn nav_buttons(app: &mut LightcraftApp, ui: &mut egui::Ui, search_left: f32) {
             crate::menubar::show_in_window(app, ui, room);
         }
     });
+}
+
+/// The app's name in letter-spaced capitals, centred where the search field is in the full app.
+fn wordmark(ui: &mut egui::Ui, t: &Tokens, sr: Rect) {
+    let mut job = egui::text::LayoutJob::default();
+    job.append(
+        &crate::i18n::tr("LightCraft Film").to_uppercase(),
+        0.0,
+        egui::TextFormat { font_id: t.font(11.0), color: t.text_dim, extra_letter_spacing: 3.0, ..Default::default() },
+    );
+    let galley = ui.painter().layout_job(job);
+    let at = sr.center() - galley.size() / 2.0;
+    let r = Rect::from_min_size(at, galley.size());
+    ui.painter().galley(at, galley, t.text_dim);
+    register(ui, "label:wordmark", r);
 }
 
 /// The centred search field: the framework's search field (glyph, placeholder, clear part, focus ring).
@@ -232,6 +255,10 @@ fn right_icons(app: &mut LightcraftApp, ui: &mut egui::Ui, t: &Tokens, full: Rec
     ] {
         let warn = id == "cloud" && unsaved.is_some();
         if id == "cloud" && !warn {
+            continue;
+        }
+        // the film converter keeps help and activity; Import and Export are in its bottom bar
+        if app.ui.settings.film_only && matches!(id, "discord" | "share" | "import") {
             continue;
         }
         let r = Rect::from_center_size(pos2(x, full.center().y), vec2(28.0, 28.0));
