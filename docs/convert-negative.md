@@ -93,7 +93,7 @@ nothing changes):
 | `advanced` | bool | unchanged | The Advanced panel |
 | `preset` | string | unchanged | A film preset, any spelling (`portra400`, `Portra 400`, `PORTRA_400`) |
 | `tone` | string | unchanged | `lab_standard`, `lab_soft`, `lab_hard`, `lab_highlight_soft`, `lab_highlight_hard`, `lab_shadow_soft`, `lab_shadow_hard`, `linear`, `linear_deep`, `linear_flat`, `cinematic`, `cinematic_flat`, `cinematic_rich`; `""` = the preset's |
-| `look` | string | unchanged | `neutral`, `lab_warm`, `lab_cool`, `print`, `clean`; `""` = the preset's |
+| `look` | string | unchanged | `neutral`, `lab_warm`, `lab_cool`, `print`, `clean`, `scan_crisp`, `scan_open`; `""` = the preset's. The two scan looks also set the tone profile when `tone` is `""` |
 | `wb` | string | unchanged | `as_is`, `warm`, `cool`, `tungsten_film`; `""` = As Shot |
 | `measure` | bool | `false` | Measure the scan again (also while off) |
 | `border` | number | 8 | % of each edge the measurement leaves out, 0 … 45 |

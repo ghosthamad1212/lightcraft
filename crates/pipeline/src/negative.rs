@@ -105,6 +105,10 @@ pub fn params(n: &Negative) -> (Params, Analysis) {
         }
         if let Some(l) = Look::parse(&n.look) {
             p.look = l;
+            // a scan look brings its contrast unless a tone profile is chosen too
+            if let (None, Some(t)) = (Tone::parse(&n.tone), l.tone()) {
+                p.tone = t;
+            }
         }
         if let Some(wb) = WbPreset::parse(&n.wb) {
             p.wb = wb;
@@ -465,6 +469,16 @@ mod tests {
         s.negative.gray = None;
         apply(&mut none, &s);
         assert_eq!(simple.data, none.data, "Simple ignores the gray point");
+    }
+
+    #[test]
+    fn a_scan_look_brings_its_contrast_unless_a_tone_is_chosen() {
+        let tone = |look: &str, tone: &str| {
+            params(&Negative { enabled: true, advanced: true, look: look.into(), tone: tone.into(), ..Negative::default() }).0.tone
+        };
+        let (crisp, open, plain) = (tone("scan_crisp", ""), tone("scan_open", ""), tone("lab_warm", ""));
+        assert!(crisp != plain && open != plain && crisp != open, "{crisp:?} {open:?} {plain:?}");
+        assert_eq!(tone("scan_crisp", "linear"), lightcraft_film::tone::Tone::Linear);
     }
 
     #[test]
