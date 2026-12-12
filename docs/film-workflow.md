@@ -15,7 +15,7 @@ no detail, nothing was assumed about the product.
 | Film base | The unexposed border is sampled; the orange mask is removed per channel | `lightcraft_film::measure` looks for unexposed film in the strip the border buffer leaves out: flat blocks (judged on cell averages, so sensor noise in a thin channel does not hide them) at least as bright as the thinnest picture just inside them, so light that falls off towards the edges does not hide the rebate; sprocket holes and a dark holder are dropped; with none there, the brightest 0.1 % of the image. `measuredBase` in the result says which. Picker `develop.negativePick {target: base}` overrides; the preset's typical mask colour is the last fallback. `baseFromBorder: false` turns the border search off |
 | Per-channel normalisation | Each channel is levelled between black and white points; white and black clip amounts; a clip method that protects the colour balance | `Analysis` black and white per channel in density space. `whiteClip` / `blackClip` (% of samples, default 0.3). `clipMethod: channel` clips each channel on its own; `shared` ranks samples by overall density and takes the points as the colour of the samples that clip together, so a strongly coloured extreme (blue sky, red brick) does not tint the greys |
 | Pick the film or colour model | Choose the stock or a colour/tone model; pre-saturation before converting | Film presets, `tone` (Lab, Linear, Cinematic), `look` (Neutral, Lab Warm, Lab Cool, Print, Clean, Crisp Scan, Open Scan; the two scan looks bring their own contrast unless a tone is chosen), `presat` 1..5 (null = the preset's) |
-| Automatic colour | Neutral, warm, cool, average and blended automatic balances, or none | `autoBalance`: `neutral` (scene median grey, default), `warm` / `cool` (neutral then a temperature lean), `average` (mean density grey, steadier when one colour fills the frame), `blend`, `off` |
+| Automatic colour | Neutral, warm, cool, average and blended automatic balances, or none | `autoBalance`: `grey_line` (default, also `""`: greys made neutral along a straight line in density fitted to the grey-looking samples, coloured areas left out, so casts that change with tone go too; on a roll, pooled over every frame, a frame under a coloured light loses most of its cast and a warm one keeps some, and a frame far under is lifted only part of the way so night frames stay dark; falls back to `neutral` when the samples fix no line), `neutral` (scene median grey), `warm` / `cool` (neutral then a temperature lean), `average` (mean density grey, steadier when one colour fills the frame), `blend`, `off` |
 | One click | Convert, with no settings first | `develop.negative` with no parameters: measures, removes the mask, inverts, levels, balances, as one undo step. The Mac and touch buttons call it |
 | Tune | Brightness, contrast, tone profile, white and black clipping, colour balance | `negative.*` sliders: exposure, brightness, contrast, highlights, shadows, whites, blacks, temp, tint, saturation; Advanced adds fade, glow and dynamic range |
 | Push and pull | Pushed film is denser and more contrasty | Control `negative.push` (−1..3 stops) adds contrast (and colour, on colour film) on top of the preset |
@@ -74,5 +74,16 @@ With the 15 % buffer the same scan still takes its base from the rebate (0.335, 
 0.100, 0.035 at 8 %). A synthetic frame with a dense red light leak 12 % in from the edge keeps its
 measurement within 2 % at the 15 % default; at 8 % the leak moves it.
 
-Apart from that scan, none of this is a real scan: the negatives come from the same straight-line film model the converter
+- Grey line (`crates/film/src/greyline.rs`), on film whose layers differ in slope by a fifth: one
+  frame with a lawn over 45 % of it, worst grey cast 4.9 stops with the median balance, 1.2 with the
+  line (one frame may bend the line only a little); a three-frame roll with a lawn frame and a red
+  frame, worst grey cast 2.2 to 6.0 stops with the roll median, under 0.01 with the pooled line. On a
+  five-frame roll, a frame under a tungsten-like light is 4.1 stops warm at the roll's one filtration
+  and 1.3 with the line's correction; a daylight frame with a lawn is not corrected. A frame two
+  stops under ends 1.3 stops darker than the normal frame (the plain roll lifts it fully, 0.0).
+- On the Portra 800 scan, the grey line found a line: the balance went from (1.82, 1.30, 0.59) to
+  (1.00, 1.11, 0.91), and the strong yellow-green cast of the median balance is gone by eye. One
+  frame, judged by eye only.
+
+The grey line's thresholds are starting values, not tuned. Apart from that scan, none of this is a real scan: the negatives come from the same straight-line film model the converter
 inverts. Nothing here was run on a Mac.

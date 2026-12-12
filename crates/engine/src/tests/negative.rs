@@ -211,11 +211,18 @@ fn measurement_choices_are_stored_and_changing_them_measures_again() {
     let mut s = Session::with_demo();
     s.execute("develop.negative", &json!({})).unwrap();
     let first = negative(&s).measured.unwrap();
-    // choices the measurement does not read change nothing measured
-    s.execute("develop.negative", &json!({"autoBalance": "warm", "presat": 4})).unwrap();
+    // choices the measurement does not read change nothing measured (the grey line, the default
+    // balance, is fitted when measuring: naming it is no change)
+    s.execute("develop.negative", &json!({"autoBalance": "grey_line", "presat": 4})).unwrap();
     let n = negative(&s);
-    assert_eq!((n.auto_balance.as_str(), n.presat), ("warm", Some(4.0)));
+    assert_eq!((n.auto_balance.as_str(), n.presat), ("grey_line", Some(4.0)));
     assert_eq!(n.measured, Some(first));
+    // leaving the grey line for a plain balance measures again, and between plain ones it does not
+    s.execute("develop.negative", &json!({"autoBalance": "neutral"})).unwrap();
+    let plain = negative(&s).measured.unwrap();
+    assert_ne!(plain, first, "the grey line is part of the measurement");
+    s.execute("develop.negative", &json!({"autoBalance": "warm"})).unwrap();
+    assert_eq!(negative(&s).measured, Some(plain));
     // a clip, a border or the clip method does
     let r = s.execute("develop.negative", &json!({"whiteClip": 2, "clipMethod": "shared", "border": 12})).unwrap();
     assert_eq!(r["border"], 12.0, "{r}");
@@ -289,7 +296,9 @@ fn film_details_are_set_on_the_photos_in_one_undo_step() {
 fn matching_gives_frames_the_active_frames_brightness_and_colour() {
     let mut s = Session::with_demo();
     let ids: Vec<crate::PhotoId> = s.visible_cloned().iter().take(3).copied().collect();
-    s.execute("develop.negative", &json!({"preset": "Portra 400"})).unwrap();
+    // the plain balance: the demo's photos are positives read as negatives, which the grey line
+    // takes apart further than the sliders reach
+    s.execute("develop.negative", &json!({"preset": "Portra 400", "autoBalance": "neutral"})).unwrap();
     for (control, value) in [("negative.exposure", 0.6), ("negative.temp", 20.0), ("negative.tint", -10.0)] {
         s.execute("develop.set", &json!({"control": control, "value": value})).unwrap();
     }
