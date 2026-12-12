@@ -307,7 +307,7 @@ mod tests {
             frame([0.0; 3], 0.0, 0.0, tungsten),
             frame([0.0; 3], 0.0, -0.5, WHITE),
         ];
-        let o = MeasureOptions { grey_line: true, ..MeasureOptions::default() };
+        let o = MeasureOptions { light_correction: true, ..MeasureOptions::default() };
         let roll = measure_roll(&frames, Process::Adaptive, &o).unwrap();
         let warm = |c: [f32; 3]| libm::log2f(c[0] / c[2]);
         // printed at the roll's one filtration, the frame keeps the light's whole cast
@@ -318,6 +318,7 @@ mod tests {
         let lawn = grey(&roll[2], 0.3, 0.0, WHITE);
         assert!(cast(lawn) < 0.1, "the lawn frame's greys stay grey: {lawn:?}");
     }
+
     #[test]
     fn on_a_roll_a_frame_two_stops_under_stays_darker_than_the_others() {
         let frames = [
@@ -326,15 +327,15 @@ mod tests {
             frame([0.0; 3], 0.0, -0.3, WHITE),
             frame([0.0; 3], 0.0, -2.0, WHITE),
         ];
-        let lined = measure_roll(&frames, Process::Adaptive, &MeasureOptions { grey_line: true, ..MeasureOptions::default() }).unwrap();
+        let partial = measure_roll(&frames, Process::Adaptive, &MeasureOptions { partial_exposure: true, ..MeasureOptions::default() }).unwrap();
         let plain = measure_roll(&frames, Process::Adaptive, &MeasureOptions::default()).unwrap();
         let fixed = measure_roll(&frames, Process::Fixed, &MeasureOptions::default()).unwrap();
         // the same scene grey on the normal frame and on the one two stops under
         let level = |ms: &[Measurement], i: usize, st: f32| libm::log2f(grey(&ms[i], 0.4, st, WHITE)[1].max(1e-4));
         let gap = |ms: &[Measurement]| level(ms, 0, 0.0) - level(ms, 3, -2.0);
-        let (l, p, f) = (gap(&lined), gap(&plain), gap(&fixed));
+        let (l, p, f) = (gap(&partial), gap(&plain), gap(&fixed));
         std::eprintln!(
-            "a grey two stops under, darker than on the normal frame by: grey line {l:.2} stops, plain roll {p:.2}, one filtration {f:.2}"
+            "a grey two stops under, darker than on the normal frame by: partial follow {l:.2} stops, plain roll {p:.2}, one filtration {f:.2}"
         );
         assert!(l > p + 0.3 && l < f, "the under frame stays darker, but is still lifted: {l} vs {p} and {f}");
     }
