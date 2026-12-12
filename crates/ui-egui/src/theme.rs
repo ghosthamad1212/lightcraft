@@ -124,25 +124,25 @@ pub enum ThemeKind {
     #[cfg_attr(not(target_os = "macos"), default)]
     Charcoal,
     Midnight,
-    /// Dark, in the manner of the Mac's own dark appearance: layered warm-neutral greys, filled
-    /// rounded controls, a white slider thumb and a clear blue accent. Colours chosen here. The
-    /// default on macOS.
+    /// Flat near-black for film work: one dark surface, thin lines, square controls, nothing
+    /// raised, so the scan is the brightest thing on screen. Colours chosen here. The default on
+    /// macOS.
     #[cfg_attr(target_os = "macos", default)]
-    Slate,
+    Film,
     Silver,
     Paper,
 }
 
 impl ThemeKind {
-    pub const ALL: [ThemeKind; 5] = [ThemeKind::Charcoal, ThemeKind::Midnight, ThemeKind::Slate, ThemeKind::Silver, ThemeKind::Paper];
+    pub const ALL: [ThemeKind; 5] = [ThemeKind::Charcoal, ThemeKind::Midnight, ThemeKind::Film, ThemeKind::Silver, ThemeKind::Paper];
 
     pub fn is_dark(self) -> bool {
-        matches!(self, ThemeKind::Charcoal | ThemeKind::Midnight | ThemeKind::Slate)
+        matches!(self, ThemeKind::Charcoal | ThemeKind::Midnight | ThemeKind::Film)
     }
 
-    /// Corner radii of controls and of windows and menus: rounder in Slate, as Mac controls are.
+    /// Corner radii of controls and of windows and menus: square in Film.
     pub fn radii(self) -> (u8, u8) {
-        if self == ThemeKind::Slate { (7, 10) } else { (4, 6) }
+        if self == ThemeKind::Film { (0, 2) } else { (4, 6) }
     }
 
     /// The theme's id (settings value and command suffix).
@@ -150,7 +150,7 @@ impl ThemeKind {
         match self {
             ThemeKind::Charcoal => "charcoal",
             ThemeKind::Midnight => "midnight",
-            ThemeKind::Slate => "slate",
+            ThemeKind::Film => "film",
             ThemeKind::Silver => "silver",
             ThemeKind::Paper => "paper",
         }
@@ -161,7 +161,7 @@ impl ThemeKind {
         match self {
             ThemeKind::Charcoal => "Charcoal",
             ThemeKind::Midnight => "Midnight",
-            ThemeKind::Slate => "Slate",
+            ThemeKind::Film => "Film",
             ThemeKind::Silver => "Silver",
             ThemeKind::Paper => "Paper",
         }
@@ -254,31 +254,32 @@ impl Tokens {
                 tool_active: rgb(0x343434),
                 ..base
             },
-            ThemeKind::Slate => Tokens {
-                chrome: rgb(0x252527),
-                canvas: rgb(0x19191a),
-                grid_bg: rgb(0x141415),
-                cell: rgb(0x1e1e20),
-                cell_selected: rgb(0x343438),
-                skeleton: rgb(0x2a2a2c),
-                divider: rgb(0x303033),
-                inset: rgb(0x1f1f21),
-                field: rgb(0x1c1c1e),
-                field_border: rgb(0x414145),
-                button: rgb(0x3a3a3d),
-                button_border: rgb(0x48484c),
-                hover: rgb(0x46464a),
-                pressed: rgb(0x4e4e52),
-                tool_active: rgb(0x3a3a3d),
-                text: rgb(0xf2f2f3),
-                text_label: rgb(0xd8d8da),
-                text_dim: rgb(0xa8a8ad),
-                text_disabled: rgb(0x606064),
-                icon: rgb(0xc6c6cb),
-                track: rgb(0x4c4c50),
-                thumb: rgb(0xe9e9eb),
-                thumb_hover: rgb(0xffffff),
-                accent: rgb(0x2f80ed),
+            ThemeKind::Film => Tokens {
+                chrome: rgb(0x1a1a1a),
+                canvas: rgb(0x0e0e0e),
+                grid_bg: rgb(0x0e0e0e),
+                cell: rgb(0x151515),
+                cell_selected: rgb(0x2e2e2e),
+                skeleton: rgb(0x202020),
+                divider: rgb(0x242424),
+                inset: rgb(0x151515),
+                field: rgb(0x202020),
+                field_border: rgb(0x2a2a2a),
+                button: rgb(0x1e1e1e),
+                button_border: rgb(0x2a2a2a),
+                hover: rgb(0x2a2a2a),
+                pressed: rgb(0x323232),
+                tool_active: rgb(0x262626),
+                text: rgb(0xd0d0d0),
+                text_label: rgb(0xa8a8a8),
+                text_dim: rgb(0x8c8c8c),
+                text_disabled: rgb(0x555555),
+                icon: rgb(0xa8a8a8),
+                track: rgb(0x3a3a3a),
+                thumb: rgb(0x9a9a9a),
+                thumb_hover: rgb(0xd0d0d0),
+                accent: rgb(0x4a8fe8),
+                slider_row_h: 24.0,
                 ..base
             },
             ThemeKind::Silver => Tokens {

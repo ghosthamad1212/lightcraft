@@ -528,6 +528,7 @@ pub fn checked(app: &LightcraftApp, id: &str) -> Option<bool> {
     match id {
         "develop.autoSync" => Some(app.session.auto_sync),
         "view.photoCounts" => Some(u.show_counts),
+        "view.filmOnly" => Some(u.settings.film_only),
         "view.secondWindow" => Some(u.second_window),
         "view.photoGrid" => Some(u.view == ViewMode::PhotoGrid),
         "view.squareGrid" => Some(u.view == ViewMode::SquareGrid),
@@ -764,13 +765,15 @@ pub(crate) fn expanded(app: &LightcraftApp, name: &str) -> Option<Vec<MenuNode>>
             .collect();
             v.push(item("view.appearance", Value::Null, "Next Appearance Mode", None, true, None));
             // the saved theme of each family is checked
-            for group in [&[ThemeKind::Charcoal, ThemeKind::Midnight, ThemeKind::Slate][..], &[ThemeKind::Silver, ThemeKind::Paper][..]] {
+            for group in [&[ThemeKind::Charcoal, ThemeKind::Midnight, ThemeKind::Film][..], &[ThemeKind::Silver, ThemeKind::Paper][..]] {
                 v.push(MenuNode::Separator);
                 for &k in group {
                     let on = if k.is_dark() { s.dark_theme.kind() == k } else { s.light_theme.kind() == k };
                     v.push(item("view.theme", json!({"theme": k.id()}), k.label(), None, true, Some(on)));
                 }
             }
+            v.push(MenuNode::Separator);
+            v.push(item("view.filmOnly", Value::Null, "Film Only", None, true, Some(s.film_only)));
             v
         }
         "Loupe Overlay" => {
@@ -1113,8 +1116,12 @@ fn submenu_items(app: &LightcraftApp, entries: &[MenuEntry], used: &mut [bool], 
 
 /// The whole menu bar: (title, items) per menu in [`MENUS`] order.
 pub fn menu_bar(app: &LightcraftApp) -> Vec<(String, Vec<MenuNode>)> {
-    let entries: Vec<MenuEntry> =
-        crate::menus::menu_entries(app).into_iter().filter(|e| !HIDDEN.contains(&e.id.as_str()) && host_supports(app, &e.id)).collect();
+    let entries: Vec<MenuEntry> = crate::menus::menu_entries(app)
+        .into_iter()
+        .filter(|e| {
+            !HIDDEN.contains(&e.id.as_str()) && host_supports(app, &e.id) && !(app.ui.settings.film_only && crate::film_mode::hides_command(&e.id))
+        })
+        .collect();
     let mut used = vec![false; entries.len()];
     let mut bar = Vec::new();
     for title in MENUS {

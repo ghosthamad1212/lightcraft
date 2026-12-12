@@ -9,7 +9,7 @@
 
 use craft::behavior::{EditEvent, EditEvents, Mixed, NumberCodec, Proposal, Reader};
 use craft::ui::contract::{Bind, MemoProps, MemoView, Outbox, Props as _, Show as _, Sizing};
-use craft::ui::form::SliderField;
+use craft::ui::form::{SliderField, SliderFieldLayout};
 use craft::ui::runtime::env::{WheelScope, with_env};
 use craft::ui::runtime::keys::{ScalarKeyPolicy, ScalarKeyTrigger};
 use craft::ui::value_drag::{DragModifier, DragModifiers, SliderScale, TrackFace};
@@ -218,9 +218,29 @@ fn show_row(props: &mut RowProps<'_>, ui: &mut Ui) {
             set.size = Some(craft::theme::ControlSize::Sm);
         },
         |ui| {
+            // A theme with short slider rows (Film) puts the caption, the track and the number on one line: the
+            // caption right-aligned in a column of its own, the track with marks, the number at the end.
+            let t = crate::theme::Tokens::get(ui.ctx());
+            let dense = t.slider_row_h < 30.0;
+            let side: i8 = if dense { 16 } else { 24 };
             egui::Frame::NONE
-                .inner_margin(egui::Margin { left: 24, right: 22, top: 0, bottom: 0 })
+                .inner_margin(egui::Margin { left: side, right: if dense { 16 } else { 22 }, top: 0, bottom: 0 })
                 .show(ui, |ui| {
+                    let caption = if dense {
+                        const COLUMN: f32 = 96.0;
+                        let (r, _) = ui.allocate_exact_size(egui::vec2(COLUMN, 22.0), egui::Sense::hover());
+                        let text = egui::WidgetText::from(egui::RichText::new(name.clone()).font(t.font(12.0))).into_galley(
+                            ui,
+                            Some(egui::TextWrapMode::Truncate),
+                            COLUMN - 10.0,
+                            egui::TextStyle::Body,
+                        );
+                        let at = egui::pos2(r.right() - 10.0 - text.size().x, r.center().y - text.size().y / 2.0);
+                        ui.painter().galley(at, text, t.text_dim);
+                        Some(r)
+                    } else {
+                        None
+                    };
                     let face = (enabled && ui.is_enabled()).then(|| track_face(&spec.track)).flatten();
                     let mut field = SliderField::new(name.clone(), Bind::given(value).reset(spec.default), spec.min..=spec.max)
                         .id(id)
@@ -244,12 +264,22 @@ fn show_row(props: &mut RowProps<'_>, ui: &mut Ui) {
                     if let Some(face) = face {
                         field = field.track_face(face);
                     }
+                    if dense {
+                        field = field.layout(SliderFieldLayout::Inline).field_sizing(Sizing::Content);
+                    }
                     // The row takes the room it measures at the panel's width and is shown there. Measured in the
                     // flow of the run it is in, so the body's measuring run and its real run record and check the same
                     // leaf (a measure wrapped in a measuring run of its own was a leaf the real run never asked).
-                    let width = ui.available_width().max(1.0);
+                    let width = (ui.available_width() - caption.map_or(0.0, |c| c.width())).max(1.0);
                     let size = field.measure_in(ui, Proposal::Width(width));
-                    let (_, room) = ui.allocate_space(egui::vec2(width, size.y));
+                    let room = match caption {
+                        // the caption's line: the field beside it, at the line's top
+                        Some(c) => egui::Rect::from_min_size(egui::pos2(c.right(), c.top()), egui::vec2(width, size.y)),
+                        None => ui.allocate_space(egui::vec2(width, size.y)).1,
+                    };
+                    if caption.is_some() {
+                        ui.allocate_rect(room, egui::Sense::hover());
+                    }
                     field.show_at(ui, room)
                 })
                 .inner

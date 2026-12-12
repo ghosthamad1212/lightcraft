@@ -112,7 +112,8 @@ pub fn show(app: &mut LightcraftApp, ui: &mut egui::Ui) {
         }
         let scrolled = area.show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
-            match app.ui.right {
+            let shown = if app.ui.settings.film_only { crate::film_mode::panel_for(app.ui.right) } else { app.ui.right };
+            match shown {
                 RightPanel::Edit => super::edit::show(app, ui, id),
                 RightPanel::Profiles => super::profiles::show(app, ui, id),
                 RightPanel::Crop => crop(app, ui, id),
