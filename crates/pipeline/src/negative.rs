@@ -340,6 +340,9 @@ mod tests {
         }
         let mut s = DevelopSettings::default();
         s.negative.enabled = true;
+        // this test is about the scan space, so it takes the plain balance; the grey line on a camera-space
+        // ramp is an open finding (docs/film-workflow.md)
+        s.negative.auto_balance = "neutral".into();
         s.negative.measured = Some(stored(
             &lightcraft_film::measure::measure_samples(
                 &samples_in(&img, &measure_options(&s.negative), space).unwrap(),

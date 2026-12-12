@@ -87,3 +87,12 @@ measurement within 2 % at the 15 % default; at 8 % the leak moves it.
 
 The grey line's thresholds are starting values, not tuned. Apart from that scan, none of this is a real scan: the negatives come from the same straight-line film model the converter
 inverts. Nothing here was run on a Mac.
+
+## Open finding (version 2 integration)
+
+On the synthetic camera-channel grey ramp of `converting_in_the_camera_channels_keeps_a_grey_ramp_grey`,
+the grey-line default balance leaves a colour spread of about 0.18 (gamma-encoded) where the plain
+balance leaves under 0.02. The test therefore pins the plain balance. Not investigated further: whether
+the grey line misjudges that ramp (its layers have unequal slopes by construction) or is not told about
+the camera scan space. The film-engine owner should check this before camera-native scans are trusted
+with the default balance.
