@@ -296,19 +296,42 @@ fn look_picker(app: &mut LightcraftApp, ui: &mut egui::Ui, n: &lightcraft_develo
         "" => crate::i18n::tr(label_of(&LOOKS, film_look)).to_string(),
         v => crate::i18n::tr(label_of(&LOOKS, v)).to_string(),
     };
-    let _ = t;
     let r = flat_dropdown(ui, "negative-look", "Look", &shown);
     egui::Popup::menu(&r).show(|ui| {
         let own = format!("{} ({})", crate::i18n::tr("Film's Own"), crate::i18n::tr(label_of(&LOOKS, film_look)));
         if ui.selectable_label(current.is_empty(), own).clicked() {
             set(app, ui, json!({"look": ""}));
         }
-        for (value, name) in LOOKS {
-            if ui.selectable_label(current == value, crate::i18n::tr(name)).clicked() {
-                set(app, ui, json!({"look": value, "advanced": true}));
+        // (picked before converting, a look waits for Convert instead of converting)
+        let on = n.enabled;
+        for (value, name) in LOOKS.iter().filter(|(v, _)| !v.starts_with("scan_")) {
+            if ui.selectable_label(current == *value, crate::i18n::tr(name)).clicked() {
+                set(app, ui, json!({"look": value, "advanced": true, "on": on}));
+            }
+        }
+        // the two looks after the lab scanners, under a heading of their own with what each does
+        ui.separator();
+        ui.label(
+            egui::RichText::new(crate::i18n::tr("Lab Scanner").to_uppercase()).font(t.semibold(10.0)).extra_letter_spacing(1.5).color(t.text_dim),
+        );
+        for (value, name) in LOOKS.iter().filter(|(v, _)| v.starts_with("scan_")) {
+            let about = crate::i18n::tr(look_about(value));
+            let r = ui.selectable_label(current == *value, crate::i18n::tr(name)).on_hover_text(about);
+            ui.label(egui::RichText::new(about).font(t.font(11.0)).color(t.text_dim));
+            if r.clicked() {
+                set(app, ui, json!({"look": value, "advanced": true, "on": on}));
             }
         }
     });
+}
+
+/// What a lab-scanner look does, in a line (described in our own words, no product names).
+fn look_about(value: &str) -> &'static str {
+    match value {
+        "scan_crisp" => "Lab scan: harder shadows, more contrast, punchier colour",
+        "scan_open" => "Lab scan: soft highlights, open shadows, gentle colour",
+        _ => "",
+    }
 }
 
 /// A small caption heading a group of controls.
@@ -694,9 +717,8 @@ pub fn show(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) {
             }
         }
     });
-    if n.enabled {
-        look_picker(app, ui, &n, preset.look.name());
-    }
+    // shown before converting too, so the looks can be found and chosen first
+    look_picker(app, ui, &n, preset.look.name());
     border_slider(ui);
     ui.add_space(6.0);
     let pending = roll.iter().any(|x| app.session.develop_of(*x).is_none_or(|d| !d.negative.enabled || d.negative.measured.is_none()));
