@@ -52,6 +52,13 @@ pub struct MeasureOptions {
     /// it when there is some; otherwise (and when off) the base is the brightest of the image.
     pub base_from_border: bool,
     pub clip: ClipMethod,
+    /// Fit the grey line ([`crate::greyline`]) and write it into red's and blue's points; the
+    /// balance then comes from the grey candidates. Falls back to the plain balance when the
+    /// samples do not fix a line.
+    pub grey_line: bool,
+    /// On a roll (Adaptive): frames follow their own exposure only part of the way, so night
+    /// frames stay dark.
+    pub partial_exposure: bool,
 }
 
 impl Default for MeasureOptions {
@@ -65,6 +72,8 @@ impl Default for MeasureOptions {
             max_samples: 1_000_000,
             base_from_border: true,
             clip: ClipMethod::Channel,
+            grey_line: false,
+            partial_exposure: false,
         }
     }
 }
@@ -309,6 +318,16 @@ pub fn measure_samples(s: &Samples, base: Option<[f32; 3]>, o: &MeasureOptions) 
         if m.white[ch] >= m.black[ch] {
             return Err("the scan has no tonal range between black and white (a flat image, or the border leaves too little)".into());
         }
+    }
+    if o.neutral
+        && o.grey_line
+        && let Some(fit) = crate::greyline::fit(&[s.inner.as_slice()], &m)
+    {
+        let mut lined = fit.apply(&m);
+        // then the near-grey colours made grey: the bend the line leaves in the mid-tones
+        lined.balance = grey_balance(&lined, px).unwrap_or_else(|| neutral_balance(&lined, fit.typical));
+        lined.balance_mean = lined.balance;
+        return Ok(lined);
     }
     if o.neutral {
         m.balance = grey_balance(&m, px).unwrap_or_else(|| neutral_balance(&m, median));
