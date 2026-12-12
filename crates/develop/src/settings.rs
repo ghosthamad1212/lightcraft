@@ -313,6 +313,12 @@ pub struct Negative {
     /// the preset's typical mask colour).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub measured: Option<NegativeMeasurement>,
+    /// The space the measurement and the picked colours (`base`, `gray`, `gray2`) are in, and the
+    /// conversion runs in: a row-major matrix from linear Rec.2020 to the camera's own
+    /// white-balanced channels, recorded with the measurement. `None` (edits made before it, and
+    /// sources without a camera colour matrix): linear sRGB.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub scan_space: Option<[[f64; 3]; 3]>,
     /// Pre-saturation (1..5): colour separation before the tone curve; `None` is the preset's.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub presat: Option<f64>,
@@ -377,6 +383,7 @@ impl Default for Negative {
             gray: None,
             gray2: None,
             measured: None,
+            scan_space: None,
             presat: None,
             auto_balance: String::new(),
             border: 8.0,

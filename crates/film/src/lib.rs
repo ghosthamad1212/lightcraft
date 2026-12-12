@@ -38,7 +38,9 @@ pub mod film;
 pub mod look;
 pub mod measure;
 pub mod preset;
+pub mod print;
 pub mod roll;
+pub mod spectral;
 pub mod tone;
 
 pub use analysis::{Analysis, ValueHistogram};
@@ -204,6 +206,8 @@ pub struct Converter {
     /// [`color::encode_pow_knee`] of each `gamma`.
     knee: [f32; 3],
     curve: tone::Curve,
+    /// The paper's curve, for [`Tone::Paper`].
+    paper: Option<print::Paper>,
     toning: look::Toning,
 }
 
@@ -262,6 +266,7 @@ impl Converter {
             gamma,
             knee,
             curve: tone::Curve::new(p),
+            paper: (p.tone == Tone::Paper).then(print::Paper::standard),
             toning: look::Toning::new(p),
         }
     }
@@ -348,6 +353,9 @@ impl Converter {
     /// Channel `ch` of a linear positive (after the points) as the sRGB-encoded sample before
     /// toning: brightness (a gamma) and the tone curve, which act in sRGB-encoded space.
     fn encoded(&self, p: f32, ch: usize) -> f32 {
+        if let Some(paper) = &self.paper {
+            return self.curve.apply(color::srgb_encode(paper.apply(libm::powf(p.max(0.0), self.gamma[ch]))));
+        }
         self.curve.apply(color::srgb_encode_pow(p, self.gamma[ch], self.knee[ch]))
     }
 
@@ -364,7 +372,7 @@ impl Converter {
     /// encoding, 0..1: the exact path, two `powf` per channel.
     pub fn convert(&self, neg: [f32; 3]) -> [f32; 3] {
         let p = self.positive(neg);
-        if self.enc == Encoding::Linear && self.curve.is_identity() && self.toning.is_identity {
+        if self.enc == Encoding::Linear && self.curve.is_identity() && self.toning.is_identity && self.paper.is_none() {
             // Encoding and decoding again would cancel: a gamma on the linear value.
             return [libm::powf(p[0], self.gamma[0]), libm::powf(p[1], self.gamma[1]), libm::powf(p[2], self.gamma[2])];
         }
