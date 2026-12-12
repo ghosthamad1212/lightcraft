@@ -15,6 +15,20 @@ fn state(n: &Negative, c: &str) -> Result<Value> {
     let mut v = serde_json::to_value(n).map_err(|e| bad(c, format!("the conversion could not be described: {e}")))?;
     if let Some(o) = v.as_object_mut() {
         o.insert("presetName".into(), json!(lightcraft_pipeline::negative::preset_of(n).name));
+        // where the film base, which sets the conversion's white, comes from
+        if let Some(m) = &n.measured {
+            o.insert("measuredBase".into(), json!(if m.base_from_border { "border" } else { "image" }));
+        }
+        let from = if n.advanced && n.base.is_some() {
+            "picked"
+        } else {
+            match &n.measured {
+                Some(m) if m.base_from_border => "border",
+                Some(_) => "image",
+                None => "none",
+            }
+        };
+        o.insert("baseFrom".into(), json!(from));
     }
     Ok(v)
 }
@@ -78,7 +92,17 @@ fn samples_of(
     c: &str,
 ) -> Result<lightcraft_pipeline::negative::film::Samples> {
     let o = lightcraft_pipeline::negative::measure_options(n);
-    lightcraft_pipeline::negative::samples_in(&framed(src, d), &o, space).map_err(|e| bad(c, e))
+    let frame = framed(src, d);
+    let mut smp = lightcraft_pipeline::negative::samples_in(&frame, &o, space).map_err(|e| bad(c, e))?;
+    // The film edge sets the colour (the film base is what the conversion takes as white). A crop
+    // that leaves the edge out still converts against it: the edge is looked for in the whole scan.
+    if smp.ring_base.is_none() && o.base_from_border {
+        let whole = src.oriented(d.orientation);
+        if (whole.width, whole.height) != (frame.width, frame.height) {
+            smp.ring_base = lightcraft_pipeline::negative::samples_in(&whole, &o, space).ok().and_then(|w| w.ring_base);
+        }
+    }
+    Ok(smp)
 }
 
 /// Measures one scan alone with the options `n` stores.
@@ -339,6 +363,10 @@ pub fn specs() -> Vec<CommandSpec> {
                 let mut template = s.develop_of(lead).unwrap_or_default().negative.clone();
                 choices.apply(&mut template);
                 template.enabled = true;
+                // A film edge picked on the lead frame is the roll's white, as the film and the light
+                // are the same: it goes to every frame read in the same scan space. Gray points
+                // belong to one frame's scene.
+                let picked = if template.advanced { template.base.map(|b| (b, template.scan_space)) } else { None };
                 template.base = None;
                 template.gray = None;
                 // the second gray point only means something beside the first
@@ -365,7 +393,15 @@ pub fn specs() -> Vec<CommandSpec> {
                             roll: if process == roll::Process::Frame { String::new() } else { process.name().to_string() },
                             ..template.clone()
                         };
-                        report.push(json!({"id": id.0, "measuredBase": if m.base_from_border { "border" } else { "image" }}));
+                        let from = match picked {
+                            Some((b, at)) if at == *space => {
+                                d.negative.base = Some(b);
+                                "picked"
+                            }
+                            _ if m.base_from_border => "border",
+                            _ => "image",
+                        };
+                        report.push(json!({"id": id.0, "measuredBase": if m.base_from_border { "border" } else { "image" }, "baseFrom": from}));
                         s.develop_op(*id, d, label)
                     })
                     .collect();
@@ -468,7 +504,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Film Base Selector",
             [],
             None,
-            "{x, y: normalized image point (outside 0..1 is the nearest edge), target?: base|gray|gray2 (default base)} — the colour of the scan there is the film base (the unexposed border), a gray point, or a second gray point of a different tone (with both grays, the balance makes a light and a dark neutral grey, solving each channel's slope); switches the conversion on and to Advanced",
+            "{x, y: normalized image point (outside 0..1 is the nearest edge), target?: base|gray|gray2 (default base)} — the colour of the scan there is the film base (the unexposed border: it sets the white the conversion takes, and can be picked before converting, since picking it does not switch the conversion on), a gray point, or a second gray point of a different tone (with both grays, the balance makes a light and a dark neutral grey, solving each channel's slope; a gray pick switches the conversion on); every pick switches to Advanced, where picks apply → the conversion, with `baseFrom`: picked|border|image",
             has_active,
             |s, p| {
                 let c = "develop.negativePick";
@@ -519,7 +555,12 @@ pub fn specs() -> Vec<CommandSpec> {
                 let mut out = Value::Null;
                 super::develop::edit(s, c, ["Film Base", "Gray Point", "Second Gray Point"][target], |d: &mut DevelopSettings| {
                     let n = &mut d.negative;
-                    n.enabled = true;
+                    // Picking the film edge sets the white the conversion will use, so it can come
+                    // first, as on a light table: it does not switch the conversion on. A gray point
+                    // is read through the conversion, so picking one does.
+                    if gray {
+                        n.enabled = true;
+                    }
                     n.advanced = true;
                     if measured.is_some() {
                         n.measured = measured;

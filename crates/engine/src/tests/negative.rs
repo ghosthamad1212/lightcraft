@@ -58,14 +58,16 @@ fn bad_arguments_are_errors() {
 #[test]
 fn the_picker_stores_the_base_and_the_gray_point() {
     let mut s = Session::with_demo();
+    // picking the film edge sets the white the conversion will use; it does not switch the conversion on
     let r = s.execute("develop.negativePick", &json!({"x": 0.01, "y": 0.01})).unwrap();
-    assert_eq!((r["enabled"].as_bool(), r["advanced"].as_bool()), (Some(true), Some(true)), "{r}");
+    assert_eq!((r["enabled"].as_bool(), r["advanced"].as_bool()), (Some(false), Some(true)), "{r}");
     let n = negative(&s);
     let base = n.base.expect("a base");
     assert!(base.iter().all(|v| (0.0..=1.0).contains(v)), "{base:?}");
     assert!(n.measured.is_some());
     s.execute("develop.negativePick", &json!({"x": 2.0, "y": -1.0, "target": "gray"})).unwrap();
     assert!(negative(&s).gray.is_some(), "points outside the photo clamp to its edge");
+    assert!(negative(&s).enabled, "a gray point is read through the conversion, so picking one switches it on");
     s.execute("develop.negative", &json!({"clearBase": true, "clearGray": true})).unwrap();
     let n = negative(&s);
     assert!(n.base.is_none() && n.gray.is_none());
@@ -443,5 +445,47 @@ fn match_never_leaves_a_frame_further_off_than_it_found_it_and_skips_a_blank_one
         // on frames of one scene a stop or two apart, sliders have room: all of them match
         assert!(frames.iter().filter(|f| f["skipped"].is_null()).all(|f| f["applied"] == true), "reference {}: {r}", reference.0);
     }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_crop_that_leaves_the_film_edge_out_still_takes_the_base_from_it() {
+    // a negative with an orange film edge around the picture, as a camera scan has
+    let dir = std::env::temp_dir().join(format!("lc-edge-crop-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let scene = lightcraft_scenes::demo_library()[2].render(240, 160);
+    let (w, h) = (scene.width, scene.height);
+    let base = [0.8f32, 0.45, 0.25];
+    let srgb = |v: f32| (lightcraft_color::transfer::linear_to_srgb(v.clamp(0.0, 1.0)) * 255.0).round() as u8;
+    let data: Vec<[u8; 4]> = (0..w * h)
+        .map(|i| {
+            let (x, y) = (i % w, i / w);
+            let edge = x < w / 10 || x >= w - w / 10 || y < h / 10 || y >= h - h / 10;
+            // every exposed part of the picture is denser than bare film
+            let t = |ch: usize| if edge { base[ch] } else { base[ch] * (4.0 + scene.data[i][ch] / 0.002).powf(-0.6) };
+            [srgb(t(0)), srgb(t(1)), srgb(t(2)), 255]
+        })
+        .collect();
+    let png = lightcraft_codecs::encode_png(
+        &lightcraft_codecs::EncodeImage::rgba8(&lightcraft_raster::Rgba8 { width: w, height: h, data }),
+        &Default::default(),
+    )
+    .unwrap();
+    std::fs::write(dir.join("edge.png"), png).unwrap();
+    let mut s = Session::new().with_fs();
+    let r = s.execute("library.import", &json!({"paths": [dir.to_string_lossy()]})).unwrap();
+    let id = crate::PhotoId(r["imported"][0].as_u64().unwrap());
+    s.selection = crate::Selection::single(id);
+    let whole = s.execute("develop.negative", &json!({})).unwrap();
+    assert_eq!(whole["measuredBase"], "border", "{whole}");
+    let edge = negative(&s).measured.unwrap().base;
+    // cropped to the picture: no film edge inside the crop
+    s.execute("develop.negative", &json!({"on": false})).unwrap();
+    s.execute("crop.set", &json!({"rect": [0.2, 0.2, 0.8, 0.8]})).unwrap();
+    let cropped = s.execute("develop.negative", &json!({"on": true, "measure": true})).unwrap();
+    assert_eq!(cropped["measuredBase"], "border", "the edge outside the crop still sets the colour: {cropped}");
+    let got = negative(&s).measured.unwrap().base;
+    assert!((0..3).all(|ch| (got[ch] / edge[ch] - 1.0).abs() < 0.02), "the same base as with the edge in view: {got:?} vs {edge:?}");
     let _ = std::fs::remove_dir_all(&dir);
 }
