@@ -1,9 +1,18 @@
 //! The Convert Negative panel (Photo ▸ Convert Negative): a scanned film negative as a positive.
 //!
-//! Simple shows the film preset and six sliders. Advanced adds the film base and a gray point
-//! picked from the scan with the selector (the `negBase` / `negGray` canvas tools, which run
-//! `develop.negativePick`), the tone profile, white balance, colour look and the tone sliders. The
-//! sliders are develop controls (`negative.*`); everything else goes through `develop.negative`.
+//! Kept simple: the panel shows only the essentials of a film-scanning workflow, in the order
+//! public guides for dedicated film-conversion tools describe it (see `docs/film-workflow.md`):
+//! pick the film, convert (the frame or every selected frame, each measured on its own scan), set
+//! exposure, brightness, contrast, temperature and tint, sync the roll, export. The layout follows
+//! that workflow only; every control, word and colour is ours.
+//!
+//! Everything else sits in the Advanced fold, which starts closed: the on/off switch, the
+//! Simple / Advanced conversion mode, the edge margin and measuring again, saturation, and in the
+//! Advanced mode the tone profile, white balance, colour look, the extra tone sliders and the film
+//! base and gray point picked from the scan with the selector (the `negBase` / `negGray` canvas
+//! tools, which run `develop.negativePick`). The sliders are develop controls (`negative.*`); the
+//! conversion goes through `develop.negative`, the roll through `develop.sync` and
+//! `develop.negative` per frame.
 
 use egui::{Color32, Sense, vec2};
 use lightcraft_catalog::PhotoId;
@@ -11,17 +20,37 @@ use lightcraft_pipeline::negative::film::PRESETS;
 use serde_json::{Value, json};
 
 use super::edit::control;
-use super::right::header;
+use super::right::{fold_header, header};
 use crate::LightcraftApp;
 use crate::icons::Icon;
 use crate::theme::Tokens;
-use crate::widgets::{divider, register, text_button};
+use crate::widgets::button::Button;
+use crate::widgets::{divider, register, slider_salted, text_button};
+use lightcraft_develop::ControlSpec;
 
-/// The Simple panel's sliders.
-const SIMPLE: [&str; 6] = ["negative.exposure", "negative.brightness", "negative.contrast", "negative.temp", "negative.tint", "negative.saturation"];
+/// The sliders always on show once the scan is converted.
+const ESSENTIAL: [&str; 5] = ["negative.exposure", "negative.brightness", "negative.contrast", "negative.temp", "negative.tint"];
 
-/// The tone sliders Advanced adds.
-const ADVANCED: [&str; 7] =
+/// The sliders under Advanced in either mode.
+const MORE_SLIDERS: [&str; 3] = ["negative.saturation", "negative.softHighs", "negative.softLows"];
+
+/// The colour balance by tonal range, under Advanced in either mode.
+const BALANCE: [&str; 11] = [
+    "negative.highsRed",
+    "negative.highsGreen",
+    "negative.highsBlue",
+    "negative.highsRange",
+    "negative.midsRed",
+    "negative.midsGreen",
+    "negative.midsBlue",
+    "negative.lowsRed",
+    "negative.lowsGreen",
+    "negative.lowsBlue",
+    "negative.lowsRange",
+];
+
+/// The tone sliders the Advanced mode adds.
+const TONE_ADVANCED: [&str; 7] =
     ["negative.highlights", "negative.shadows", "negative.whites", "negative.blacks", "negative.fade", "negative.glow", "negative.range"];
 
 /// Menu labels of the tone profiles, colour looks and white-balance presets, by the film model's
@@ -42,7 +71,15 @@ const TONES: [(&str, &str); 14] = [
     ("cinematic_rich", "Cinematic Rich"),
     ("paper", "Paper Print"),
 ];
-const LOOKS: [(&str, &str); 5] = [("neutral", "Neutral"), ("lab_warm", "Lab Warm"), ("lab_cool", "Lab Cool"), ("print", "Print"), ("clean", "Clean")];
+const LOOKS: [(&str, &str); 7] = [
+    ("neutral", "Neutral"),
+    ("lab_warm", "Lab Warm"),
+    ("lab_cool", "Lab Cool"),
+    ("print", "Print"),
+    ("clean", "Clean"),
+    ("scan_crisp", "Crisp Scan"),
+    ("scan_open", "Open Scan"),
+];
 const WBS: [(&str, &str); 4] = [("as_is", "As Shot"), ("warm", "Warm"), ("cool", "Cool"), ("tungsten_film", "Tungsten Film")];
 
 fn padded(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
@@ -137,11 +174,227 @@ fn done_button(app: &mut LightcraftApp, ui: &mut egui::Ui) {
     }
 }
 
+/// The edge margin the next measurement leaves out (% of each edge), kept for the panel's
+/// lifetime: `develop.negative {border}` takes it, the settings don't store it.
+const BORDER: ControlSpec = ControlSpec {
+    id: "negative.border",
+    label: "Edge Margin",
+    section: lightcraft_develop::controls::Section::Light,
+    min: 0.0,
+    max: 45.0,
+    default: 8.0,
+    step: 1.0,
+    decimals: 0,
+    track: lightcraft_develop::Track::Plain,
+};
+
+fn border_of(ui: &egui::Ui) -> f64 {
+    ui.ctx().data(|d| d.get_temp::<f64>(egui::Id::unique("negative-border"))).unwrap_or(BORDER.default)
+}
+
+/// The edge margin slider: kept here until Convert or Measure Again uses it.
+fn border_slider(ui: &mut egui::Ui) {
+    let v = border_of(ui);
+    let out = slider_salted(ui, &BORDER, v, true, None, egui::Id::unique("negative-border-row"));
+    if let Some(nv) = out.value {
+        ui.ctx().data_mut(|d| d.insert_temp(egui::Id::unique("negative-border"), BORDER.clamp(nv)));
+    }
+}
+
+/// The look beside the film: the film's own, or one of [`LOOKS`]. A look applies in the Advanced
+/// conversion mode, so picking one switches the conversion to it (the other Advanced choices start
+/// at the film's own); the film's own look works in either mode.
+fn look_picker(app: &mut LightcraftApp, ui: &mut egui::Ui, n: &lightcraft_develop::Negative, film_look: &str) {
+    let t = Tokens::get(ui.ctx());
+    let current = if n.advanced { n.look.as_str() } else { "" };
+    let shown = match current {
+        "" => crate::i18n::tr(label_of(&LOOKS, film_look)).to_string(),
+        v => crate::i18n::tr(label_of(&LOOKS, v)).to_string(),
+    };
+    let r = crate::widgets::dropdown(ui, "negative-look", &shown, t.font(14.0), t.text_dim);
+    egui::Popup::menu(&r).show(|ui| {
+        let own = format!("{} ({})", crate::i18n::tr("Film's Own"), crate::i18n::tr(label_of(&LOOKS, film_look)));
+        if ui.selectable_label(current.is_empty(), own).clicked() {
+            set(app, ui, json!({"look": ""}));
+        }
+        for (value, name) in LOOKS {
+            if ui.selectable_label(current == value, crate::i18n::tr(name)).clicked() {
+                set(app, ui, json!({"look": value, "advanced": true}));
+            }
+        }
+    });
+}
+
+/// A small caption heading a group of controls.
+fn note(ui: &mut egui::Ui, text: &str) {
+    let t = Tokens::get(ui.ctx());
+    padded(ui, |ui| {
+        ui.label(egui::RichText::new(crate::i18n::tr(text)).font(t.font(12.0)).color(t.text_dim));
+    });
+}
+
+/// The selected photos, the active one first.
+fn frames(app: &LightcraftApp, id: PhotoId) -> Vec<PhotoId> {
+    let mut v = app.session.selected();
+    v.retain(|x| *x != id);
+    v.insert(0, id);
+    v
+}
+
+/// Converts the active photo (`develop.negative`), or, with `frames` selected, the roll together
+/// (`develop.negativeRoll`: one film base and colour for the roll, each frame's own exposure,
+/// unless `p` names another process), in one undo step. Tells the user how it went.
+fn convert(app: &mut LightcraftApp, ui: &egui::Ui, frames: usize, p: Value) {
+    if frames <= 1 {
+        let mut p = p;
+        if let Some(o) = p.as_object_mut() {
+            o.remove("process");
+            o.insert("on".into(), json!(true));
+        }
+        set(app, ui, p);
+        return;
+    }
+    match app.run("develop.negativeRoll", p) {
+        Ok(r) => {
+            let n = r["changed"].as_u64().unwrap_or(0);
+            let from_border = r["frames"].as_array().map_or(0, |f| f.iter().filter(|f| f["measuredBase"] == "border").count());
+            let text = if from_border > 0 {
+                crate::i18n::tr("Converted {n} frames as one roll, the film base taken from the border on {b}")
+                    .replace("{n}", &n.to_string())
+                    .replace("{b}", &from_border.to_string())
+            } else {
+                crate::i18n::tr("Converted {n} frames as one roll").replace("{n}", &n.to_string())
+            };
+            app.toast(ui.ctx(), text);
+        }
+        Err(e) => app.toast(ui.ctx(), e),
+    }
+}
+
+/// A wide button for a section's main step.
+fn step_button(ui: &mut egui::Ui, widget: &str, label: &str, primary: bool, enabled: bool) -> bool {
+    let mut b = Button::new(label).widget(format!("button:{widget}")).min_width(ui.available_width()).enabled(enabled);
+    if primary {
+        b = b.primary();
+    }
+    b.show(ui).clicked()
+}
+
+/// The fold of everything past the essentials; starts closed.
+const MORE: &str = "neg-advanced";
+
 pub fn show(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) {
     let d = app.session.develop_of(id).unwrap_or_default();
     let n = d.negative.clone();
     let t = Tokens::get(ui.ctx());
+    let roll = frames(app, id);
+    let preset = lightcraft_pipeline::negative::preset_of(&n);
     header(ui, "Convert Negative");
+
+    // The essentials, in the workflow's order: film, convert, a few sliders, roll, export.
+    padded(ui, |ui| {
+        ui.horizontal(|ui| {
+            let r = crate::widgets::dropdown(ui, "negative-preset", preset.name, t.font(14.0), t.text_label);
+            egui::Popup::menu(&r).show(|ui| {
+                for p in &PRESETS {
+                    if ui.selectable_label(p.name == preset.name, p.name).clicked() {
+                        set(app, ui, json!({"preset": p.name}));
+                    }
+                }
+            });
+            if n.enabled {
+                look_picker(app, ui, &n, preset.look.name());
+            }
+        });
+    });
+    let pending: Vec<PhotoId> =
+        roll.iter().copied().filter(|x| app.session.develop_of(*x).is_none_or(|d| !d.negative.enabled || d.negative.measured.is_none())).collect();
+    if !pending.is_empty() {
+        padded(ui, |ui| {
+            let label = if roll.len() == 1 {
+                crate::i18n::tr("Convert").to_string()
+            } else {
+                crate::i18n::tr("Convert {n} Negatives").replace("{n}", &roll.len().to_string())
+            };
+            ui.horizontal(|ui| {
+                // the border sampler: a click on the film's unexposed border converts with that base
+                let active = app.ui.tool == "negBase";
+                let side = 32.0;
+                let wide = ui.available_width() - side - ui.spacing().item_spacing.x;
+                let clicked = Button::new(&label).widget("button:negative-convert").primary().min_width(wide).show(ui).clicked();
+                if crate::widgets::icon_button(
+                    ui,
+                    "negSampleBorder",
+                    Icon::Picker,
+                    vec2(side, side),
+                    active,
+                    true,
+                    "Click the film border to convert from it",
+                )
+                .clicked()
+                {
+                    if active {
+                        app.ui.tool.clear();
+                    } else if let Err(e) = app.run("tool.negBase", json!({})) {
+                        app.toast(ui.ctx(), e);
+                    }
+                }
+                if clicked {
+                    convert(app, ui, roll.len(), json!({"on": true, "border": border_of(ui)}));
+                }
+            });
+        });
+    }
+    if n.enabled {
+        for c in ESSENTIAL {
+            control(app, ui, &d, c, true);
+        }
+        let others = roll.len() - 1;
+        padded(ui, |ui| {
+            if others > 0 {
+                let label = crate::i18n::tr("Sync to {n} Frames").replace("{n}", &others.to_string());
+                if step_button(ui, "negative-syncRoll", &label, false, true) {
+                    match app.run("develop.sync", json!({"groups": ["negative"]})) {
+                        Ok(_) => {
+                            app.toast(ui.ctx(), crate::i18n::tr("Synced this frame's conversion to {n} frames").replace("{n}", &others.to_string()))
+                        }
+                        Err(e) => app.toast(ui.ctx(), e),
+                    }
+                }
+                ui.add_space(4.0);
+            }
+            let label = if roll.len() == 1 {
+                crate::i18n::tr("Export…").to_string()
+            } else {
+                crate::i18n::tr("Export {n} Frames…").replace("{n}", &roll.len().to_string())
+            };
+            if step_button(ui, "negative-export", &label, false, true)
+                && let Err(e) = app.run("dialog.export", json!({}))
+            {
+                app.toast(ui.ctx(), e);
+            }
+        });
+    }
+
+    // Everything else, folded away until asked for.
+    let seeded = egui::Id::unique("negative-advanced-seeded");
+    if !ui.ctx().data(|m| m.get_temp::<bool>(seeded)).unwrap_or(false) {
+        ui.ctx().data_mut(|m| m.insert_temp(seeded, true));
+        if !app.ui.section_folded(MORE) {
+            app.ui.toggle_folded(MORE);
+        }
+    }
+    if fold_header(app, ui, MORE, "Advanced") {
+        advanced(app, ui, &d, &roll);
+    }
+    padded(ui, |ui| done_button(app, ui));
+}
+
+/// The Advanced fold: the switch, the measurement, the remaining sliders and choices, the film
+/// base and gray point, and measuring the roll frame by frame.
+fn advanced(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &lightcraft_develop::DevelopSettings, roll: &[PhotoId]) {
+    let n = d.negative.clone();
+    let preset = lightcraft_pipeline::negative::preset_of(&n);
     padded(ui, |ui| {
         let mut on = n.enabled;
         let r = ui.checkbox(&mut on, crate::i18n::tr("Film negative"));
@@ -152,7 +405,7 @@ pub fn show(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) {
             }
             set(app, ui, json!({"on": on}));
         }
-        ui.add_space(6.0);
+        ui.add_space(4.0);
         ui.horizontal(|ui| {
             for (label, advanced) in [("Simple", false), ("Advanced", true)] {
                 let key = if advanced { "negativeMode-advanced" } else { "negativeMode-simple" };
@@ -166,61 +419,58 @@ pub fn show(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) {
             }
         });
     });
+    border_slider(ui);
     if !n.enabled {
-        padded(ui, |ui| {
-            ui.label(egui::RichText::new(crate::i18n::tr("Switch on to render this scan of a film negative as a positive.")).color(t.text_dim));
-            ui.add_space(6.0);
-            done_button(app, ui);
-        });
         return;
     }
-    let preset = lightcraft_pipeline::negative::preset_of(&n);
+    let others = roll.len() - 1;
     padded(ui, |ui| {
         ui.horizontal(|ui| {
-            ui.label(egui::RichText::new(crate::i18n::tr("Film")).font(t.font(13.0)).color(t.text_dim));
-            let r = crate::widgets::dropdown(ui, "negative-preset", preset.name, t.font(14.0), t.text_label);
-            egui::Popup::menu(&r).show(|ui| {
-                for p in &PRESETS {
-                    if ui.selectable_label(p.name == preset.name, p.name).clicked() {
-                        set(app, ui, json!({"preset": p.name}));
-                    }
-                }
-            });
+            if text_button(ui, "negative-measure", "Measure Again", false).clicked() {
+                set(app, ui, json!({"measure": true, "border": border_of(ui)}));
+            }
+            if others > 0 && text_button(ui, "negative-measureRoll", "Measure Each Frame", false).clicked() {
+                convert(app, ui, roll.len(), json!({"process": "frame", "border": border_of(ui)}));
+            }
         });
     });
     if n.advanced {
         picker_row(app, ui, "negBase", "Film Base", n.base, if n.measured.is_some() { "Measured" } else { "From Preset" });
+        if n.base.is_none()
+            && let Some(m) = n.measured
+        {
+            swatch_row(ui, "Measured base", m.base);
+        }
         picker_row(app, ui, "negGray", "Gray Point", n.gray, "None");
-    }
-    for c in SIMPLE {
-        control(app, ui, &d, c, true);
-    }
-    if n.advanced {
-        divider(ui);
-        choice(app, ui, "tone", "Tone", &n.tone, &TONES, Some(label_of(&TONES, preset.tone.name())));
-        choice(app, ui, "look", "Color", &n.look, &LOOKS, Some(label_of(&LOOKS, preset.look.name())));
+        choice(app, ui, "tone", "Profile", &n.tone, &TONES, Some(label_of(&TONES, preset.tone.name())));
         let wb = if n.wb.is_empty() { "as_is" } else { n.wb.as_str() };
         choice(app, ui, "wb", "White Balance", wb, &WBS, None);
-        for c in ADVANCED {
-            control(app, ui, &d, c, true);
+        for c in TONE_ADVANCED {
+            control(app, ui, d, c, true);
         }
     }
+    for c in MORE_SLIDERS {
+        control(app, ui, d, c, true);
+    }
     divider(ui);
+    note(ui, "Color Balance");
+    for c in BALANCE {
+        control(app, ui, d, c, true);
+    }
+}
+
+/// A read-only swatch of a scan colour (linear), with its numbers on hover.
+fn swatch_row(ui: &mut egui::Ui, label: &str, c: [f64; 3]) {
+    let t = Tokens::get(ui.ctx());
     padded(ui, |ui| {
         ui.horizontal(|ui| {
-            if text_button(ui, "negative-measure", "Measure Again", false).clicked() {
-                set(app, ui, json!({"measure": true}));
-            }
-            done_button(app, ui);
+            ui.label(egui::RichText::new(crate::i18n::tr(label)).font(t.font(13.0)).color(t.text_dim));
+            let (r, resp) = ui.allocate_exact_size(vec2(22.0, 22.0), Sense::hover());
+            let enc = |v: f64| (lightcraft_color::transfer::linear_to_srgb(v.clamp(0.0, 1.0) as f32) * 255.0).round() as u8;
+            ui.painter().rect_filled(r, 4.0, Color32::from_rgb(enc(c[0]), enc(c[1]), enc(c[2])));
+            ui.painter().rect_stroke(r, 4.0, egui::Stroke::new(1.0, t.text_dim), egui::StrokeKind::Inside);
+            resp.on_hover_text(format!("RGB {} {} {}", enc(c[0]), enc(c[1]), enc(c[2])));
         });
-        ui.add_space(6.0);
-        ui.label(
-            egui::RichText::new(crate::i18n::tr(
-                "The film base and levels are measured inside the crop, 8 % in from each edge. Crop to the frame and measure again if the holder or the border shows.",
-            ))
-            .font(t.font(12.0))
-            .color(t.text_dim),
-        );
     });
 }
 

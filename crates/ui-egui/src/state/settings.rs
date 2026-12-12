@@ -67,9 +67,12 @@ impl AppearanceMode {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum DarkTheme {
-    #[default]
+    #[cfg_attr(not(target_os = "macos"), default)]
     Charcoal,
     Midnight,
+    /// The default on macOS.
+    #[cfg_attr(target_os = "macos", default)]
+    Slate,
 }
 
 /// The theme the light appearance uses.
@@ -82,11 +85,12 @@ pub enum LightTheme {
 }
 
 impl DarkTheme {
-    pub const ALL: [DarkTheme; 2] = [DarkTheme::Charcoal, DarkTheme::Midnight];
+    pub const ALL: [DarkTheme; 3] = [DarkTheme::Charcoal, DarkTheme::Midnight, DarkTheme::Slate];
     pub fn kind(self) -> crate::theme::ThemeKind {
         match self {
             DarkTheme::Charcoal => crate::theme::ThemeKind::Charcoal,
             DarkTheme::Midnight => crate::theme::ThemeKind::Midnight,
+            DarkTheme::Slate => crate::theme::ThemeKind::Slate,
         }
     }
 }
@@ -372,6 +376,7 @@ impl AppSettings {
         match kind {
             ThemeKind::Charcoal => self.dark_theme = DarkTheme::Charcoal,
             ThemeKind::Midnight => self.dark_theme = DarkTheme::Midnight,
+            ThemeKind::Slate => self.dark_theme = DarkTheme::Slate,
             ThemeKind::Silver => self.light_theme = LightTheme::Silver,
             ThemeKind::Paper => self.light_theme = LightTheme::Paper,
         }

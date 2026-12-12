@@ -121,18 +121,28 @@ pub struct Tokens {
 /// An interface theme. Each belongs to the dark or the light family.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum ThemeKind {
-    #[default]
+    #[cfg_attr(not(target_os = "macos"), default)]
     Charcoal,
     Midnight,
+    /// Dark, in the manner of the Mac's own dark appearance: layered warm-neutral greys, filled
+    /// rounded controls, a white slider thumb and a clear blue accent. Colours chosen here. The
+    /// default on macOS.
+    #[cfg_attr(target_os = "macos", default)]
+    Slate,
     Silver,
     Paper,
 }
 
 impl ThemeKind {
-    pub const ALL: [ThemeKind; 4] = [ThemeKind::Charcoal, ThemeKind::Midnight, ThemeKind::Silver, ThemeKind::Paper];
+    pub const ALL: [ThemeKind; 5] = [ThemeKind::Charcoal, ThemeKind::Midnight, ThemeKind::Slate, ThemeKind::Silver, ThemeKind::Paper];
 
     pub fn is_dark(self) -> bool {
-        matches!(self, ThemeKind::Charcoal | ThemeKind::Midnight)
+        matches!(self, ThemeKind::Charcoal | ThemeKind::Midnight | ThemeKind::Slate)
+    }
+
+    /// Corner radii of controls and of windows and menus: rounder in Slate, as Mac controls are.
+    pub fn radii(self) -> (u8, u8) {
+        if self == ThemeKind::Slate { (7, 10) } else { (4, 6) }
     }
 
     /// The theme's id (settings value and command suffix).
@@ -140,6 +150,7 @@ impl ThemeKind {
         match self {
             ThemeKind::Charcoal => "charcoal",
             ThemeKind::Midnight => "midnight",
+            ThemeKind::Slate => "slate",
             ThemeKind::Silver => "silver",
             ThemeKind::Paper => "paper",
         }
@@ -150,6 +161,7 @@ impl ThemeKind {
         match self {
             ThemeKind::Charcoal => "Charcoal",
             ThemeKind::Midnight => "Midnight",
+            ThemeKind::Slate => "Slate",
             ThemeKind::Silver => "Silver",
             ThemeKind::Paper => "Paper",
         }
@@ -240,6 +252,33 @@ impl Tokens {
                 hover: rgb(0x2e2e2e),
                 pressed: rgb(0x343434),
                 tool_active: rgb(0x343434),
+                ..base
+            },
+            ThemeKind::Slate => Tokens {
+                chrome: rgb(0x252527),
+                canvas: rgb(0x19191a),
+                grid_bg: rgb(0x141415),
+                cell: rgb(0x1e1e20),
+                cell_selected: rgb(0x343438),
+                skeleton: rgb(0x2a2a2c),
+                divider: rgb(0x303033),
+                inset: rgb(0x1f1f21),
+                field: rgb(0x1c1c1e),
+                field_border: rgb(0x414145),
+                button: rgb(0x3a3a3d),
+                button_border: rgb(0x48484c),
+                hover: rgb(0x46464a),
+                pressed: rgb(0x4e4e52),
+                tool_active: rgb(0x3a3a3d),
+                text: rgb(0xf2f2f3),
+                text_label: rgb(0xd8d8da),
+                text_dim: rgb(0xa8a8ad),
+                text_disabled: rgb(0x606064),
+                icon: rgb(0xc6c6cb),
+                track: rgb(0x4c4c50),
+                thumb: rgb(0xe9e9eb),
+                thumb_hover: rgb(0xffffff),
+                accent: rgb(0x2f80ed),
                 ..base
             },
             ThemeKind::Silver => Tokens {
@@ -616,8 +655,9 @@ pub fn apply_kind(ctx: &egui::Context, kind: ThemeKind) {
     v.extreme_bg_color = t.field;
     v.faint_bg_color = t.inset;
     v.window_stroke = Stroke::new(1.0, t.button_border);
-    v.window_corner_radius = CornerRadius::same(6);
-    v.menu_corner_radius = CornerRadius::same(6);
+    let (control_radius, window_radius) = kind.radii();
+    v.window_corner_radius = CornerRadius::same(window_radius);
+    v.menu_corner_radius = CornerRadius::same(window_radius);
     v.selection.bg_fill = t.accent.gamma_multiply(0.6);
     v.selection.stroke = Stroke::new(1.0, t.accent);
     v.override_text_color = Some(t.text_label);
@@ -635,7 +675,7 @@ pub fn apply_kind(ctx: &egui::Context, kind: ThemeKind) {
     ] {
         widget.bg_fill = fill;
         widget.weak_bg_fill = fill;
-        widget.corner_radius = CornerRadius::same(4);
+        widget.corner_radius = CornerRadius::same(control_radius);
         widget.fg_stroke = Stroke::new(1.0, t.text_label);
     }
     w.noninteractive.bg_stroke = Stroke::new(1.0, t.divider);
