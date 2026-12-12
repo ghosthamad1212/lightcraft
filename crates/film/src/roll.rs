@@ -83,12 +83,17 @@ pub fn measure_roll(frames: &[Samples], process: Process, o: &MeasureOptions) ->
     let scaled: Vec<Samples> = frames
         .iter()
         .zip(&gain)
-        .map(|(f, k)| Samples { inner: f.inner.iter().map(|p| [0, 1, 2].map(|ch| p[ch] * k[ch])).collect(), ring_base: f.ring_base.map(|_| base) })
+        .map(|(f, k)| Samples {
+            inner: f.inner.iter().map(|p| [0, 1, 2].map(|ch| p[ch] * k[ch])).collect(),
+            ring_base: f.ring_base.map(|_| base),
+            key: f.key.map(|v| [0, 1, 2].map(|ch| v[ch] * k[ch])),
+        })
         .collect();
     let back = |m: Measurement, k: &[f32; 3]| Measurement {
         base: [0, 1, 2].map(|ch| m.base[ch] / k[ch]),
         black: [0, 1, 2].map(|ch| m.black[ch] / k[ch]),
         white: [0, 1, 2].map(|ch| m.white[ch] / k[ch]),
+        key: m.key.map(|v| [0, 1, 2].map(|ch| v[ch] / k[ch])),
         ..m
     };
     let in_roll = measure_scaled(&scaled, base, process, o)?;
@@ -122,6 +127,7 @@ fn measure_scaled(frames: &[Samples], base: [f32; 3], process: Process, o: &Meas
         balance: [1.0; 3],
         balance_mean: [1.0; 3],
         base_from_border: frames.iter().any(|f| f.ring_base.is_some()),
+        key: roll_key(frames),
     };
     if roll.white.iter().zip(roll.black).any(|(w, b)| *w >= b) {
         return Err("the roll has no tonal range between black and white".into());
@@ -194,6 +200,7 @@ fn measure_scaled(frames: &[Samples], base: [f32; 3], process: Process, o: &Meas
                     } else {
                         shift(roll.white, m.white, base, slope, follow)
                     },
+                    key: blend_key(f.key, roll.key),
                     ..roll
                 };
                 // The light is the frame's own: a roll shot under tungsten indoors and sodium lamps
@@ -209,6 +216,32 @@ fn measure_scaled(frames: &[Samples], base: [f32; 3], process: Process, o: &Meas
             None => roll,
         })
         .collect())
+}
+
+/// How far a frame's print exposure follows its own meter reading rather than the roll's: a
+/// printer meters each frame, and a lab evens a roll out only partly.
+const KEY_OWN: f32 = 0.6;
+
+/// The roll's key: per channel, the mean density of its frames' keys (on frames already brought
+/// to one scan level).
+fn roll_key(frames: &[Samples]) -> Option<[f32; 3]> {
+    let keys: Vec<[f32; 3]> = frames.iter().filter_map(|f| f.key).collect();
+    if keys.is_empty() {
+        return None;
+    }
+    let n = keys.len() as f32;
+    Some([0, 1, 2].map(|ch| libm::exp2f(keys.iter().map(|k| libm::log2f(k[ch].max(MIN_TRANSMITTANCE))).sum::<f32>() / n)))
+}
+
+/// A frame's key drawn part of the way ([`KEY_OWN`]) toward the roll's, in density.
+fn blend_key(own: Option<[f32; 3]>, roll: Option<[f32; 3]>) -> Option<[f32; 3]> {
+    match (own, roll) {
+        (Some(o), Some(r)) => Some([0, 1, 2].map(|ch| {
+            let l = |v: f32| libm::log2f(v.max(MIN_TRANSMITTANCE));
+            libm::exp2f(KEY_OWN * l(o[ch]) + (1.0 - KEY_OWN) * l(r[ch]))
+        })),
+        (o, r) => o.or(r),
+    }
 }
 
 /// A roll point `shared` (at the level the roll gives the frame) with the frame's own point's

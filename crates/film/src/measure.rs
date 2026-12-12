@@ -95,6 +95,10 @@ pub struct Measurement {
     pub balance_mean: [f32; 3],
     /// The base came from unexposed film in the border strip, not from the image.
     pub base_from_border: bool,
+    /// Where a printer meters the frame: the centre-weighted mean density, as a scan value per
+    /// channel ([`Samples::key`]); on a roll, drawn part of the way to the roll's. The print
+    /// ([`crate::Tone::Paper`]) places it at a mid-tone. `None` when not measured.
+    pub key: Option<[f32; 3]>,
 }
 
 impl Measurement {
@@ -115,6 +119,10 @@ impl Measurement {
 pub struct Samples {
     pub inner: Vec<[f32; 3]>,
     pub ring_base: Option<[f32; 3]>,
+    /// The frame's mean density, weighted toward its centre (a Gaussian of 0.3 of the width and
+    /// height around the middle), as a scan value per channel: what a printer's meter reads, the
+    /// subject more than the corners.
+    pub key: Option<[f32; 3]>,
 }
 
 /// Reads the samples of a `w × h` scan of linear samples (row-major, 0..1 per channel).
@@ -131,13 +139,23 @@ pub fn sample(pixels: &[[f32; 3]], w: usize, h: usize, o: &MeasureOptions) -> Re
     let area = (x1 - x0).saturating_mul(y1 - y0);
     let step = (libm::ceil(libm::sqrt(area as f64 / o.max_samples.max(1) as f64)) as usize).max(1);
     let mut inner = Vec::with_capacity(area / (step * step) + 1);
+    let (cx, cy, sx, sy) = (w as f32 * 0.5, h as f32 * 0.5, w as f32 * 0.3, h as f32 * 0.3);
+    let (mut wsum, mut lsum) = (0.0f64, [0.0f64; 3]);
     for y in (y0..y1).step_by(step) {
         for x in (x0..x1).step_by(step) {
             if let Some(p) = pixels.get(y * w + x) {
-                inner.push(p.map(|v| if v.is_finite() { v.clamp(0.0, 1.0) } else { 0.0 }));
+                let p = p.map(|v| if v.is_finite() { v.clamp(0.0, 1.0) } else { 0.0 });
+                let (dx, dy) = ((x as f32 - cx) / sx, (y as f32 - cy) / sy);
+                let wt = f64::from(libm::expf(-(dx * dx + dy * dy)));
+                wsum += wt;
+                for (acc, v) in lsum.iter_mut().zip(p) {
+                    *acc += wt * f64::from(libm::log2f(v.max(crate::film::MIN_TRANSMITTANCE)));
+                }
+                inner.push(p);
             }
         }
     }
+    let key = (wsum > 0.0).then(|| lsum.map(|l| libm::exp2f((l / wsum) as f32)));
     if inner.is_empty() {
         return Err("no pixels to measure".into());
     }
@@ -151,7 +169,7 @@ pub fn sample(pixels: &[[f32; 3]], w: usize, h: usize, o: &MeasureOptions) -> Re
     } else {
         None
     };
-    Ok(Samples { inner, ring_base })
+    Ok(Samples { inner, ring_base, key })
 }
 
 /// Unexposed film (the rebate) in the strip outside `inner` (x0, x1, y0, y1), looked for block
@@ -359,7 +377,7 @@ pub fn measure_samples(s: &Samples, base: Option<[f32; 3]>, o: &MeasureOptions) 
     }
     let median = quantiles(px, 0.5).ok_or("empty histogram")?;
     let mean = log_mean(px);
-    let mut m = Measurement { base, black, white, balance: [1.0; 3], balance_mean: [1.0; 3], base_from_border: from_border };
+    let mut m = Measurement { base, black, white, balance: [1.0; 3], balance_mean: [1.0; 3], base_from_border: from_border, key: s.key };
     for ch in 0..3 {
         if m.white[ch] >= m.black[ch] {
             return Err("the scan has no tonal range between black and white (a flat image, or the border leaves too little)".into());

@@ -412,7 +412,7 @@ impl Default for Negative {
 
 impl Default for NegativeMeasurement {
     fn default() -> Self {
-        Self { base: [0.0; 3], black: [0.0; 3], white: [0.0; 3], balance: [1.0; 3], balance_mean: [1.0; 3], base_from_border: false }
+        Self { base: [0.0; 3], black: [0.0; 3], white: [0.0; 3], balance: [1.0; 3], balance_mean: [1.0; 3], base_from_border: false, key: None }
     }
 }
 
@@ -473,6 +473,7 @@ impl Negative {
             balance: m.balance.map(|v| fit(v, 0.4, 2.5, 1.0)),
             balance_mean: m.balance_mean.map(|v| fit(v, 0.4, 2.5, 1.0)),
             base_from_border: m.base_from_border,
+            key: m.key.map(unit),
         });
         n
     }
@@ -493,6 +494,10 @@ pub struct NegativeMeasurement {
     pub balance_mean: [f64; 3],
     /// The base came from unexposed film in the border strip.
     pub base_from_border: bool,
+    /// Where a printer meters the frame: its centre-weighted mean density as a scan value per
+    /// channel (on a roll, drawn part of the way to the roll's). Absent in older settings.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub key: Option<[f64; 3]>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

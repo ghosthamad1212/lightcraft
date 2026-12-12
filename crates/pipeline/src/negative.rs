@@ -140,6 +140,7 @@ pub fn params(n: &Negative) -> (Params, Analysis) {
     p.soft_highs = f(n.soft_highs);
     p.soft_lows = f(n.soft_lows);
     let auto = AutoBalance::parse(&n.auto_balance).unwrap_or_default();
+    p.key = n.measured.and_then(|m| m.key).map(f32x3);
     let measured = n.measured.and_then(|m| {
         let m = measurement_of(&m);
         Some((m.analysis(picked)?, auto.balance(m.balance, m.balance_mean)))
@@ -165,6 +166,7 @@ fn measurement_of(m: &NegativeMeasurement) -> Measurement {
         balance: f32x3(m.balance),
         balance_mean: f32x3(m.balance_mean),
         base_from_border: m.base_from_border,
+        key: m.key.map(f32x3),
     }
 }
 
@@ -293,6 +295,7 @@ pub fn stored(m: &Measurement) -> NegativeMeasurement {
         balance: d(m.balance),
         balance_mean: d(m.balance_mean),
         base_from_border: m.base_from_border,
+        key: m.key.map(d),
     }
 }
 
@@ -440,13 +443,17 @@ mod tests {
         s.negative.advanced = true;
         s.negative.base = Some(scan_colour(img.data[0]));
         apply(&mut img, &s);
-        assert!(img.data[0].iter().all(|v| v.abs() < 1e-3), "{:?}", img.data[0]);
+        // (the print's black: the paper's maximum density, a little above 0, and neutral)
+        let b = img.data[0];
+        assert!(b.iter().all(|v| (0.0..0.02).contains(v)) && (b[0] - b[1]).abs() < 1e-3 && (b[1] - b[2]).abs() < 1e-3, "{b:?}");
         // The same base ignored by the Simple panel: the preset's base is not this scan's.
         let mut simple = scan(w, h);
         s.negative.advanced = false;
         apply(&mut simple, &s);
-        let gap = simple.data[0].iter().zip(img.data[0]).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
-        assert!(gap > 1e-4, "{:?} {:?}", simple.data[0], img.data[0]);
+        // (compared over the frame: at the base both print near the paper's black, whose shoulder
+        // flattens differences)
+        let gap = simple.data.iter().zip(&img.data).flat_map(|(a, b)| (0..3).map(move |c| (a[c] - b[c]).abs())).fold(0.0, f32::max);
+        assert!(gap > 1e-2, "the Simple panel used the picked base: {gap}");
         let mid = scan(w, h).data[h / 2 * w + w / 2];
         let mut inner = scan(w, h);
         s.negative.advanced = true;
@@ -607,6 +614,7 @@ mod tests {
                 balance: [f64::INFINITY; 3],
                 balance_mean: [f64::NAN, -1.0, 1e300],
                 base_from_border: true,
+                key: Some([f64::NAN, -1.0, 1e300]),
             }),
             presat: Some(f64::NAN),
             auto_balance: "blend".into(),

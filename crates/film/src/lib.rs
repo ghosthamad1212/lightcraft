@@ -137,6 +137,10 @@ pub struct Params {
     /// derived from a base alone ([`Analysis::from_base`]); a measured range makes it irrelevant.
     /// A preset sets it to its [`Preset::scan_gamma`].
     pub film_gamma: [f32; 3],
+    /// Where a printer meters the frame, as a scan value per channel in the converter's encoding
+    /// ([`Measurement::key`]): [`Tone::Paper`] prints it as a mid-tone. `None` places a key
+    /// a little below the middle of the levels.
+    pub key: Option<[f32; 3]>,
 }
 
 impl Default for Params {
@@ -175,6 +179,7 @@ impl Default for Params {
             lows_range: 30.0,
             monochrome: false,
             film_gamma: [NEGATIVE_GAMMA; 3],
+            key: None,
         }
     }
 }
@@ -207,8 +212,11 @@ pub struct Converter {
     /// [`color::encode_pow_knee`] of each `gamma`.
     knee: [f32; 3],
     curve: tone::Curve,
-    /// The paper's curve, for [`Tone::Paper`].
-    paper: Option<print::Paper>,
+    /// The print, for [`Tone::Paper`]: replaces the encoding gamma and lifts the clip at white.
+    print: Option<print::Print>,
+    /// Where the points clip the linear positive: 1, or [`LEVELS_CAP`] for a print, whose paper
+    /// takes highlights into white on its own.
+    ceiling: f32,
     toning: look::Toning,
 }
 
@@ -221,12 +229,14 @@ impl Converter {
         let scale = gain / (libm::exp2f(stops) - 1.0);
         let mut factor = [0.0; 3];
         let mut exponent = [0.0; 3];
+        let mut scene = 0.0;
         for ch in 0..3 {
             // Stops between the black and white points; the base-only default is RANGE_STOPS.
             let black = if a.black[ch].is_finite() { a.black[ch].max(1.0) } else { 1.0 };
             let white = if a.white[ch].is_finite() { a.white[ch] } else { 0.0 };
             let range = libm::log2f(white) - libm::log2f(black);
             let range = if range.is_finite() && range > 1e-3 { range } else { RANGE_STOPS };
+            scene += range / 3.0;
             // 2^(u · S) = (E / black)^(S / range) = base^(S/(γ range)) · black^(−S/range) · t^(−S/(γ range)).
             let e = stops / (NEGATIVE_GAMMA * range);
             exponent[ch] = e;
@@ -254,6 +264,21 @@ impl Converter {
             gamma[ch] = brightness * finite(balance[ch], 1.0).clamp(0.4, 2.5);
             knee[ch] = color::encode_pow_knee(gamma[ch]);
         }
+        // The print's key in levelled density: the metered scan value through the levels and the
+        // balance, without the exposure and brightness, which move the print away from it.
+        let print = (p.tone == Tone::Paper).then(|| {
+            let key = p.key.map(|k| {
+                let mut u = 0.0;
+                for ch in 0..3 {
+                    let e = film::exposure_encoded(k[ch], enc, factor[ch], exponent[ch]);
+                    let q = ((e - 1.0) * scale / gain).clamp(0.0, LEVELS_CAP);
+                    let g = finite(balance[ch], 1.0).clamp(0.4, 2.5) * p.tone.gamma();
+                    u += libm::log2f(1.0 + libm::powf(q, g) * (libm::exp2f(stops) - 1.0)) / stops;
+                }
+                u / 3.0
+            });
+            print::Print::new(key.unwrap_or(DEFAULT_KEY), stops, scene)
+        });
         Self {
             enc,
             factor,
@@ -267,7 +292,8 @@ impl Converter {
             gamma,
             knee,
             curve: tone::Curve::new(p),
-            paper: (p.tone == Tone::Paper).then(print::Paper::standard),
+            ceiling: if print.is_some() { LEVELS_CAP } else { 1.0 },
+            print,
             toning: look::Toning::new(p),
         }
     }
@@ -318,7 +344,7 @@ impl Converter {
         ((e - 1.0) * self.scale).clamp(0.0, LEVELS_CAP)
     }
 
-    /// The white and black points on a linear positive, clamped to 0..1.
+    /// The white and black points on a linear positive, clamped to 0..1 (to the ceiling).
     fn points(&self, v: f32) -> f32 {
         let mut x = v * self.white_gain;
         if self.black_point > 0.0 {
@@ -326,7 +352,7 @@ impl Converter {
         } else if self.black_point < 0.0 {
             x = (x + self.black_point) / (1.0 + self.black_point);
         }
-        x.clamp(0.0, 1.0)
+        x.clamp(0.0, self.ceiling)
     }
 
     /// The colour stage, monochrome and the points on a levelled positive.
@@ -336,7 +362,7 @@ impl Converter {
             p = [color::luminance(p).max(0.0); 3];
         }
         for (v, g) in p.iter_mut().zip(self.post_gain) {
-            *v = (self.points(*v) * g).clamp(0.0, 1.0);
+            *v = (self.points(*v) * g).clamp(0.0, self.ceiling);
         }
         p
     }
@@ -354,10 +380,16 @@ impl Converter {
     /// Channel `ch` of a linear positive (after the points) as the sRGB-encoded sample before
     /// toning: brightness (a gamma) and the tone curve, which act in sRGB-encoded space.
     fn encoded(&self, p: f32, ch: usize) -> f32 {
-        if let Some(paper) = &self.paper {
-            return self.curve.apply(color::srgb_encode(paper.apply(libm::powf(p.max(0.0), self.gamma[ch]))));
-        }
         self.curve.apply(color::srgb_encode_pow(p, self.gamma[ch], self.knee[ch]))
+    }
+
+    /// A levelled positive (after the points, unclipped) printed: brightness and balance, the
+    /// paper, then the tone curve, the toning and the host's encoding. The paper mixes the
+    /// channels (tone and colour apart), so it has no per-channel table.
+    fn printed(&self, print: &print::Print, p: [f32; 3]) -> [f32; 3] {
+        let q = [0, 1, 2].map(|ch| libm::powf(p[ch].max(0.0), self.gamma[ch]));
+        let y = print.apply(q);
+        self.finished(y.map(|v| self.curve.apply(color::srgb_encode(v))))
     }
 
     /// The toning and the host's encoding on an sRGB-encoded positive.
@@ -373,7 +405,10 @@ impl Converter {
     /// encoding, 0..1: the exact path, two `powf` per channel.
     pub fn convert(&self, neg: [f32; 3]) -> [f32; 3] {
         let p = self.positive(neg);
-        if self.enc == Encoding::Linear && self.curve.is_identity() && self.toning.is_identity && self.paper.is_none() {
+        if let Some(print) = &self.print {
+            return self.printed(print, p);
+        }
+        if self.enc == Encoding::Linear && self.curve.is_identity() && self.toning.is_identity {
             // Encoding and decoding again would cancel: a gamma on the linear value.
             return [libm::powf(p[0], self.gamma[0]), libm::powf(p[1], self.gamma[1]), libm::powf(p[2], self.gamma[2])];
         }
@@ -448,6 +483,9 @@ impl Converter {
             };
         }
         p = self.graded(p);
+        if let Some(print) = &self.print {
+            return self.printed(print, p);
+        }
         let mut out = [0.0f32; 3];
         for (ch, (o, (table, v))) in out.iter_mut().zip(t.output.iter().zip(p)).enumerate() {
             *o = if v < EXACT_BELOW { self.output_entry(v, ch, t.folded) } else { lookup(table, v) };
@@ -455,6 +493,10 @@ impl Converter {
         if t.folded { out } else { self.finished(out) }
     }
 }
+
+/// The print's key, in levelled density, when the frame was not metered: a little below the
+/// middle, where the mean density of an ordinary scene sits between its black and white points.
+const DEFAULT_KEY: f32 = 0.4;
 
 /// Entries per channel in [`Tables`].
 pub const TABLE_SIZE: usize = 2048;
