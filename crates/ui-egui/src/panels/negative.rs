@@ -81,7 +81,7 @@ const LOOKS: [(&str, &str); 7] = [
 const WBS: [(&str, &str); 4] = [("as_is", "As Shot"), ("warm", "Warm"), ("cool", "Cool"), ("tungsten_film", "Tungsten Film")];
 
 fn padded(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
-    egui::Frame::NONE.inner_margin(egui::Margin { left: 24, right: 22, top: 6, bottom: 6 }).show(ui, add);
+    egui::Frame::NONE.inner_margin(egui::Margin { left: 16, right: 16, top: 3, bottom: 3 }).show(ui, add);
 }
 
 /// Runs `develop.negative` with `p`, telling the user when it fails.
@@ -94,27 +94,115 @@ fn set(app: &mut LightcraftApp, ui: &egui::Ui, p: Value) {
 /// A labelled dropdown of `options` (value, label) plus "From Preset" (the empty value) when
 /// `from_preset` names what the preset uses; picking one sets `key`.
 fn choice(app: &mut LightcraftApp, ui: &mut egui::Ui, key: &str, label: &str, current: &str, options: &[(&str, &str)], from_preset: Option<&str>) {
-    let t = Tokens::get(ui.ctx());
     let shown = match (current, from_preset) {
         ("", Some(p)) => format!("{} ({})", crate::i18n::tr("From Preset"), crate::i18n::tr(p)),
         (v, _) => crate::i18n::tr(options.iter().find(|(k, _)| *k == v).map_or("From Preset", |(_, l)| *l)).to_string(),
     };
-    padded(ui, |ui| {
-        ui.horizontal(|ui| {
-            ui.label(egui::RichText::new(crate::i18n::tr(label)).font(t.font(13.0)).color(t.text_dim));
-            let r = crate::widgets::dropdown(ui, &format!("negative-{key}"), &shown, t.font(14.0), t.text_label);
-            egui::Popup::menu(&r).show(|ui| {
-                if from_preset.is_some() && ui.selectable_label(current.is_empty(), crate::i18n::tr("From Preset")).clicked() {
-                    set(app, ui, json!({ key: "" }));
-                }
-                for (value, name) in options {
-                    if ui.selectable_label(current == *value, crate::i18n::tr(name)).clicked() {
-                        set(app, ui, json!({ key: value }));
-                    }
-                }
-            });
-        });
+    let r = flat_dropdown(ui, &format!("negative-{key}"), label, &shown);
+    egui::Popup::menu(&r).show(|ui| {
+        if from_preset.is_some() && ui.selectable_label(current.is_empty(), crate::i18n::tr("From Preset")).clicked() {
+            set(app, ui, json!({ key: "" }));
+        }
+        for (value, name) in options {
+            if ui.selectable_label(current == *value, crate::i18n::tr(name)).clicked() {
+                // (a profile, look or white balance applies in the Advanced mode)
+                set(app, ui, json!({ key: value, "advanced": true }));
+            }
+        }
     });
+}
+
+/// The width of the panel's label column, which right-aligns captions as the slider rows do.
+const LABEL_COLUMN: f32 = 96.0;
+
+/// A caption in the label column, right-aligned, then whatever `add` lays out after it.
+fn labelled_row<R>(ui: &mut egui::Ui, label: &str, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    let t = Tokens::get(ui.ctx());
+    egui::Frame::NONE
+        .inner_margin(egui::Margin { left: 16, right: 16, top: 2, bottom: 2 })
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                let (r, _) = ui.allocate_exact_size(vec2(LABEL_COLUMN, 22.0), Sense::hover());
+                let g = egui::WidgetText::from(egui::RichText::new(crate::i18n::tr(label)).font(t.font(12.0))).into_galley(
+                    ui,
+                    Some(egui::TextWrapMode::Truncate),
+                    LABEL_COLUMN - 10.0,
+                    egui::TextStyle::Body,
+                );
+                ui.painter().galley(egui::pos2(r.right() - 10.0 - g.size().x, r.center().y - g.size().y / 2.0), g, t.text_dim);
+                add(ui)
+            })
+            .inner
+        })
+        .inner
+}
+
+/// A flat filled dropdown box in a labelled row (`button:{id}`), its menu opened with
+/// `egui::Popup::menu` on the returned response.
+fn flat_dropdown(ui: &mut egui::Ui, id: &str, label: &str, shown: &str) -> egui::Response {
+    labelled_row(ui, label, |ui| {
+        let t = Tokens::get(ui.ctx());
+        let (_, r) = ui.allocate_space(vec2(ui.available_width(), 22.0));
+        let resp = crate::widgets::HitArea::new(format!("{}: {shown}", crate::i18n::tr(label)), ui.scope_id().with(("flat-dropdown", id)))
+            .widget(format!("button:{id}"))
+            .show_at(ui, r);
+        let p = ui.painter();
+        p.rect_filled(r, 0.0, if resp.response.hovered() { t.hover } else { t.field });
+        let g = egui::WidgetText::from(egui::RichText::new(shown).font(t.font(12.0))).into_galley(
+            ui,
+            Some(egui::TextWrapMode::Truncate),
+            r.width() - 26.0,
+            egui::TextStyle::Body,
+        );
+        ui.painter().galley(egui::pos2(r.left() + 8.0, r.center().y - g.size().y / 2.0), g, t.text_label);
+        // a small caret drawn as a triangle
+        let c = egui::pos2(r.right() - 10.0, r.center().y);
+        ui.painter().add(egui::Shape::convex_polygon(
+            vec![c + vec2(-4.0, -2.0), c + vec2(4.0, -2.0), c + vec2(0.0, 3.0)],
+            t.text_dim,
+            egui::Stroke::NONE,
+        ));
+        resp.face_under_ring();
+        resp.response
+    })
+}
+
+/// The panel's two tabs as a row of equal flat cells; says which one was picked (`true`: Crop).
+fn tabs(ui: &mut egui::Ui, crop: bool) -> Option<bool> {
+    let t = Tokens::get(ui.ctx());
+    let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 32.0), Sense::hover());
+    let mut picked = None;
+    for (i, (label, key)) in [("Convert", "convert"), ("Crop", "crop")].into_iter().enumerate() {
+        let w = row.width() / 2.0;
+        let r = egui::Rect::from_min_size(egui::pos2(row.left() + w * i as f32, row.top()), vec2(w, row.height()));
+        let on = crop == (i == 1);
+        let text = crate::i18n::tr(label);
+        let resp = crate::widgets::HitArea::new(text.to_string(), ui.scope_id().with(("negative-tab", key)))
+            .widget(format!("button:negativeTab-{key}"))
+            .selected(on)
+            .show_at(ui, r);
+        let fill = if on {
+            t.inset
+        } else if resp.response.hovered() {
+            t.hover
+        } else {
+            t.chrome
+        };
+        ui.painter().rect_filled(r, 0.0, fill);
+        let g = egui::WidgetText::from(egui::RichText::new(text.to_uppercase()).font(t.semibold(10.5)).extra_letter_spacing(2.0)).into_galley(
+            ui,
+            Some(egui::TextWrapMode::Truncate),
+            r.width() - 8.0,
+            egui::TextStyle::Button,
+        );
+        ui.painter().galley(r.center() - g.size() / 2.0, g, if on { t.text } else { t.text_dim });
+        resp.face_under_ring();
+        if resp.clicked() && !on {
+            picked = Some(i == 1);
+        }
+    }
+    ui.painter().hline(row.x_range(), row.bottom(), egui::Stroke::new(1.0, t.divider));
+    picked
 }
 
 /// The film base / gray point row: a swatch of the picked colour (none: what is used instead),
@@ -209,7 +297,8 @@ fn look_picker(app: &mut LightcraftApp, ui: &mut egui::Ui, n: &lightcraft_develo
         "" => crate::i18n::tr(label_of(&LOOKS, film_look)).to_string(),
         v => crate::i18n::tr(label_of(&LOOKS, v)).to_string(),
     };
-    let r = crate::widgets::dropdown(ui, "negative-look", &shown, t.font(14.0), t.text_dim);
+    let _ = t;
+    let r = flat_dropdown(ui, "negative-look", "Look", &shown);
     egui::Popup::menu(&r).show(|ui| {
         let own = format!("{} ({})", crate::i18n::tr("Film's Own"), crate::i18n::tr(label_of(&LOOKS, film_look)));
         if ui.selectable_label(current.is_empty(), own).clicked() {
@@ -305,13 +394,20 @@ fn flat_button_tip(ui: &mut egui::Ui, widget: &str, label: &str, width: f32, str
         t.text_label
     };
     let p = ui.painter();
-    p.rect(r, 1.0, fill, egui::Stroke::new(1.0, if strong { fill } else { t.button_border }), egui::StrokeKind::Inside);
-    let galley = egui::WidgetText::from(egui::RichText::new(text.to_uppercase()).font(t.semibold(10.5)).extra_letter_spacing(1.4)).into_galley(
-        ui,
-        Some(egui::TextWrapMode::Truncate),
-        r.width() - 6.0,
-        egui::TextStyle::Button,
-    );
+    p.rect_filled(r, 0.0, fill);
+    // spaced capitals, closer together when the cell is narrow
+    let caps = |spacing: f32| {
+        egui::WidgetText::from(egui::RichText::new(text.to_uppercase()).font(t.semibold(10.5)).extra_letter_spacing(spacing)).into_galley(
+            ui,
+            Some(egui::TextWrapMode::Truncate),
+            r.width() - 4.0,
+            egui::TextStyle::Button,
+        )
+    };
+    let mut galley = caps(2.0);
+    if galley.elided {
+        galley = caps(0.6);
+    }
     ui.painter().galley(r.center() - galley.size() / 2.0, galley, ink);
     resp.face_under_ring();
     let clicked = enabled && resp.clicked();
@@ -339,13 +435,18 @@ const BASIC_ADVANCED: [&str; 4] = ["negative.highlights", "negative.shadows", "n
 /// The colour sliders closing the Basic section.
 const BASIC_COLOR: [&str; 2] = ["negative.temp", "negative.tint"];
 
-/// A section title: small, spaced capitals and nothing else.
+/// A section title: small spaced capitals between two hairlines.
 fn section_title(ui: &mut egui::Ui, title: &str) {
     let t = Tokens::get(ui.ctx());
-    ui.add_space(10.0);
-    padded(ui, |ui| {
-        ui.label(egui::RichText::new(crate::i18n::tr(title).to_uppercase()).font(t.semibold(11.5)).color(t.text_dim).extra_letter_spacing(1.2));
-    });
+    ui.add_space(8.0);
+    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 36.0), Sense::hover());
+    let p = ui.painter();
+    p.hline(r.x_range(), r.top(), egui::Stroke::new(1.0, t.divider));
+    p.hline(r.x_range(), r.bottom(), egui::Stroke::new(1.0, t.divider));
+    let galley = egui::WidgetText::from(egui::RichText::new(crate::i18n::tr(title).to_uppercase()).font(t.semibold(11.0)).extra_letter_spacing(2.0))
+        .into_galley(ui, Some(egui::TextWrapMode::Truncate), r.width() - 32.0, egui::TextStyle::Body);
+    ui.painter().galley(egui::pos2(r.left() + 16.0, r.center().y - galley.size().y / 2.0), galley, t.text);
+    ui.add_space(6.0);
 }
 
 /// The scan as it is (the negative, before any conversion) at the top of the panel, with the crop
@@ -407,7 +508,6 @@ const ASPECTS: [(&str, &str); 8] = [
 /// The Crop tab: straighten automatically, the ratio, quarter turns and the straighten angle;
 /// the crop box itself is edited on the photo in Crop & Rotate.
 fn crop_section(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &lightcraft_develop::DevelopSettings) {
-    let t = Tokens::get(ui.ctx());
     let run = |app: &mut LightcraftApp, ui: &egui::Ui, c: &str, p: Value| {
         if let Err(e) = app.run(c, p) {
             app.toast(ui.ctx(), e);
@@ -431,33 +531,26 @@ fn crop_section(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &lightcraft_devel
             })
             .map_or_else(|| format!("{w} × {h}"), |(_, l)| crate::i18n::tr(l).to_string()),
     };
-    padded(ui, |ui| {
-        ui.horizontal(|ui| {
-            ui.label(egui::RichText::new(crate::i18n::tr("Aspect")).font(t.font(13.0)).color(t.text_dim));
-            let r = crate::widgets::dropdown(ui, "negative-aspect", &shown, t.font(14.0), t.text_label);
-            egui::Popup::menu(&r).show(|ui| {
-                for (value, name) in ASPECTS {
-                    if ui.selectable_label(false, crate::i18n::tr(name)).clicked() {
-                        run(app, ui, "crop.aspect", json!({"aspect": value}));
-                    }
-                }
-            });
-        });
+    let r = flat_dropdown(ui, "negative-aspect", "Aspect", &shown);
+    egui::Popup::menu(&r).show(|ui| {
+        for (value, name) in ASPECTS {
+            if ui.selectable_label(false, crate::i18n::tr(name)).clicked() {
+                run(app, ui, "crop.aspect", json!({"aspect": value}));
+            }
+        }
     });
-    padded(ui, |ui| {
-        ui.horizontal(|ui| {
-            ui.label(egui::RichText::new(crate::i18n::tr("Rotate")).font(t.font(13.0)).color(t.text_dim));
-            if flat_button(ui, "negative-rotateLeft", "Left", 0.0, false, true) {
-                run(app, ui, "photo.rotateLeft", json!({}));
-            }
-            if flat_button(ui, "negative-rotateRight", "Right", 0.0, false, true) {
-                run(app, ui, "photo.rotateRight", json!({}));
-            }
-        });
+    labelled_row(ui, "Rotate", |ui| {
+        let w = (ui.available_width() - ui.spacing().item_spacing.x) / 2.0;
+        if flat_button(ui, "negative-rotateLeft", "Left", w, false, true) {
+            run(app, ui, "photo.rotateLeft", json!({}));
+        }
+        if flat_button(ui, "negative-rotateRight", "Right", w, false, true) {
+            run(app, ui, "photo.rotateRight", json!({}));
+        }
     });
     control(app, ui, d, "crop.angle", true);
     padded(ui, |ui| {
-        if flat_button(ui, "negative-cropOnPhoto", "Adjust the Crop on the Photo", 0.0, false, true) {
+        if step_button(ui, "negative-cropOnPhoto", "Crop on the Photo", false, true) {
             run(app, ui, "panel.crop", json!({}));
         }
     });
@@ -520,11 +613,9 @@ pub fn show(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) {
     ui.add_space(10.0);
     let tab_key = egui::Id::unique("negative-tab");
     let crop_tab = ui.ctx().data(|m| m.get_temp::<bool>(tab_key)).unwrap_or(false);
-    padded(ui, |ui| {
-        if let Some(i) = crate::widgets::segmented(ui, "negativeTab", &[("Convert", "convert"), ("Crop", "crop")], Some(usize::from(crop_tab)), 2) {
-            ui.ctx().data_mut(|m| m.insert_temp(tab_key, i == 1));
-        }
-    });
+    if let Some(crop) = tabs(ui, crop_tab) {
+        ui.ctx().data_mut(|m| m.insert_temp(tab_key, crop));
+    }
     if crop_tab {
         crop_section(app, ui, &d);
         action_bar(app, ui, &n, &roll);
@@ -557,21 +648,17 @@ pub fn show(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) {
             ui.label(egui::RichText::new(crate::i18n::tr("Sample Film Border")).font(t.font(13.0)).color(t.text_label));
         });
     });
-    padded(ui, |ui| {
-        ui.horizontal(|ui| {
-            let r = crate::widgets::dropdown(ui, "negative-preset", preset.name, t.font(14.0), t.text_label);
-            egui::Popup::menu(&r).show(|ui| {
-                for p in &PRESETS {
-                    if ui.selectable_label(p.name == preset.name, p.name).clicked() {
-                        set(app, ui, json!({"preset": p.name}));
-                    }
-                }
-            });
-            if n.enabled {
-                look_picker(app, ui, &n, preset.look.name());
+    let r = flat_dropdown(ui, "negative-preset", "Film", preset.name);
+    egui::Popup::menu(&r).show(|ui| {
+        for p in &PRESETS {
+            if ui.selectable_label(p.name == preset.name, p.name).clicked() {
+                set(app, ui, json!({"preset": p.name}));
             }
-        });
+        }
     });
+    if n.enabled {
+        look_picker(app, ui, &n, preset.look.name());
+    }
     border_slider(ui);
     let pending = roll.iter().any(|x| app.session.develop_of(*x).is_none_or(|d| !d.negative.enabled || d.negative.measured.is_none()));
     padded(ui, |ui| {
@@ -581,7 +668,7 @@ pub fn show(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) {
             } else {
                 crate::i18n::tr("Convert {n} Negatives").replace("{n}", &roll.len().to_string())
             };
-            if step_button(ui, "negative-convert", &label, true, true) {
+            if step_button(ui, "negative-convert", &label, false, true) {
                 convert(app, ui, roll.len(), json!({"on": true, "advanced": true, "border": border}));
             }
         } else if step_button(ui, "negative-revert", "Show the Negative", false, true) {

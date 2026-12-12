@@ -142,7 +142,7 @@ impl ThemeKind {
 
     /// Corner radii of controls and of windows and menus: square in Film.
     pub fn radii(self) -> (u8, u8) {
-        if self == ThemeKind::Film { (1, 2) } else { (4, 6) }
+        if self == ThemeKind::Film { (0, 2) } else { (4, 6) }
     }
 
     /// The theme's id (settings value and command suffix).
@@ -255,30 +255,31 @@ impl Tokens {
                 ..base
             },
             ThemeKind::Film => Tokens {
-                chrome: rgb(0x161616),
-                canvas: rgb(0x0b0b0b),
-                grid_bg: rgb(0x0b0b0b),
-                cell: rgb(0x141414),
-                cell_selected: rgb(0x2a2a2a),
-                skeleton: rgb(0x1e1e1e),
-                divider: rgb(0x262626),
-                inset: rgb(0x121212),
-                field: rgb(0x101010),
-                field_border: rgb(0x343434),
-                button: rgb(0x1b1b1b),
-                button_border: rgb(0x3a3a3a),
-                hover: rgb(0x2c2c2c),
-                pressed: rgb(0x343434),
+                chrome: rgb(0x1a1a1a),
+                canvas: rgb(0x0e0e0e),
+                grid_bg: rgb(0x0e0e0e),
+                cell: rgb(0x151515),
+                cell_selected: rgb(0x2e2e2e),
+                skeleton: rgb(0x202020),
+                divider: rgb(0x242424),
+                inset: rgb(0x151515),
+                field: rgb(0x202020),
+                field_border: rgb(0x2a2a2a),
+                button: rgb(0x1e1e1e),
+                button_border: rgb(0x2a2a2a),
+                hover: rgb(0x2a2a2a),
+                pressed: rgb(0x323232),
                 tool_active: rgb(0x262626),
-                text: rgb(0xe6e6e6),
-                text_label: rgb(0xc4c4c4),
-                text_dim: rgb(0x9a9a9a),
-                text_disabled: rgb(0x5a5a5a),
-                icon: rgb(0xb0b0b0),
-                track: rgb(0x4a4a4a),
-                thumb: rgb(0xd0d0d0),
-                thumb_hover: rgb(0xffffff),
+                text: rgb(0xd0d0d0),
+                text_label: rgb(0xa8a8a8),
+                text_dim: rgb(0x8c8c8c),
+                text_disabled: rgb(0x555555),
+                icon: rgb(0xa8a8a8),
+                track: rgb(0x3a3a3a),
+                thumb: rgb(0x9a9a9a),
+                thumb_hover: rgb(0xd0d0d0),
                 accent: rgb(0x4a8fe8),
+                slider_row_h: 24.0,
                 ..base
             },
             ThemeKind::Silver => Tokens {

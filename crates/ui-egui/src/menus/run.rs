@@ -404,6 +404,9 @@ fn ui_commands_1(app: &mut LightcraftApp, ctx: &egui::Context, id: &str, p: &Val
             if app.ui.settings.film_only {
                 app.ui.right = crate::film_mode::panel_for(app.ui.right);
                 app.ui.presets = false;
+                // the film panel's room, and the scan on its own (the filmstrip comes back with View ▸ Filmstrip)
+                app.ui.right_width = crate::state::RIGHT_WIDTH.clamp(app.ui.right_width.max(crate::film_mode::PANEL_WIDTH));
+                app.ui.filmstrip = false;
             }
             Ok(json!({"on": app.ui.settings.film_only}))
         }

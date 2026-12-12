@@ -8,6 +8,9 @@
 
 use crate::state::RightPanel;
 
+/// The right panel's width when film-only mode comes on: room for the film panel's one-line rows.
+pub const PANEL_WIDTH: f32 = 330.0;
+
 /// Menu commands film-only mode leaves out, exactly.
 const HIDDEN: &[&str] = &[
     "panel.edit",
