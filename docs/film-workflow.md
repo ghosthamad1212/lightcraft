@@ -11,7 +11,7 @@ no detail, nothing was assumed about the product.
 | Step in the public workflow | What the guides say | Here |
 |---|---|---|
 | Open the scan | Camera or scanner capture of the negative | Import as any photo |
-| Exclude the border from analysis | A "border buffer" (default about 5 %) keeps holder and sprockets out of the tonal analysis | `develop.negative {border}` (default 8 %, 0 to 45 %); the measurement looks inside the crop |
+| Exclude the border from analysis | A "border buffer" keeps holder, sprockets and light leaks out of the tonal analysis | `develop.negative {border}` (default 15 %, 0 to 45 %; the film base is still searched for in the outer 10 % of that strip, so a wide buffer does not mix picture into it); the measurement looks inside the crop |
 | Film base | The unexposed border is sampled; the orange mask is removed per channel | `lightcraft_film::measure` looks for unexposed film in the strip the border buffer leaves out: flat blocks (judged on cell averages, so sensor noise in a thin channel does not hide them) at least as bright as the thinnest picture just inside them, so light that falls off towards the edges does not hide the rebate; sprocket holes and a dark holder are dropped; with none there, the brightest 0.1 % of the image. `measuredBase` in the result says which. Picker `develop.negativePick {target: base}` overrides; the preset's typical mask colour is the last fallback. `baseFromBorder: false` turns the border search off |
 | Per-channel normalisation | Each channel is levelled between black and white points; white and black clip amounts; a clip method that protects the colour balance | `Analysis` black and white per channel in density space. `whiteClip` / `blackClip` (% of samples, default 0.3). `clipMethod: channel` clips each channel on its own; `shared` ranks samples by overall density and takes the points as the colour of the samples that clip together, so a strongly coloured extreme (blue sky, red brick) does not tint the greys |
 | Pick the film or colour model | Choose the stock or a colour/tone model; pre-saturation before converting | Film presets, `tone` (Lab, Linear, Cinematic), `look` (Neutral, Lab Warm, Lab Cool, Print, Clean), `presat` 1..5 (null = the preset's) |
@@ -63,6 +63,10 @@ brightest picture: blue 0.051 against the rebate's 0.037 (38 % too bright), and 
 blue. Now the base comes from the rebate (0.335, 0.099, 0.037) and the rebate renders near black. Some
 picture areas next to the rebate are still about 10 % brighter in blue than the rebate after the camera
 colour matrix, which a conversion before that matrix would remove.
+
+With the 15 % buffer the same scan still takes its base from the rebate (0.335, 0.099, 0.036; 0.337,
+0.100, 0.035 at 8 %). A synthetic frame with a dense red light leak 12 % in from the edge keeps its
+measurement within 2 % at the 15 % default; at 8 % the leak moves it.
 
 Apart from that scan, none of this is a real scan: the negatives come from the same straight-line film model the converter
 inverts. Nothing here was run on a Mac.

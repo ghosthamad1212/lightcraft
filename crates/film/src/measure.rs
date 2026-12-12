@@ -30,6 +30,9 @@ impl ClipMethod {
     }
 }
 
+/// The deepest the rebate search looks in from each edge, as a fraction of the side.
+const REBATE_DEPTH: f32 = 0.10;
+
 /// How a scan is measured.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct MeasureOptions {
@@ -54,7 +57,7 @@ pub struct MeasureOptions {
 impl Default for MeasureOptions {
     fn default() -> Self {
         Self {
-            border: 0.08,
+            border: 0.15,
             base_clip: 0.001,
             black_clip: 0.003,
             white_clip: 0.003,
@@ -130,7 +133,11 @@ pub fn sample(pixels: &[[f32; 3]], w: usize, h: usize, o: &MeasureOptions) -> Re
     }
     let ring_base = if o.base_from_border && border > 0.0 {
         let bright = quantiles(&inner, 1.0 - o.base_clip.clamp(0.0, 0.5)).ok_or("empty histogram")?;
-        rebate_base(pixels, w, h, (x0, x1, y0, y1), bright)
+        // The rebate lies at the outer edge: search at most the outer tenth, so a wide buffer
+        // does not bring picture into the search.
+        let edge = border.min(REBATE_DEPTH);
+        let (ex, ey) = ((w as f32 * edge) as usize, (h as f32 * edge) as usize);
+        rebate_base(pixels, w, h, (ex, w.saturating_sub(ex), ey, h.saturating_sub(ey)), bright)
     } else {
         None
     };
@@ -149,7 +156,9 @@ pub fn sample(pixels: &[[f32; 3]], w: usize, h: usize, o: &MeasureOptions) -> Re
 fn rebate_base(pixels: &[[f32; 3]], w: usize, h: usize, inner: (usize, usize, usize, usize), bright: [f32; 3]) -> Option<[f32; 3]> {
     let (x0, x1, y0, y1) = inner;
     let strip = x0.min(y0);
-    let bs = (strip / 3).max(4);
+    // blocks sized to the scan, not the strip: a rebate is a few percent of the frame however wide
+    // a strip the buffer leaves out
+    let bs = (w.min(h) / 60).clamp(4, (strip / 3).max(4));
     if strip < 4 || w < 2 * bs || h < 2 * bs {
         return None;
     }
@@ -419,8 +428,8 @@ mod tests {
         assert!(measure(&[[0.5; 3]; 100], 10, 10, &MeasureOptions::default()).is_err(), "flat image");
         let px = scan(40, 30);
         assert!(measure(&px, 40, 30, &MeasureOptions { border: f32::NAN, ..MeasureOptions::default() }).is_ok());
-        // One sample has no range: an error too.
-        assert!(measure(&px, 40, 30, &MeasureOptions { max_samples: 0, ..MeasureOptions::default() }).is_err());
+        // One sample has no range: an error too (this border leaves a 34 x 28 window, one step wide).
+        assert!(measure(&px, 40, 30, &MeasureOptions { max_samples: 0, border: 0.08, ..MeasureOptions::default() }).is_err());
         let nan = vec![[f32::NAN, f32::INFINITY, -1.0]; 100];
         assert!(measure(&nan, 10, 10, &MeasureOptions::default()).is_err());
     }
@@ -445,6 +454,27 @@ mod tests {
             }
         }
         px
+    }
+
+    #[test]
+    fn a_light_leak_at_the_edge_does_not_move_the_default_measurement() {
+        // A frame with a strong red light leak along the left edge, 12 % of the width: on the
+        // negative, dense, and densest in the red-recording layer.
+        let (w, h) = (300, 200);
+        let clean = framed(w, h);
+        let mut leaked = clean.clone();
+        for y in 0..h {
+            for x in 14..36 {
+                leaked[y * w + x] = [0.002, 0.05, 0.08];
+            }
+        }
+        let o = MeasureOptions::default();
+        let (a, b) = (measure(&clean, w, h, &o).unwrap(), measure(&leaked, w, h, &o).unwrap());
+        for ch in 0..3 {
+            for (pa, pb) in [(a.white[ch], b.white[ch]), (a.black[ch], b.black[ch]), (a.balance[ch], b.balance[ch])] {
+                assert!((pa - pb).abs() <= pa.abs() * 0.02, "the leak moved the measurement: {a:?} vs {b:?}");
+            }
+        }
     }
 
     #[test]
