@@ -299,7 +299,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Convert Roll",
             [],
             None,
-            "{ids?: photo ids (default the selection), process?: roll|roll_fixed|frame (default roll: one film base and colour for the roll, each frame's own density range; roll_fixed: one measurement for every frame; frame: each alone), advanced?: bool, preset?: film preset name, tone?, look?: names (\"\" = the preset's), paper?: glossy|lustre (the paper the `paper` tone prints on: lustre has softer blacks; \"\" = glossy), wb?: name (\"\" = As Shot: presets set none), presat?: 1..5 (null = the preset's), autoBalance?: neutral|warm|cool|average|blend|grey_line|off (grey_line fits a straight grey line in density over the frame, or the roll, and measures again), border?: 0..45 (% of each edge the measurement leaves out, default 15), whiteClip?, blackClip?: 0..5 (% of samples clipped, default 0.3 and 1), clipMethod?: channel|shared (shared keeps the colour balance), baseFromBorder?: bool (take the film base from unexposed film in the border strip when there is some; default true)} — convert the frames of one roll together: the active photo's conversion settings (with these choices) go to every frame, measured as `process` says, in one undo step → {changed, process, frames: [{id, measuredBase}]}",
+            "{ids?: photo ids (default the selection), process?: roll|roll_fixed|frame (default roll: one film base and colour for the roll, each frame's own density range; roll_fixed: one measurement for every frame; frame: each alone; frames whose film bases differ in colour are measured as separate films), advanced?: bool, preset?: film preset name, tone?, look?: names (\"\" = the preset's), paper?: glossy|lustre (the paper the `paper` tone prints on: lustre has softer blacks; \"\" = glossy), wb?: name (\"\" = As Shot: presets set none), presat?: 1..5 (null = the preset's), autoBalance?: neutral|warm|cool|average|blend|grey_line|off (grey_line fits a straight grey line in density over the frame, or the roll, and measures again), border?: 0..45 (% of each edge the measurement leaves out, default 15), whiteClip?, blackClip?: 0..5 (% of samples clipped, default 0.3 and 1), clipMethod?: channel|shared (shared keeps the colour balance), baseFromBorder?: bool (take the film base from unexposed film in the border strip when there is some; default true)} — convert the frames of one roll together: the active photo's conversion settings (with these choices) go to every frame, measured as `process` says, in one undo step → {changed, process, frames: [{id, measuredBase, film}]} (film: which film of the selection the frame is on, from 0)",
             has_selection,
             |s, p| {
                 let c = "develop.negativeRoll";
@@ -333,10 +333,11 @@ pub fn specs() -> Vec<CommandSpec> {
                 let measured = roll::measure_roll(&frames, process, &o).map_err(|e| bad(c, e))?;
                 let label = "Convert Roll";
                 let mut report = Vec::with_capacity(ids.len());
+                let films = roll::films(&frames);
                 let ops: Vec<Op> = ids
                     .iter()
-                    .zip(measured.iter().zip(&spaces))
-                    .filter_map(|(id, (m, space))| {
+                    .zip(measured.iter().zip(&spaces).zip(&films))
+                    .filter_map(|(id, ((m, space), film))| {
                         let mut d = (*s.develop_of(*id)?).clone();
                         d.negative = Negative {
                             measured: Some(lightcraft_pipeline::negative::stored(m)),
@@ -344,7 +345,7 @@ pub fn specs() -> Vec<CommandSpec> {
                             roll: if process == roll::Process::Frame { String::new() } else { process.name().to_string() },
                             ..template.clone()
                         };
-                        report.push(json!({"id": id.0, "measuredBase": if m.base_from_border { "border" } else { "image" }}));
+                        report.push(json!({"id": id.0, "measuredBase": if m.base_from_border { "border" } else { "image" }, "film": film}));
                         s.develop_op(*id, d, label)
                     })
                     .collect();
