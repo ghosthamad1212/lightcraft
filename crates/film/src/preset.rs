@@ -57,12 +57,14 @@ pub struct Preset {
 /// stocks' published characteristics and the way they are known to render, and are starting
 /// points to tune against your own scans.
 pub const PRESETS: [Preset; 15] = [
-    // A neutral lab scan: even layer contrast, neutral colour, the lab tone profile.
+    // An optical print: even layer contrast, neutral colour, the negative rendered through a colour
+    // paper's curve. Picked over the lab tone profile on a real roll as the one that feels like
+    // film; the Print look's warmer colour stays a choice (the default keeps greys neutral).
     Preset {
         name: "Standard",
         gamma: [NEGATIVE_GAMMA; 3],
         base: [0.80, 0.52, 0.36],
-        tone: Tone::LabStandard,
+        tone: Tone::Paper,
         look: Look::Neutral,
         presat: 3.0,
         contrast: 0.0,
