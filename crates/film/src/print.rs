@@ -111,15 +111,18 @@ const HIGHLIGHT_COLOUR: f32 = 0.8;
 /// red–green one: a colour negative's blue layer spans more density than the others, so leaving
 /// both at one gain over-saturates yellows and blues.
 const YELLOW_BLUE: f32 = 0.7;
+/// Gain on the red–green difference: below 1, so reds, skin and warm light do not print hotter
+/// than the scene.
+const RED_GREEN: f32 = 0.82;
 /// Yellow added per unit of red–green difference, on the warm and the cool side: the unwanted
 /// absorptions of the dyes, which pull reds and oranges toward magenta and cyans toward blue
 /// unless the print corrects them. Zero on a grey, so greys stay grey.
 const CROSSTALK: (f32, f32) = (0.3, 0.0);
 
-/// The channels after the dye-crosstalk correction, around their mean `m`: red–green kept,
-/// yellow–blue scaled by [`YELLOW_BLUE`] and pushed toward yellow by [`CROSSTALK`].
+/// The channels after the dye-crosstalk correction, around their mean `m`:
+/// red–green scaled by [`RED_GREEN`], yellow–blue scaled by [`YELLOW_BLUE`] and pushed toward yellow by [`CROSSTALK`].
 fn crosstalk(u: [f32; 3], m: f32) -> [f32; 3] {
-    let rg = u[0] - u[1];
+    let rg = (u[0] - u[1]) * RED_GREEN;
     let yb = (u[0] + u[1]) / 2.0 - u[2];
     let yb = yb * YELLOW_BLUE + if rg > 0.0 { rg * CROSSTALK.0 } else { -rg * CROSSTALK.1 };
     [m + yb / 3.0 + rg / 2.0, m + yb / 3.0 - rg / 2.0, m - 2.0 * yb / 3.0]
