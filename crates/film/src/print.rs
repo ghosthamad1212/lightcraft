@@ -31,25 +31,25 @@ const DMIN: f32 = 0.08;
 /// The paper's maximum density.
 const DMAX: f32 = 2.25;
 /// Print density per decade of paper exposure at the middle of the curve.
-const SLOPE: f32 = 2.4;
+const SLOPE: f32 = 2.0;
 /// The print density a metered key prints at: about 12% of paper white. A frame's mean density
 /// is a mean of logs, so it sits below the 18% of an arithmetic mean; printing it at 18% leaves
 /// ordinary frames too light.
-const GREY: f32 = 1.0;
+const GREY: f32 = 1.15;
 /// Paper exposure (log10, relative to the curve's centre) the film base must reach at least: the
 /// deepest shadows print near the paper's black, not as a grey.
 const X_BLACK: f32 = 0.55;
 /// Paper exposure the frame's white point must reach at most: highlights reach paper white.
 const X_WHITE: f32 = -0.75;
-/// The most gain the channels' differences from their mean get, per unit of levelled density
-/// (paper exposure): about what a normally exposed frame's neutral gets. Up to it the colour
-/// follows the neutral, as on paper of one contrast; a thin frame printed harder keeps this, so
-/// it does not print more saturated.
-const COLOUR_MAX: f32 = 2.6;
+/// The most the channels' differences from their mean get, as a print gamma (reflectance against
+/// scene light): about what a normally exposed frame's neutral gets. Up to it the colour follows
+/// the neutral, as on paper of one contrast; a thin frame printed harder keeps this, so it does
+/// not print more saturated.
+const COLOUR_GAMMA: f32 = 1.8;
 /// Bounds on the neutral's gamma (print reflectance against scene light, at the nominal film
 /// gamma) in the mid-tones. A thin frame's subject lies in the film's toe, where the film's own
 /// gamma is far below nominal, so the upper bound is high.
-const GAMMA: (f32, f32) = (1.0, 4.5);
+const GAMMA: (f32, f32) = (1.0, 3.5);
 
 /// The logistic's steepness that gives [`SLOPE`] at the centre.
 fn steepness() -> f32 {
@@ -97,7 +97,7 @@ impl Print {
         // `scene` stops, and the paper turns exposure into density at SLOPE
         let per_gamma = core::f32::consts::LOG10_2 * scene / SLOPE;
         let contrast = ((X_BLACK - x_mid) / key).max((x_mid - X_WHITE) / (1.0 - key)).clamp(GAMMA.0 * per_gamma, GAMMA.1 * per_gamma);
-        Self { stops, span: libm::exp2f(stops) - 1.0, key, contrast, colour: contrast.min(COLOUR_MAX), x_mid }
+        Self { stops, span: libm::exp2f(stops) - 1.0, key, contrast, colour: contrast.min(COLOUR_GAMMA * per_gamma), x_mid }
     }
 
     /// Levelled density (0 at the black point, 1 at the white point, more past it) of a levelled
