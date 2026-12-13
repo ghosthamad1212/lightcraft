@@ -101,6 +101,9 @@ const SHOULDER: f32 = 1.6;
 /// How much darker than mid-grey a key thinner than [`LOW_KEY`] prints, per unit it falls short:
 /// night frames stay night.
 const DARK_SCENE: f32 = 0.3;
+/// On a roll, the thinnest key that is not a dark scene is at most this many times the roll's
+/// key ([`LOW_KEY`] otherwise).
+const ROLL_NIGHT: f32 = 1.4;
 /// Share of the colour gain lost between the key and the white point: highlights desaturate on
 /// their way to paper white.
 const HIGHLIGHT_COLOUR: f32 = 0.8;
@@ -167,15 +170,24 @@ impl Print {
     /// paper's black and the white point into paper white, within bounds.
     ///
     /// `grade` is the key the contrast is chosen for: on a roll the roll's, so every frame prints
-    /// on one paper grade and only its exposure follows its own `key`.
-    pub fn new(key: f32, grade: f32, shadow: f32, stops: f32, surface: Surface) -> Self {
+    /// on one paper grade and only its exposure follows its own `key`; `None` for a single frame.
+    pub fn new(key: f32, grade: Option<f32>, shadow: f32, stops: f32, surface: Surface) -> Self {
         let dmax = surface.dmax();
         let stops = if stops.is_finite() { stops.clamp(1.0, 10.0) } else { crate::DISPLAY_STOPS };
         // A key thinner than LOW_KEY is a dark scene: it prints darker than mid-grey, more so the
         // thinner it is, instead of being lifted to it.
-        let guard = |k: f32| if k < LOW_KEY { LOW_KEY + DARK_SCENE * (LOW_KEY - k) } else { k };
+        // On a roll, a frame is a dark scene only against its own film: a roll shot in dim light
+        // (every frame thin) prints its frames as ordinary exposures.
+        let low = match grade {
+            Some(g) if g.is_finite() => LOW_KEY.min(ROLL_NIGHT * g.max(0.0)),
+            _ => LOW_KEY,
+        };
+        let guard = |k: f32| if k < low { low + DARK_SCENE * (low - k) } else { k };
         let key = if key.is_finite() { guard(key).clamp(0.05, 0.95) } else { 0.4 };
-        let grade = if grade.is_finite() { guard(grade).clamp(0.05, 0.95) } else { key };
+        let grade = match grade {
+            Some(g) if g.is_finite() => guard(g).clamp(0.05, 0.95),
+            _ => key,
+        };
         // the picture's deep shadows, below the key
         let shadow = if shadow.is_finite() { shadow.clamp(0.0, 0.5 * grade) } else { 0.0 };
         let x_mid = x_grey(dmax);
@@ -240,7 +252,7 @@ mod tests {
     #[test]
     fn the_key_prints_as_a_mid_grey_and_a_dark_scene_stays_dark() {
         let at = |key: f32| {
-            let p = Print::new(key, key, 0.0, 3.0, Surface::Glossy);
+            let p = Print::new(key, None, 0.0, 3.0, Surface::Glossy);
             p.apply([(libm::exp2f(key * 3.0) - 1.0) / 7.0; 3])[1]
         };
         for key in [0.4f32, 0.6, 0.85] {
@@ -252,7 +264,7 @@ mod tests {
 
     #[test]
     fn the_deepest_shadows_print_neutral_while_mid_tones_keep_their_colour() {
-        let p = Print::new(0.4, 0.4, 0.0, 3.0, Surface::Glossy);
+        let p = Print::new(0.4, None, 0.0, 3.0, Surface::Glossy);
         let q = |u: f32| (libm::exp2f(u * 3.0) - 1.0) / 7.0;
         let chroma = |u: f32| {
             let y = p.apply([q(u + 0.01), q(u), q(u - 0.01)]);
@@ -264,7 +276,7 @@ mod tests {
 
     #[test]
     fn grey_stays_grey_and_tones_run_from_paper_black_into_white_without_a_clip() {
-        let p = Print::new(0.3, 0.3, 0.0, 3.0, Surface::Glossy);
+        let p = Print::new(0.3, None, 0.0, 3.0, Surface::Glossy);
         let mut last = -1.0;
         let mut steps = Vec::new();
         for i in 0..=60 {
@@ -290,10 +302,22 @@ mod tests {
     }
 
     #[test]
+    fn a_thin_frame_on_a_thin_roll_is_not_printed_as_a_night_scene() {
+        // a café portrait on a roll shot in dim light: its key is thin, but so is the roll's
+        let q = |u: f32| (libm::exp2f(u * 3.0) - 1.0) / 7.0;
+        let alone = Print::new(0.12, None, 0.0, 3.0, Surface::Glossy).apply([q(0.12); 3])[1];
+        let on_roll = Print::new(0.12, Some(0.12), 0.0, 3.0, Surface::Glossy).apply([q(0.12); 3])[1];
+        assert!(on_roll > 2.0 * alone, "{alone} {on_roll}");
+        // a night frame on an ordinary roll stays dark
+        let night = Print::new(0.12, Some(0.3), 0.0, 3.0, Surface::Glossy).apply([q(0.12); 3])[1];
+        assert!(night < 0.5 * on_roll, "{night} {on_roll}");
+    }
+
+    #[test]
     fn a_picture_whose_shadows_sit_above_the_base_still_prints_them_near_black() {
         // a hazy frame: nothing in it is as thin as the base, its darkest 2% at 0.2
         let q = |u: f32| (libm::exp2f(u * 3.0) - 1.0) / 7.0;
-        let (plain, anchored) = (Print::new(0.5, 0.5, 0.0, 3.0, Surface::Glossy), Print::new(0.5, 0.5, 0.2, 3.0, Surface::Glossy));
+        let (plain, anchored) = (Print::new(0.5, None, 0.0, 3.0, Surface::Glossy), Print::new(0.5, None, 0.2, 3.0, Surface::Glossy));
         let (a, b) = (plain.apply([q(0.2); 3])[1], anchored.apply([q(0.2); 3])[1]);
         assert!(b < 0.5 * a, "{a} {b}");
         // the key still prints as the same mid-grey
@@ -303,7 +327,7 @@ mod tests {
     #[test]
     fn a_dark_frame_printed_harder_is_not_printed_more_saturated() {
         // the same colour difference around each frame's key: the thin frame needs more contrast
-        let (thin, dense) = (Print::new(0.36, 0.36, 0.0, 3.0, Surface::Glossy), Print::new(0.4, 0.4, 0.0, 3.0, Surface::Glossy));
+        let (thin, dense) = (Print::new(0.36, None, 0.0, 3.0, Surface::Glossy), Print::new(0.4, None, 0.0, 3.0, Surface::Glossy));
         assert!(thin.contrast > dense.contrast);
         let chroma = |p: &Print, key: f32| {
             let q = |u: f32| (libm::exp2f(u * 3.0) - 1.0) / 7.0;

@@ -289,7 +289,7 @@ impl Converter {
                 (u[0] + u[1] + u[2]) / 3.0
             };
             let key = p.key.map(metered).unwrap_or(DEFAULT_KEY);
-            let print = print::Print::new(key, p.grade.map(metered).unwrap_or(key), p.shadow.map(metered).unwrap_or(0.0), stops, p.surface);
+            let print = print::Print::new(key, p.grade.map(metered), p.shadow.map(metered).unwrap_or(0.0), stops, p.surface);
             // A printer's partial correction toward grey from the frame's own metered colour,
             // when no neutral was picked: the rest of a light's colour stays in the print.
             match (p.key, neutral, p.monochrome) {
