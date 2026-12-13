@@ -144,6 +144,9 @@ pub struct Params {
     /// The key the print's contrast is chosen for ([`Measurement::grade`]): on a roll the roll's,
     /// so every frame prints on one paper grade. `None` chooses it for [`Params::key`].
     pub grade: Option<[f32; 3]>,
+    /// The picture's own deep shadows ([`Measurement::shadow`]), which [`Tone::Paper`] takes into
+    /// the paper's black. `None` takes the black point there.
+    pub shadow: Option<[f32; 3]>,
     /// The paper [`Tone::Paper`] prints on: how deep its black goes.
     pub surface: print::Surface,
 }
@@ -186,6 +189,7 @@ impl Default for Params {
             film_gamma: [NEGATIVE_GAMMA; 3],
             key: None,
             grade: None,
+            shadow: None,
             surface: print::Surface::Glossy,
         }
     }
@@ -236,14 +240,12 @@ impl Converter {
         let scale = gain / (libm::exp2f(stops) - 1.0);
         let mut factor = [0.0; 3];
         let mut exponent = [0.0; 3];
-        let mut scene = 0.0;
         for ch in 0..3 {
             // Stops between the black and white points; the base-only default is RANGE_STOPS.
             let black = if a.black[ch].is_finite() { a.black[ch].max(1.0) } else { 1.0 };
             let white = if a.white[ch].is_finite() { a.white[ch] } else { 0.0 };
             let range = libm::log2f(white) - libm::log2f(black);
             let range = if range.is_finite() && range > 1e-3 { range } else { RANGE_STOPS };
-            scene += range / 3.0;
             // 2^(u · S) = (E / black)^(S / range) = base^(S/(γ range)) · black^(−S/range) · t^(−S/(γ range)).
             let e = stops / (NEGATIVE_GAMMA * range);
             exponent[ch] = e;
@@ -285,7 +287,7 @@ impl Converter {
                 u / 3.0
             };
             let key = p.key.map(metered).unwrap_or(DEFAULT_KEY);
-            print::Print::new(key, p.grade.map(metered).unwrap_or(key), stops, scene, p.surface)
+            print::Print::new(key, p.grade.map(metered).unwrap_or(key), p.shadow.map(metered).unwrap_or(0.0), stops, p.surface)
         });
         Self {
             enc,

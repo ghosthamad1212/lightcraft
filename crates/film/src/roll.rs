@@ -95,6 +95,7 @@ pub fn measure_roll(frames: &[Samples], process: Process, o: &MeasureOptions) ->
         white: [0, 1, 2].map(|ch| m.white[ch] / k[ch]),
         key: m.key.map(|v| [0, 1, 2].map(|ch| v[ch] / k[ch])),
         grade: m.grade.map(|v| [0, 1, 2].map(|ch| v[ch] / k[ch])),
+        shadow: m.shadow.map(|v| [0, 1, 2].map(|ch| v[ch] / k[ch])),
         ..m
     };
     let in_roll = measure_scaled(&scaled, base, process, o)?;
@@ -130,6 +131,7 @@ fn measure_scaled(frames: &[Samples], base: [f32; 3], process: Process, o: &Meas
         base_from_border: frames.iter().any(|f| f.ring_base.is_some()),
         key: roll_key(frames),
         grade: None,
+        shadow: None,
     };
     roll.grade = roll.key;
     if roll.white.iter().zip(roll.black).any(|(w, b)| *w >= b) {
@@ -204,6 +206,7 @@ fn measure_scaled(frames: &[Samples], base: [f32; 3], process: Process, o: &Meas
                         shift(roll.white, m.white, base, slope, follow)
                     },
                     key: blend_key(f.key, roll.key),
+                    shadow: m.shadow,
                     ..roll
                 };
                 // The light is the frame's own: a roll shot under tungsten indoors and sodium lamps

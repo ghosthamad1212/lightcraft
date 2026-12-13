@@ -145,6 +145,7 @@ pub fn params(n: &Negative) -> (Params, Analysis) {
     let auto = AutoBalance::parse(&n.auto_balance).unwrap_or_default();
     p.key = n.measured.and_then(|m| m.key).map(f32x3);
     p.grade = n.measured.and_then(|m| m.grade).map(f32x3);
+    p.shadow = n.measured.and_then(|m| m.shadow).map(f32x3);
     let measured = n.measured.and_then(|m| {
         let m = measurement_of(&m);
         Some((m.analysis(picked)?, auto.balance(m.balance, m.balance_mean)))
@@ -172,6 +173,7 @@ fn measurement_of(m: &NegativeMeasurement) -> Measurement {
         base_from_border: m.base_from_border,
         key: m.key.map(f32x3),
         grade: m.grade.map(f32x3),
+        shadow: m.shadow.map(f32x3),
     }
 }
 
@@ -302,6 +304,7 @@ pub fn stored(m: &Measurement) -> NegativeMeasurement {
         base_from_border: m.base_from_border,
         key: m.key.map(d),
         grade: m.grade.map(d),
+        shadow: m.shadow.map(d),
     }
 }
 
@@ -640,6 +643,7 @@ mod tests {
                 base_from_border: true,
                 key: Some([f64::NAN, -1.0, 1e300]),
                 grade: Some([1e300, f64::NAN, -1.0]),
+                shadow: Some([-1.0, 1e300, f64::NAN]),
             }),
             presat: Some(f64::NAN),
             auto_balance: "blend".into(),

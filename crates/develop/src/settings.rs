@@ -425,6 +425,7 @@ impl Default for NegativeMeasurement {
             base_from_border: false,
             key: None,
             grade: None,
+            shadow: None,
         }
     }
 }
@@ -488,6 +489,7 @@ impl Negative {
             base_from_border: m.base_from_border,
             key: m.key.map(unit),
             grade: m.grade.map(unit),
+            shadow: m.shadow.map(unit),
         });
         n
     }
@@ -516,6 +518,9 @@ pub struct NegativeMeasurement {
     /// paper grade. Absent for a frame measured alone.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub grade: Option<[f64; 3]>,
+    /// The picture's own deep shadows, which the print takes into the paper's black.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub shadow: Option<[f64; 3]>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

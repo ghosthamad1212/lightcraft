@@ -103,7 +103,14 @@ pub struct Measurement {
     /// on a roll the roll's key, so every frame prints on one grade and only its exposure follows
     /// its own key. `None` for a frame measured alone: its own key.
     pub grade: Option<[f32; 3]>,
+    /// The picture's own deep shadows, per channel: the scan value [`SHADOW_SHARE`] of the
+    /// picture is thinner than. The print takes them into the paper's black, as a printer sets
+    /// the exposure time so the darkest detail prints black. `None` when not measured.
+    pub shadow: Option<[f32; 3]>,
 }
+
+/// The share of the picture the print takes into the paper's black.
+pub const SHADOW_SHARE: f32 = 0.02;
 
 impl Measurement {
     /// The levels of this measurement for linear samples; with a `base` picked from the border,
@@ -381,7 +388,17 @@ pub fn measure_samples(s: &Samples, base: Option<[f32; 3]>, o: &MeasureOptions) 
     }
     let median = quantiles(px, 0.5).ok_or("empty histogram")?;
     let mean = log_mean(px);
-    let mut m = Measurement { base, black, white, balance: [1.0; 3], balance_mean: [1.0; 3], base_from_border: from_border, key: s.key, grade: None };
+    let mut m = Measurement {
+        base,
+        black,
+        white,
+        balance: [1.0; 3],
+        balance_mean: [1.0; 3],
+        base_from_border: from_border,
+        key: s.key,
+        grade: None,
+        shadow: quantiles(px, 1.0 - SHADOW_SHARE),
+    };
     for ch in 0..3 {
         if m.white[ch] >= m.black[ch] {
             return Err("the scan has no tonal range between black and white (a flat image, or the border leaves too little)".into());
