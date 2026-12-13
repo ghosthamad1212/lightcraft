@@ -276,18 +276,30 @@ impl Converter {
         // The print's key in levelled density: the metered scan value through the levels and the
         // balance, without the exposure and brightness, which move the print away from it.
         let print = (p.tone == Tone::Paper).then(|| {
-            let metered = |k: [f32; 3]| {
-                let mut u = 0.0;
-                for ch in 0..3 {
+            let levels = |k: [f32; 3]| {
+                [0, 1, 2].map(|ch| {
                     let e = film::exposure_encoded(k[ch], enc, factor[ch], exponent[ch]);
                     let q = ((e - 1.0) * scale / gain).clamp(0.0, LEVELS_CAP);
                     let g = finite(balance[ch], 1.0).clamp(0.4, 2.5) * p.tone.gamma();
-                    u += libm::log2f(1.0 + libm::powf(q, g) * (libm::exp2f(stops) - 1.0)) / stops;
-                }
-                u / 3.0
+                    libm::log2f(1.0 + libm::powf(q, g) * (libm::exp2f(stops) - 1.0)) / stops
+                })
+            };
+            let metered = |k: [f32; 3]| {
+                let u = levels(k);
+                (u[0] + u[1] + u[2]) / 3.0
             };
             let key = p.key.map(metered).unwrap_or(DEFAULT_KEY);
-            print::Print::new(key, p.grade.map(metered).unwrap_or(key), p.shadow.map(metered).unwrap_or(0.0), stops, p.surface)
+            let print = print::Print::new(key, p.grade.map(metered).unwrap_or(key), p.shadow.map(metered).unwrap_or(0.0), stops, p.surface);
+            // A printer's partial correction toward grey from the frame's own metered colour,
+            // when no neutral was picked: the rest of a light's colour stays in the print.
+            match (p.key, neutral, p.monochrome) {
+                (Some(k), None, false) => {
+                    let u = levels(k);
+                    let m = (u[0] + u[1] + u[2]) / 3.0;
+                    print.filtered(u.map(|v| -METER_BALANCE * (v - m)))
+                }
+                _ => print,
+            }
         });
         Self {
             enc,
@@ -503,6 +515,10 @@ impl Converter {
         if t.folded { out } else { self.finished(out) }
     }
 }
+
+/// Share of the metered key's colour the print corrects toward grey, on top of the levels'
+/// balance.
+const METER_BALANCE: f32 = 0.15;
 
 /// The print's key, in levelled density, when the frame was not metered: a little below the
 /// middle, where the mean density of an ordinary scene sits between its black and white points.

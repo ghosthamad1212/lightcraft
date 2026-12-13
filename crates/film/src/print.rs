@@ -82,7 +82,7 @@ const X_WHITE: f32 = -1.1;
 const LOW_KEY: f32 = 0.35;
 /// Levelled density over which the colour differences fade out toward the black point: the three
 /// layers of a print converge into the paper's black, which is neutral.
-const SHADOW: f32 = 0.15;
+const SHADOW: f32 = 0.03;
 /// The most gain the channels' differences from their mean get, per unit of levelled density:
 /// a little more than a normally exposed frame's neutral gets. Up to it the colour follows the
 /// neutral, as on paper of one contrast; a thin frame printed harder keeps this, so it does not
@@ -94,6 +94,33 @@ const CONTRAST: (f32, f32) = (1.0, 6.0);
 /// more gently than shadows deepen, as on paper whose toe is long, so lamps and bright walls keep
 /// tone and colour instead of burning to white.
 const HIGHLIGHTS: f32 = 0.4;
+
+/// How the highlight contrast grows toward the white point: above 1 the tones just above the key
+/// stay close to it and the white point is reached late, so bright walls and skin hold tone.
+const SHOULDER: f32 = 1.6;
+/// How much darker than mid-grey a key thinner than [`LOW_KEY`] prints, per unit it falls short:
+/// night frames stay night.
+const DARK_SCENE: f32 = 0.3;
+/// Share of the colour gain lost between the key and the white point: highlights desaturate on
+/// their way to paper white.
+const HIGHLIGHT_COLOUR: f32 = 0.8;
+/// Gain on the yellow–blue difference (the blue layer against the other two) relative to the
+/// red–green one: a colour negative's blue layer spans more density than the others, so leaving
+/// both at one gain over-saturates yellows and blues.
+const YELLOW_BLUE: f32 = 0.7;
+/// Yellow added per unit of red–green difference, on the warm and the cool side: the unwanted
+/// absorptions of the dyes, which pull reds and oranges toward magenta and cyans toward blue
+/// unless the print corrects them. Zero on a grey, so greys stay grey.
+const CROSSTALK: (f32, f32) = (0.3, 0.0);
+
+/// The channels after the dye-crosstalk correction, around their mean `m`: red–green kept,
+/// yellow–blue scaled by [`YELLOW_BLUE`] and pushed toward yellow by [`CROSSTALK`].
+fn crosstalk(u: [f32; 3], m: f32) -> [f32; 3] {
+    let rg = u[0] - u[1];
+    let yb = (u[0] + u[1]) / 2.0 - u[2];
+    let yb = yb * YELLOW_BLUE + if rg > 0.0 { rg * CROSSTALK.0 } else { -rg * CROSSTALK.1 };
+    [m + yb / 3.0 + rg / 2.0, m + yb / 3.0 - rg / 2.0, m - 2.0 * yb / 3.0]
+}
 
 /// The logistic's steepness that gives [`SLOPE`] at the centre on a paper of maximum `dmax`.
 fn steepness(dmax: f32) -> f32 {
@@ -128,6 +155,10 @@ pub struct Print {
     colour: f32,
     x_mid: f32,
     dmax: f32,
+    /// Per-channel offset in levelled density: the printer's colour filtration.
+    filtration: [f32; 3],
+    /// Levelled density from the key to the white point (where the highlight contrast is set).
+    top: f32,
 }
 
 impl Print {
@@ -140,15 +171,35 @@ impl Print {
     pub fn new(key: f32, grade: f32, shadow: f32, stops: f32, surface: Surface) -> Self {
         let dmax = surface.dmax();
         let stops = if stops.is_finite() { stops.clamp(1.0, 10.0) } else { crate::DISPLAY_STOPS };
-        let key = if key.is_finite() { key.clamp(LOW_KEY, 0.95) } else { 0.4 };
-        let grade = if grade.is_finite() { grade.clamp(LOW_KEY, 0.95) } else { key };
+        // A key thinner than LOW_KEY is a dark scene: it prints darker than mid-grey, more so the
+        // thinner it is, instead of being lifted to it.
+        let guard = |k: f32| if k < LOW_KEY { LOW_KEY + DARK_SCENE * (LOW_KEY - k) } else { k };
+        let key = if key.is_finite() { guard(key).clamp(0.05, 0.95) } else { 0.4 };
+        let grade = if grade.is_finite() { guard(grade).clamp(0.05, 0.95) } else { key };
         // the picture's deep shadows, below the key
         let shadow = if shadow.is_finite() { shadow.clamp(0.0, 0.5 * grade) } else { 0.0 };
         let x_mid = x_grey(dmax);
         let contrast = ((X_BLACK - x_mid) / (grade - shadow)).clamp(CONTRAST.0, CONTRAST.1);
         // the white point still reaches paper white, however gently the highlights roll off
         let highlights = (HIGHLIGHTS * contrast).max((x_mid - X_WHITE) / (1.0 - grade));
-        Self { stops, span: libm::exp2f(stops) - 1.0, key, contrast, highlights, colour: contrast.min(COLOUR_MAX), x_mid, dmax }
+        Self {
+            stops,
+            span: libm::exp2f(stops) - 1.0,
+            key,
+            contrast,
+            highlights,
+            colour: contrast.min(COLOUR_MAX),
+            x_mid,
+            dmax,
+            filtration: [0.0; 3],
+            top: 1.0 - grade,
+        }
+    }
+
+    /// The same print with a colour filtration: per channel, levelled density added before the
+    /// paper (positive prints that channel lighter).
+    pub fn filtered(self, filtration: [f32; 3]) -> Self {
+        Self { filtration: filtration.map(|f| if f.is_finite() { f.clamp(-0.3, 0.3) } else { 0.0 }), ..self }
     }
 
     /// Levelled density (0 at the black point, 1 at the white point, more past it) of a levelled
@@ -162,12 +213,17 @@ impl Print {
     /// The print of a levelled linear positive (per channel, 1 = the white point, unclipped) as
     /// linear reflectance, 1 = paper white.
     pub fn apply(&self, q: [f32; 3]) -> [f32; 3] {
-        let u = [0, 1, 2].map(|ch| self.density(q[ch]));
+        let u = [0, 1, 2].map(|ch| self.density(q[ch]) + self.filtration[ch]);
         let m = (u[0] + u[1] + u[2]) / 3.0;
-        let colour = self.colour * (m / SHADOW).clamp(0.0, 1.0);
+        // colour fades into the paper's black and, partly, into its white
+        let fade = (m / SHADOW).clamp(0.0, 1.0) * (1.0 - HIGHLIGHT_COLOUR * ((m - self.key) / self.top).clamp(0.0, 1.0));
+        let colour = self.colour * fade;
+        let u = crosstalk(u, m);
         u.map(|d| {
             let dm = m - self.key;
-            let x = self.x_mid - if dm > 0.0 { self.highlights } else { self.contrast } * dm - colour * (d - m);
+            let x = self.x_mid
+                - if dm > 0.0 { self.highlights * libm::powf(dm / self.top, SHOULDER) * self.top } else { self.contrast * dm }
+                - colour * (d - m);
             libm::powf(10.0, -(paper(x, self.dmax) - DMIN)).clamp(0.0, 1.0)
         })
     }
@@ -195,14 +251,15 @@ mod tests {
     }
 
     #[test]
-    fn shadows_print_neutral_while_mid_tones_keep_their_colour() {
+    fn the_deepest_shadows_print_neutral_while_mid_tones_keep_their_colour() {
         let p = Print::new(0.4, 0.4, 0.0, 3.0, Surface::Glossy);
         let q = |u: f32| (libm::exp2f(u * 3.0) - 1.0) / 7.0;
         let chroma = |u: f32| {
-            let y = p.apply([q(u + 0.03), q(u), q(u - 0.03)]);
+            let y = p.apply([q(u + 0.01), q(u), q(u - 0.01)]);
             (y[0] - y[2]) / lum(y)
         };
-        assert!(chroma(0.04) < 0.5 * chroma(0.4), "{} {}", chroma(0.04), chroma(0.4));
+        // the three layers converge into the paper's black, close to the base
+        assert!(chroma(0.01) < 0.5 * chroma(0.4), "{} {}", chroma(0.01), chroma(0.4));
     }
 
     #[test]
