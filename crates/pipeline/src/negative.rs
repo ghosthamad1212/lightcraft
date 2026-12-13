@@ -113,6 +113,9 @@ pub fn params(n: &Negative) -> (Params, Analysis) {
         if let Some(wb) = WbPreset::parse(&n.wb) {
             p.wb = wb;
         }
+        if let Some(s) = lightcraft_film::print::Surface::parse(&n.paper) {
+            p.surface = s;
+        }
         p.lights = f(n.highlights);
         p.darks = f(n.shadows);
         p.whites = f(n.whites);
@@ -141,6 +144,7 @@ pub fn params(n: &Negative) -> (Params, Analysis) {
     p.soft_lows = f(n.soft_lows);
     let auto = AutoBalance::parse(&n.auto_balance).unwrap_or_default();
     p.key = n.measured.and_then(|m| m.key).map(f32x3);
+    p.grade = n.measured.and_then(|m| m.grade).map(f32x3);
     let measured = n.measured.and_then(|m| {
         let m = measurement_of(&m);
         Some((m.analysis(picked)?, auto.balance(m.balance, m.balance_mean)))
@@ -167,6 +171,7 @@ fn measurement_of(m: &NegativeMeasurement) -> Measurement {
         balance_mean: f32x3(m.balance_mean),
         base_from_border: m.base_from_border,
         key: m.key.map(f32x3),
+        grade: m.grade.map(f32x3),
     }
 }
 
@@ -296,6 +301,7 @@ pub fn stored(m: &Measurement) -> NegativeMeasurement {
         balance_mean: d(m.balance_mean),
         base_from_border: m.base_from_border,
         key: m.key.map(d),
+        grade: m.grade.map(d),
     }
 }
 
@@ -432,6 +438,23 @@ mod tests {
             assert!((mid[a] - mid[b]).abs() < 0.03, "a grey scene stays grey: {mid:?}");
         }
         assert!(img.data.iter().flatten().all(|v| v.is_finite()));
+    }
+
+    #[test]
+    fn a_lustre_paper_prints_softer_blacks_than_a_glossy_one() {
+        let (w, h) = (60, 40);
+        let darkest = |paper: &str| {
+            let mut img = scan(w, h);
+            let mut s = DevelopSettings::default();
+            s.negative.enabled = true;
+            s.negative.advanced = true;
+            s.negative.base = Some(scan_colour(img.data[0]));
+            s.negative.paper = paper.into();
+            apply(&mut img, &s);
+            img.data.iter().map(|p| p[1]).fold(f32::INFINITY, f32::min)
+        };
+        let (glossy, lustre) = (darkest(""), darkest("lustre"));
+        assert!(lustre > 1.5 * glossy && lustre < 0.05, "glossy {glossy}, lustre {lustre}");
     }
 
     #[test]
@@ -603,6 +626,7 @@ mod tests {
             glow: f64::NAN,
             wb: "nope".into(),
             look: "nope".into(),
+            paper: "nope".into(),
             base: Some([f64::NAN, -1.0, 1e30]),
             gray: Some([f64::NAN, 0.0, 9.0]),
             gray2: Some([0.5, f64::INFINITY, -1.0]),
@@ -615,6 +639,7 @@ mod tests {
                 balance_mean: [f64::NAN, -1.0, 1e300],
                 base_from_border: true,
                 key: Some([f64::NAN, -1.0, 1e300]),
+                grade: Some([1e300, f64::NAN, -1.0]),
             }),
             presat: Some(f64::NAN),
             auto_balance: "blend".into(),

@@ -141,6 +141,11 @@ pub struct Params {
     /// ([`Measurement::key`]): [`Tone::Paper`] prints it as a mid-tone. `None` places a key
     /// a little below the middle of the levels.
     pub key: Option<[f32; 3]>,
+    /// The key the print's contrast is chosen for ([`Measurement::grade`]): on a roll the roll's,
+    /// so every frame prints on one paper grade. `None` chooses it for [`Params::key`].
+    pub grade: Option<[f32; 3]>,
+    /// The paper [`Tone::Paper`] prints on: how deep its black goes.
+    pub surface: print::Surface,
 }
 
 impl Default for Params {
@@ -180,6 +185,8 @@ impl Default for Params {
             monochrome: false,
             film_gamma: [NEGATIVE_GAMMA; 3],
             key: None,
+            grade: None,
+            surface: print::Surface::Glossy,
         }
     }
 }
@@ -267,7 +274,7 @@ impl Converter {
         // The print's key in levelled density: the metered scan value through the levels and the
         // balance, without the exposure and brightness, which move the print away from it.
         let print = (p.tone == Tone::Paper).then(|| {
-            let key = p.key.map(|k| {
+            let metered = |k: [f32; 3]| {
                 let mut u = 0.0;
                 for ch in 0..3 {
                     let e = film::exposure_encoded(k[ch], enc, factor[ch], exponent[ch]);
@@ -276,8 +283,9 @@ impl Converter {
                     u += libm::log2f(1.0 + libm::powf(q, g) * (libm::exp2f(stops) - 1.0)) / stops;
                 }
                 u / 3.0
-            });
-            print::Print::new(key.unwrap_or(DEFAULT_KEY), stops, scene)
+            };
+            let key = p.key.map(metered).unwrap_or(DEFAULT_KEY);
+            print::Print::new(key, p.grade.map(metered).unwrap_or(key), stops, scene, p.surface)
         });
         Self {
             enc,
@@ -804,6 +812,30 @@ mod tests {
         let c = Converter::new(&Analysis::manual([f32::NAN, 0.0, f32::INFINITY]), &Params::default(), Encoding::Srgb, Some([f32::NAN; 3]));
         let out = c.convert([f32::NAN, -1.0, 2.0]);
         assert!(out.iter().all(|v| v.is_finite() && (0.0..=1.0).contains(v)), "{out:?}");
+    }
+
+    #[test]
+    fn a_neutral_pair_makes_both_greys_grey_on_the_paper_print_too() {
+        // The print mixes the channels (tone and colour apart), so the pair's per-channel slopes
+        // must still reach it: a shadow grey and a light grey both print grey.
+        let gamma = [0.5, 0.6, 0.75];
+        let neg = |s: f32| {
+            let e = 1.0 + s * (libm::exp2f(RANGE_STOPS) - 1.0);
+            [0, 1, 2].map(|ch| Encoding::Srgb.encode(film::transmittance_at(e, BASE[ch], gamma[ch])))
+        };
+        let a = Analysis::manual(BASE);
+        let spread = |c: [f32; 3]| {
+            let l = c.map(|v| libm::log2f(v.max(1e-3)));
+            (l[0] - l[1]).abs().max((l[1] - l[2]).abs()).max((l[0] - l[2]).abs())
+        };
+        let p = Params { tone: Tone::Paper, ..Params::default() };
+        let (light, dark) = (neg(0.5), neg(0.05));
+        let one = Converter::new(&a, &p, Encoding::Srgb, Some(light));
+        let pair = Converter::with_neutral_pair(&a, &p, Encoding::Srgb, light, dark);
+        assert!(spread(one.convert(dark)) > 0.2, "one spot leaves the shadow cast: {:?}", one.convert(dark));
+        for s in [0.05, 0.15, 0.5] {
+            assert!(spread(pair.convert(neg(s))) < 0.08, "{s}: {:?}", pair.convert(neg(s)));
+        }
     }
 
     #[test]

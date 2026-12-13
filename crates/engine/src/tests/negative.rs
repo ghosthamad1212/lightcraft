@@ -44,6 +44,7 @@ fn bad_arguments_are_errors() {
         json!({"preset": 3}),
         json!({"tone": "spicy"}),
         json!({"look": 1}),
+        json!({"paper": "velvet"}),
         json!({"border": 90}),
         json!({"border": "x"}),
     ] {

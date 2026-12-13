@@ -24,12 +24,40 @@
 //!   not chase a frame's exposure.
 //!
 //! The curve is a generic chromogenic paper from textbook shapes (paper white density 0.08, a
-//! maximum about 2.2 above it, a mid-tone slope of 2.4 per decade of exposure), not any product.
+//! maximum about 2.2 above it on a glossy surface and less on a lustre one, a mid-tone slope of 2
+//! per decade of exposure), not any product.
 
 /// Density of the paper white.
 const DMIN: f32 = 0.08;
-/// The paper's maximum density.
-const DMAX: f32 = 2.25;
+
+/// The paper's surface, which sets how deep its black goes: a glossy surface reflects little
+/// stray light from its blacks, a lustre (pearl) surface scatters some, so its blacks are softer.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Surface {
+    #[default]
+    Glossy,
+    Lustre,
+}
+
+impl Surface {
+    pub const ALL: [(Surface, &'static str); 2] = [(Surface::Glossy, "glossy"), (Surface::Lustre, "lustre")];
+
+    pub fn parse(s: &str) -> Option<Self> {
+        Self::ALL.iter().find(|(_, name)| *name == s).map(|(t, _)| *t)
+    }
+
+    pub fn name(self) -> &'static str {
+        Self::ALL.iter().find(|(t, _)| *t == self).map_or("glossy", |(_, name)| name)
+    }
+
+    /// The paper's maximum density.
+    fn dmax(self) -> f32 {
+        match self {
+            Self::Glossy => 2.25,
+            Self::Lustre => 1.9,
+        }
+    }
+}
 /// Print density per decade of paper exposure at the middle of the curve.
 const SLOPE: f32 = 2.0;
 /// The print density a metered key prints at: about 12% of paper white. A frame's mean density
@@ -41,30 +69,30 @@ const GREY: f32 = 1.15;
 const X_BLACK: f32 = 0.55;
 /// Paper exposure the frame's white point must reach at most: highlights reach paper white.
 const X_WHITE: f32 = -0.75;
-/// The most the channels' differences from their mean get, as a print gamma (reflectance against
-/// scene light): about what a normally exposed frame's neutral gets. Up to it the colour follows
-/// the neutral, as on paper of one contrast; a thin frame printed harder keeps this, so it does
-/// not print more saturated.
-const COLOUR_GAMMA: f32 = 1.8;
+/// The most gain the channels' differences from their mean get, per unit of levelled density:
+/// a little more than a normally exposed frame's neutral gets. Up to it the colour follows the
+/// neutral, as on paper of one contrast; a thin frame printed harder keeps this, so it does not
+/// print more saturated.
+const COLOUR_MAX: f32 = 1.6;
 /// Bounds on the neutral's gamma (print reflectance against scene light, at the nominal film
 /// gamma) in the mid-tones. A thin frame's subject lies in the film's toe, where the film's own
 /// gamma is far below nominal, so the upper bound is high.
-const GAMMA: (f32, f32) = (1.0, 3.5);
+const GAMMA: (f32, f32) = (1.5, 3.5);
 
-/// The logistic's steepness that gives [`SLOPE`] at the centre.
-fn steepness() -> f32 {
-    4.0 * SLOPE / (DMAX - DMIN)
+/// The logistic's steepness that gives [`SLOPE`] at the centre on a paper of maximum `dmax`.
+fn steepness(dmax: f32) -> f32 {
+    4.0 * SLOPE / (dmax - DMIN)
 }
 
 /// Print density at paper exposure `x` (log10, relative to the curve's centre).
-fn paper(x: f32) -> f32 {
-    DMIN + (DMAX - DMIN) / (1.0 + libm::expf(-steepness() * x))
+fn paper(x: f32, dmax: f32) -> f32 {
+    DMIN + (dmax - DMIN) / (1.0 + libm::expf(-steepness(dmax) * x))
 }
 
 /// The paper exposure at which the curve gives [`GREY`].
-fn x_grey() -> f32 {
-    let f = (GREY - DMIN) / (DMAX - DMIN);
-    libm::logf(f / (1.0 - f)) / steepness()
+fn x_grey(dmax: f32) -> f32 {
+    let f = (GREY - DMIN) / (dmax - DMIN);
+    libm::logf(f / (1.0 - f)) / steepness(dmax)
 }
 
 /// A print of one frame: where its key sits and how hard it is printed.
@@ -81,6 +109,7 @@ pub struct Print {
     /// Gain on the channels' differences from their mean.
     colour: f32,
     x_mid: f32,
+    dmax: f32,
 }
 
 impl Print {
@@ -88,16 +117,21 @@ impl Print {
     /// mid-tone. `stops` is the levels' display range, `scene` the scene's stops between the
     /// black and white points. The contrast is the least that takes the black point into the
     /// paper's black and the white point into paper white, within bounds on the print's gamma.
-    pub fn new(key: f32, stops: f32, scene: f32) -> Self {
+    ///
+    /// `grade` is the key the contrast is chosen for: on a roll the roll's, so every frame prints
+    /// on one paper grade and only its exposure follows its own `key`.
+    pub fn new(key: f32, grade: f32, stops: f32, scene: f32, surface: Surface) -> Self {
+        let dmax = surface.dmax();
         let stops = if stops.is_finite() { stops.clamp(1.0, 10.0) } else { crate::DISPLAY_STOPS };
         let scene = if scene.is_finite() { scene.clamp(2.0, 16.0) } else { crate::RANGE_STOPS };
         let key = if key.is_finite() { key.clamp(0.05, 0.95) } else { 0.4 };
-        let x_mid = x_grey();
+        let grade = if grade.is_finite() { grade.clamp(0.05, 0.95) } else { key };
+        let x_mid = x_grey(dmax);
         // paper exposure per unit of levelled density that gives a print gamma `g`: one unit is
         // `scene` stops, and the paper turns exposure into density at SLOPE
         let per_gamma = core::f32::consts::LOG10_2 * scene / SLOPE;
-        let contrast = ((X_BLACK - x_mid) / key).max((x_mid - X_WHITE) / (1.0 - key)).clamp(GAMMA.0 * per_gamma, GAMMA.1 * per_gamma);
-        Self { stops, span: libm::exp2f(stops) - 1.0, key, contrast, colour: contrast.min(COLOUR_GAMMA * per_gamma), x_mid }
+        let contrast = ((X_BLACK - x_mid) / grade).max((x_mid - X_WHITE) / (1.0 - grade)).clamp(GAMMA.0 * per_gamma, GAMMA.1 * per_gamma);
+        Self { stops, span: libm::exp2f(stops) - 1.0, key, contrast, colour: contrast.min(COLOUR_MAX), x_mid, dmax }
     }
 
     /// Levelled density (0 at the black point, 1 at the white point, more past it) of a levelled
@@ -115,7 +149,7 @@ impl Print {
         let m = (u[0] + u[1] + u[2]) / 3.0;
         u.map(|d| {
             let x = self.x_mid - self.contrast * (m - self.key) - self.colour * (d - m);
-            libm::powf(10.0, -(paper(x) - DMIN)).clamp(0.0, 1.0)
+            libm::powf(10.0, -(paper(x, self.dmax) - DMIN)).clamp(0.0, 1.0)
         })
     }
 }
@@ -132,7 +166,7 @@ mod tests {
     fn the_key_prints_as_a_mid_grey_whatever_its_density() {
         // a thin frame (key near the black point) and a dense one both print their key mid-grey
         for key in [0.1f32, 0.3, 0.6, 0.85] {
-            let p = Print::new(key, 3.0, 7.0);
+            let p = Print::new(key, key, 3.0, 7.0, Surface::Glossy);
             let q = (libm::exp2f(key * 3.0) - 1.0) / 7.0;
             let y = p.apply([q; 3])[1];
             assert!(y > 0.08 && y < 0.2, "{key}: {y}");
@@ -141,7 +175,7 @@ mod tests {
 
     #[test]
     fn grey_stays_grey_and_tones_run_from_paper_black_into_white_without_a_clip() {
-        let p = Print::new(0.3, 3.0, 7.0);
+        let p = Print::new(0.3, 0.3, 3.0, 7.0, Surface::Glossy);
         let mut last = -1.0;
         let mut steps = Vec::new();
         for i in 0..=60 {
@@ -169,7 +203,7 @@ mod tests {
     #[test]
     fn a_dark_frame_printed_harder_is_not_printed_more_saturated() {
         // the same colour difference around each frame's key: the thin frame needs more contrast
-        let (thin, dense) = (Print::new(0.1, 3.0, 7.0), Print::new(0.2, 3.0, 7.0));
+        let (thin, dense) = (Print::new(0.1, 0.1, 3.0, 7.0, Surface::Glossy), Print::new(0.2, 0.2, 3.0, 7.0, Surface::Glossy));
         assert!(thin.contrast > dense.contrast);
         let chroma = |p: &Print, key: f32| {
             let q = |u: f32| (libm::exp2f(u * 3.0) - 1.0) / 7.0;

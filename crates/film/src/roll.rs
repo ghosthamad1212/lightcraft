@@ -94,6 +94,7 @@ pub fn measure_roll(frames: &[Samples], process: Process, o: &MeasureOptions) ->
         black: [0, 1, 2].map(|ch| m.black[ch] / k[ch]),
         white: [0, 1, 2].map(|ch| m.white[ch] / k[ch]),
         key: m.key.map(|v| [0, 1, 2].map(|ch| v[ch] / k[ch])),
+        grade: m.grade.map(|v| [0, 1, 2].map(|ch| v[ch] / k[ch])),
         ..m
     };
     let in_roll = measure_scaled(&scaled, base, process, o)?;
@@ -128,7 +129,9 @@ fn measure_scaled(frames: &[Samples], base: [f32; 3], process: Process, o: &Meas
         balance_mean: [1.0; 3],
         base_from_border: frames.iter().any(|f| f.ring_base.is_some()),
         key: roll_key(frames),
+        grade: None,
     };
+    roll.grade = roll.key;
     if roll.white.iter().zip(roll.black).any(|(w, b)| *w >= b) {
         return Err("the roll has no tonal range between black and white".into());
     }

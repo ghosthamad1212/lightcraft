@@ -287,6 +287,9 @@ pub struct Negative {
     pub tone: String,
     /// Advanced: the colour model (`lightcraft_film::Look` names); empty is the preset's.
     pub look: String,
+    /// Advanced: the paper surface the paper print uses (`lightcraft_film::print::Surface`
+    /// names: glossy, lustre); empty is glossy.
+    pub paper: String,
     /// Advanced: a white-balance preset (`lightcraft_film::WbPreset` names); empty is As Shot.
     pub wb: String,
     pub highlights: f64,
@@ -371,6 +374,7 @@ impl Default for Negative {
             saturation: 0.0,
             tone: String::new(),
             look: String::new(),
+            paper: String::new(),
             wb: String::new(),
             highlights: 0.0,
             shadows: 0.0,
@@ -412,7 +416,16 @@ impl Default for Negative {
 
 impl Default for NegativeMeasurement {
     fn default() -> Self {
-        Self { base: [0.0; 3], black: [0.0; 3], white: [0.0; 3], balance: [1.0; 3], balance_mean: [1.0; 3], base_from_border: false, key: None }
+        Self {
+            base: [0.0; 3],
+            black: [0.0; 3],
+            white: [0.0; 3],
+            balance: [1.0; 3],
+            balance_mean: [1.0; 3],
+            base_from_border: false,
+            key: None,
+            grade: None,
+        }
     }
 }
 
@@ -474,6 +487,7 @@ impl Negative {
             balance_mean: m.balance_mean.map(|v| fit(v, 0.4, 2.5, 1.0)),
             base_from_border: m.base_from_border,
             key: m.key.map(unit),
+            grade: m.grade.map(unit),
         });
         n
     }
@@ -498,6 +512,10 @@ pub struct NegativeMeasurement {
     /// channel (on a roll, drawn part of the way to the roll's). Absent in older settings.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub key: Option<[f64; 3]>,
+    /// The key the print's contrast is chosen for: on a roll the roll's, so the roll prints on one
+    /// paper grade. Absent for a frame measured alone.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub grade: Option<[f64; 3]>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

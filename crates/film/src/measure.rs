@@ -99,6 +99,10 @@ pub struct Measurement {
     /// channel ([`Samples::key`]); on a roll, drawn part of the way to the roll's. The print
     /// ([`crate::Tone::Paper`]) places it at a mid-tone. `None` when not measured.
     pub key: Option<[f32; 3]>,
+    /// The key the print's contrast (its paper grade) is chosen for, as a scan value per channel:
+    /// on a roll the roll's key, so every frame prints on one grade and only its exposure follows
+    /// its own key. `None` for a frame measured alone: its own key.
+    pub grade: Option<[f32; 3]>,
 }
 
 impl Measurement {
@@ -377,7 +381,7 @@ pub fn measure_samples(s: &Samples, base: Option<[f32; 3]>, o: &MeasureOptions) 
     }
     let median = quantiles(px, 0.5).ok_or("empty histogram")?;
     let mean = log_mean(px);
-    let mut m = Measurement { base, black, white, balance: [1.0; 3], balance_mean: [1.0; 3], base_from_border: from_border, key: s.key };
+    let mut m = Measurement { base, black, white, balance: [1.0; 3], balance_mean: [1.0; 3], base_from_border: from_border, key: s.key, grade: None };
     for ch in 0..3 {
         if m.white[ch] >= m.black[ch] {
             return Err("the scan has no tonal range between black and white (a flat image, or the border leaves too little)".into());
