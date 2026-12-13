@@ -80,6 +80,9 @@ const X_WHITE: f32 = -1.1;
 /// dark scene (night, a dim room), not an underexposed day: a printer's correction is limited, so
 /// it prints dark, with light only where the lamps are.
 const LOW_KEY: f32 = 0.35;
+/// The thinnest subject the print still places at the mid-tone, in levelled density: far below
+/// [`LOW_KEY`], since a face found in the frame says the frame is a portrait, not a dark scene.
+const SUBJECT_LOW: f32 = 0.05;
 /// Levelled density over which the colour differences fade out toward the black point: the three
 /// layers of a print converge into the paper's black, which is neutral.
 const SHADOW: f32 = 0.03;
@@ -200,6 +203,28 @@ impl Print {
     /// paper (positive prints that channel lighter).
     pub fn filtered(self, filtration: [f32; 3]) -> Self {
         Self { filtration: filtration.map(|f| if f.is_finite() { f.clamp(-0.3, 0.3) } else { 0.0 }), ..self }
+    }
+
+    /// The same print with its exposure set on the subject (a face) at `key`, levelled density:
+    /// the subject prints as the mid-tone, even when it is thinner than [`LOW_KEY`], as a printer
+    /// corrects a portrait taken in the dark. A subject denser than the frame's key leaves the
+    /// print as it is. The grade is raised where it must be for the
+    /// picture's deep shadows (`shadow`, levelled density) still to reach the paper's black.
+    pub fn subject(self, key: f32, shadow: f32) -> Self {
+        if !key.is_finite() {
+            return self;
+        }
+        let key = key.clamp(SUBJECT_LOW, 0.95);
+        // only a subject thinner than the frame's key moves the print: a lit face in a bright
+        // frame already prints well where the frame meters it
+        if key >= self.key {
+            return self;
+        }
+        let shadow = if shadow.is_finite() { shadow.clamp(0.0, 0.5 * key) } else { 0.0 };
+        let contrast = self.contrast.max((X_BLACK - self.x_mid) / (key - shadow)).clamp(CONTRAST.0, CONTRAST.1);
+        // the highlights keep the frame's own roll-off: lifting a dark subject must not burn the lamps
+        let highlights = 0.5 * (self.x_mid - X_WHITE) / (1.0 - key);
+        Self { key, contrast, highlights, ..self }
     }
 
     /// Levelled density (0 at the black point, 1 at the white point, more past it) of a levelled

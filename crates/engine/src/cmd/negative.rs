@@ -81,6 +81,63 @@ fn samples_of(
     lightcraft_pipeline::negative::samples_in(&framed(src, d), &o, space).map_err(|e| bad(c, e))
 }
 
+/// The smallest face, as a share of the frame's shorter side, that meters a frame: a face in the
+/// crowd behind a landscape is not its subject.
+const SUBJECT_MIN: f32 = 0.06;
+
+/// Where a printer would meter photo `id` converted with `n` (which holds its measurement): the
+/// mean scan value of the faces found in it ([`lightcraft_develop::NegativeMeasurement::subject`]),
+/// weighted by their size. `None` when no face detector is installed or no face is found; the
+/// print then meters the whole frame. The faces are looked for on a quick positive, since a
+/// detector does not know a face on a negative.
+fn subject(s: &mut Session, id: crate::PhotoId, n: &Negative, space: Space) -> Option<[f64; 3]> {
+    let detector = super::face_detect::detector(s).ok()?;
+    let src = s.source_now(id, SCAN).ok()?;
+    let mut d = (*s.develop_of(id)?).clone();
+    d.negative = n.clone();
+    let scan = lightcraft_raster::resample::fit(&framed(&src, &d), 800, 800, lightcraft_raster::resample::Filter::Box);
+    let mut positive = scan.clone();
+    lightcraft_pipeline::negative::apply(&mut positive, &d);
+    // brought to an ordinary brightness first: the frames that need this are the dark ones
+    let lum = |p: &[f32; 3]| (0.2627 * p[0] + 0.678 * p[1] + 0.0593 * p[2]).max(1e-4);
+    let mean = (positive.data.iter().map(|p| f64::from(lum(p)).ln()).sum::<f64>() / positive.data.len().max(1) as f64).exp() as f32;
+    let gain = if mean.is_finite() && mean > 0.0 { (0.18 / mean).clamp(1.0, 64.0) } else { 1.0 };
+    let rgb: Vec<u8> = positive.data.iter().flat_map(|p| p.map(|v| ((v * gain).clamp(0.0, 1.0).powf(1.0 / 2.2) * 255.0).round() as u8)).collect();
+    let faces = detector.detect(&rgb, scan.width, scan.height, &lightcraft_faces::yunet::Options::default()).ok()?;
+    let (w, h) = (scan.width as f32, scan.height as f32);
+    let short = w.min(h);
+    let o = lightcraft_pipeline::negative::film::MeasureOptions {
+        border: 0.0,
+        base_from_border: false,
+        ..lightcraft_pipeline::negative::measure_options(n)
+    };
+    let (mut weight, mut sum) = (0f64, [0f64; 3]);
+    for f in faces {
+        let (fw, fh) = ((f.x1 - f.x0) * w, (f.y1 - f.y0) * h);
+        if !(fw.is_finite() && fh.is_finite()) || fw.min(fh) < SUBJECT_MIN * short {
+            continue;
+        }
+        // the middle of the box: skin, not the hair and background at its edges
+        let cx = (f.x0 + f.x1) * 0.5 * w;
+        let cy = (f.y0 + f.y1) * 0.5 * h;
+        let x0 = (cx - 0.3 * fw).max(0.0) as usize;
+        let y0 = (cy - 0.3 * fh).max(0.0) as usize;
+        let x1 = ((cx + 0.3 * fw) as usize).min(scan.width);
+        let y1 = ((cy + 0.3 * fh) as usize).min(scan.height);
+        if x1 <= x0 + 1 || y1 <= y0 + 1 {
+            continue;
+        }
+        let crop = scan.crop(x0, y0, x1 - x0, y1 - y0);
+        let Some(k) = lightcraft_pipeline::negative::samples_in(&crop, &o, space).ok().and_then(|smp| smp.key) else { continue };
+        let a = f64::from(fw * fh);
+        weight += a;
+        for (acc, v) in sum.iter_mut().zip(k) {
+            *acc += a * f64::from(v.max(1e-6)).ln();
+        }
+    }
+    (weight > 0.0).then(|| sum.map(|v| (v / weight).exp()))
+}
+
 /// Measures one scan alone with the options `n` stores.
 fn measure_one(samples: &lightcraft_pipeline::negative::film::Samples, n: &Negative, c: &str) -> Result<lightcraft_develop::NegativeMeasurement> {
     let o = lightcraft_pipeline::negative::measure_options(n);
@@ -257,7 +314,9 @@ pub fn specs() -> Vec<CommandSpec> {
                 let measuring = remeasure || (on && current.measured.is_none()) || (current.measured.is_some() && choices.remeasures(&current));
                 let measured = if measuring {
                     let (smp, space) = samples(s, id, &next, c)?;
-                    Some((measure_one(&smp, &next, c)?, space))
+                    let mut m = measure_one(&smp, &next, c)?;
+                    m.subject = subject(s, id, &Negative { measured: Some(m), scan_space: space, enabled: true, ..next.clone() }, space);
+                    Some((m, space))
                 } else {
                     None
                 };
@@ -334,18 +393,32 @@ pub fn specs() -> Vec<CommandSpec> {
                 let label = "Convert Roll";
                 let mut report = Vec::with_capacity(ids.len());
                 let films = roll::films(&frames);
+                let mut negatives = Vec::with_capacity(ids.len());
+                for (id, (m, space)) in ids.iter().zip(measured.iter().zip(&spaces)) {
+                    let mut n = Negative {
+                        measured: Some(lightcraft_pipeline::negative::stored(m)),
+                        scan_space: *space,
+                        roll: if process == roll::Process::Frame { String::new() } else { process.name().to_string() },
+                        ..template.clone()
+                    };
+                    let found = subject(s, *id, &n, *space);
+                    if let Some(stored) = n.measured.as_mut() {
+                        stored.subject = found;
+                    }
+                    negatives.push(n);
+                }
                 let ops: Vec<Op> = ids
                     .iter()
-                    .zip(measured.iter().zip(&spaces).zip(&films))
-                    .filter_map(|(id, ((m, space), film))| {
+                    .zip(negatives.into_iter().zip(measured.iter().zip(&films)))
+                    .filter_map(|(id, (negative, (m, film)))| {
                         let mut d = (*s.develop_of(*id)?).clone();
-                        d.negative = Negative {
-                            measured: Some(lightcraft_pipeline::negative::stored(m)),
-                            scan_space: *space,
-                            roll: if process == roll::Process::Frame { String::new() } else { process.name().to_string() },
-                            ..template.clone()
-                        };
-                        report.push(json!({"id": id.0, "measuredBase": if m.base_from_border { "border" } else { "image" }, "film": film}));
+                        d.negative = negative;
+                        report.push(json!({
+                            "id": id.0,
+                            "measuredBase": if m.base_from_border { "border" } else { "image" },
+                            "film": film,
+                            "subject": d.negative.measured.is_some_and(|x| x.subject.is_some()),
+                        }));
                         s.develop_op(*id, d, label)
                     })
                     .collect();

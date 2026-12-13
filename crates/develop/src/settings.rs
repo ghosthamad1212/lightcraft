@@ -426,6 +426,7 @@ impl Default for NegativeMeasurement {
             key: None,
             grade: None,
             shadow: None,
+            subject: None,
         }
     }
 }
@@ -490,6 +491,7 @@ impl Negative {
             key: m.key.map(unit),
             grade: m.grade.map(unit),
             shadow: m.shadow.map(unit),
+            subject: m.subject.map(unit),
         });
         n
     }
@@ -521,6 +523,11 @@ pub struct NegativeMeasurement {
     /// The picture's own deep shadows, which the print takes into the paper's black.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub shadow: Option<[f64; 3]>,
+    /// The frame's subject (the faces in it) as a scan value per channel: where a printer meters
+    /// a portrait, so the face prints as a mid-tone however dark the rest of the frame is.
+    /// Absent when the frame has no face found, or no face detector is installed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub subject: Option<[f64; 3]>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

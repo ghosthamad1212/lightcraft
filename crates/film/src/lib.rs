@@ -147,6 +147,9 @@ pub struct Params {
     /// The picture's own deep shadows ([`Measurement::shadow`]), which [`Tone::Paper`] takes into
     /// the paper's black. `None` takes the black point there.
     pub shadow: Option<[f32; 3]>,
+    /// The frame's subject (its faces), as a scan value per channel: when set, [`Tone::Paper`]
+    /// prints it as the mid-tone in place of [`Params::key`], even in a dark frame.
+    pub subject: Option<[f32; 3]>,
     /// The paper [`Tone::Paper`] prints on: how deep its black goes.
     pub surface: print::Surface,
 }
@@ -190,6 +193,7 @@ impl Default for Params {
             key: None,
             grade: None,
             shadow: None,
+            subject: None,
             surface: print::Surface::Glossy,
         }
     }
@@ -290,6 +294,10 @@ impl Converter {
             };
             let key = p.key.map(metered).unwrap_or(DEFAULT_KEY);
             let print = print::Print::new(key, p.grade.map(metered).unwrap_or(key), p.shadow.map(metered).unwrap_or(0.0), stops, p.surface);
+            let print = match p.subject {
+                Some(s) => print.subject(metered(s), p.shadow.map(metered).unwrap_or(0.0)),
+                None => print,
+            };
             // A printer's partial correction toward grey from the frame's own metered colour,
             // when no neutral was picked: the rest of a light's colour stays in the print.
             match (p.key, neutral, p.monochrome) {
