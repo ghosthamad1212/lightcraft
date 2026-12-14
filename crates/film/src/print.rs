@@ -98,6 +98,10 @@ const HIGHLIGHTS: f32 = 0.4;
 /// How the highlight contrast grows toward the white point: above 1 the tones just above the key
 /// stay close to it and the white point is reached late, so bright walls and skin hold tone.
 const SHOULDER: f32 = 1.6;
+/// The densest key the meter brings down to the mid-tone, in levelled density. A denser frame is a
+/// light scene (white clothes, a sunlit wall filling the frame): a printer's correction is limited,
+/// so it prints lighter than mid-grey instead of turning the whites grey.
+const HIGH_KEY: f32 = 0.55;
 /// How much darker than mid-grey a key thinner than [`LOW_KEY`] prints, per unit it falls short:
 /// night frames stay night.
 const DARK_SCENE: f32 = 0.3;
@@ -185,7 +189,9 @@ impl Print {
             Some(g) if g.is_finite() => LOW_KEY.min(ROLL_NIGHT * g.max(0.0)),
             _ => LOW_KEY,
         };
-        let guard = |k: f32| if k < low { low + DARK_SCENE * (low - k) } else { k };
+        // A key denser than HIGH_KEY is a light scene: it is placed no further down than HIGH_KEY, so
+        // it prints lighter than mid-grey.
+        let guard = |k: f32| if k < low { low + DARK_SCENE * (low - k) } else { k.min(HIGH_KEY) };
         let key = if key.is_finite() { guard(key).clamp(0.05, 0.95) } else { 0.4 };
         let grade = match grade {
             Some(g) if g.is_finite() => guard(g).clamp(0.05, 0.95),
@@ -253,16 +259,19 @@ mod tests {
     }
 
     #[test]
-    fn the_key_prints_as_a_mid_grey_and_a_dark_scene_stays_dark() {
+    fn the_key_prints_as_a_mid_grey_while_dark_and_light_scenes_keep_their_brightness() {
         let at = |key: f32| {
             let p = Print::new(key, None, 0.0, 3.0, Surface::Glossy);
             p.apply([(libm::exp2f(key * 3.0) - 1.0) / 7.0; 3])[1]
         };
-        for key in [0.4f32, 0.6, 0.85] {
+        for key in [0.4f32, 0.5] {
             assert!(at(key) > 0.08 && at(key) < 0.2, "{key}: {}", at(key));
         }
         // a night frame (its mean far below the middle of its range) is not lifted to mid-grey
         assert!(at(0.08) < 0.5 * at(0.4), "{} {}", at(0.08), at(0.4));
+        // a light scene (its mean far above the middle) is not brought down to mid-grey, and
+        // still is not burnt to paper white
+        assert!(at(0.85) > 1.5 * at(0.4) && at(0.85) < 0.8, "{} {}", at(0.85), at(0.4));
     }
 
     #[test]
