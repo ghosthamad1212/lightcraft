@@ -204,6 +204,25 @@ mod in_the_loupe {
         t.size[0].max(t.size[1])
     }
 
+    // Given a photo open for editing (Edit, or Convert Negative) at fit, when it has settled, then
+    // its original is already decoded, so zooming in only renders the window; browsing at fit
+    // decodes no original
+    #[test]
+    fn editing_at_fit_decodes_the_original_before_any_zoom() {
+        for panel in ["edit", "negative"] {
+            let (_fx, mut h, _) = detail();
+            let id = h.app.session.active().expect("a photo is open");
+            assert!(!h.app.session.media.has_source(id, SourceLevel::Full), "browsing at fit needs no original");
+            let r = h.request("ui.set", json!({"right": panel}), T);
+            assert_eq!(r["ok"], true, "{r}");
+            h.settle(SETTLE);
+            assert!(h.app.session.media.has_source(id, SourceLevel::Full), "{panel}: the original is ready before the zoom");
+            h.request("engine.execute", json!({"command": "view.zoom100"}), T);
+            h.settle(SETTLE);
+            assert!(h.app.renderer.textures.contains_key(&Slot::Region), "{panel}: the 1:1 window arrived");
+        }
+    }
+
     // Given a photo larger than the canvas, when I zoom to 1:1, then the whole frame stays about
     // canvas-sized (a drag redoes that, not 24 MP) and the pixels on screen come from a window
     // cut from the photo's own pixels

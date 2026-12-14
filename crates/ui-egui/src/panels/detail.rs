@@ -263,6 +263,7 @@ pub fn show(app: &mut LightcraftApp, ui: &mut egui::Ui) {
     // once it is ready (nothing is committed)
     let hover_key = request_hover(app, &ask, [sw, sh]);
     if !interacting {
+        warm_full_source(app, id, native, !crop_tool);
         prefetch_neighbours(app, id, main_area, ppp, texture_side, !crop_tool);
     }
     // until the loupe has this photo: show its cached render / embedded preview / a thumbnail
@@ -540,6 +541,44 @@ fn prefetch_neighbours(app: &mut LightcraftApp, id: PhotoId, main_area: Rect, pp
         app.renderer.prefetch(n, job, PREFETCH_PRIORITY);
     }
 }
+
+/// While editing, once the open photo is on screen at rest, decode its original at full size in
+/// the background, so that zooming in to 100 % only has to render the window: the decode (about
+/// half the wait for a 24 MP raw) is done while the user looks at the fit view. One small window
+/// render does it: it reads the full-size source, which the engine then keeps for the window
+/// renders. Browsing keeps the fit view's smaller memory use: editing already keeps the next
+/// photos' originals decoded. Convert Negative counts as editing (film-only mode's panel).
+fn warm_full_source(app: &mut LightcraftApp, id: PhotoId, native: [usize; 2], with_crop: bool) {
+    if prep_mode(app) != lightcraft_engine::prep::Mode::Develop && app.ui.right != RightPanel::Negative {
+        return;
+    }
+    let [fw, fh] = native;
+    // only photos whose zoomed view needs more than the preview source level
+    if fw.max(fh) <= lightcraft_engine::SourceLevel::Preview.max_edge() {
+        return;
+    }
+    // only once this photo is on screen and nothing of the loupe's own is waiting
+    if app.renderer.textures.get(&Slot::Main).is_none_or(|t| t.photo != id)
+        || [Slot::Main, Slot::Region, Slot::RegionBefore].iter().any(|s| app.renderer.is_pending(*s))
+        || app.session.media.has_source(id, lightcraft_engine::SourceLevel::Full)
+    {
+        return;
+    }
+    // one grid step from the frame's centre: the smallest window, the source read is the same
+    let step = crate::region::SNAP.min(fw).min(fh);
+    let win = lightcraft_engine::pipeline::PixelWindow { x: (fw - step) / 2, y: (fh - step) / 2, w: step, h: step };
+    let Some(mut job) = app.session.region_job(id, fw, fh, win, with_crop) else { return };
+    job.view_cache = None;
+    if app.renderer.prefetch_asked(WARM_FULL_SLOT, job.key) {
+        return;
+    }
+    app.renderer.prefetch(WARM_FULL_SLOT, job, WARM_FULL_PRIORITY);
+}
+
+/// The slot of [`warm_full_source`]: past the neighbours' [`PREFETCH_SLOTS`].
+const WARM_FULL_SLOT: Slot = Slot::Prefetch(PREFETCH_SLOTS as u8);
+/// Above the neighbours' prefetch: zooming in on the open photo is likelier than stepping on.
+const WARM_FULL_PRIORITY: u32 = PREFETCH_PRIORITY + 1;
 
 /// The render a neighbour is prepared with: its loupe render at the size it will be drawn at.
 fn neighbour_job(
