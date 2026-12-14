@@ -266,7 +266,10 @@ impl Converter {
         let brightness = libm::exp2f(-finite(p.brightness, 0.0).clamp(-50.0, 50.0) / 50.0) * p.tone.gamma();
         // The per-channel balance corrects a colour cast; a monochrome positive has none, and
         // unequal gammas would tint it.
-        let balance = if p.monochrome { [1.0; 3] } else { p.balance };
+        // On the paper print the automatic balance takes out only part of a light's cast: a
+        // printer leaves tungsten warm.
+        let strength = if p.tone == Tone::Paper && neutral.is_none() { PRINT_BALANCE } else { 1.0 };
+        let balance = if p.monochrome { [1.0; 3] } else { p.balance.map(|b| if b.is_finite() && b > 0.0 { libm::powf(b, strength) } else { b }) };
         let mut gamma = [0.0; 3];
         let mut knee = [0.0; 3];
         for ch in 0..3 {
@@ -519,6 +522,10 @@ impl Converter {
 /// Share of the metered key's colour the print corrects toward grey, on top of the levels'
 /// balance.
 const METER_BALANCE: f32 = 0.15;
+
+/// Share of the automatic balance (as an exponent on its per-channel gammas) the paper print
+/// applies when no neutral was picked: the owner's exports keep most of a tungsten light's warmth.
+const PRINT_BALANCE: f32 = 0.6;
 
 /// The print's key, in levelled density, when the frame was not metered: a little below the
 /// middle, where the mean density of an ordinary scene sits between its black and white points.

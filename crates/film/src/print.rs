@@ -66,10 +66,10 @@ impl Surface {
 }
 /// Print density per decade of paper exposure at the middle of the curve.
 const SLOPE: f32 = 2.2;
-/// The print density a metered key prints at: about 10% of paper white. A frame's mean density
+/// The print density a metered key prints at: about 12% of paper white. A frame's mean density
 /// is a mean of logs, so it sits below the 18% of an arithmetic mean; printing it at 18% leaves
 /// ordinary frames too light.
-const GREY: f32 = 1.08;
+const GREY: f32 = 1.0;
 /// Paper exposure (log10, relative to the curve's centre) the film base must reach at least: the
 /// deepest shadows print near the paper's black, not as a grey.
 const X_BLACK: f32 = 0.55;
