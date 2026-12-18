@@ -111,6 +111,15 @@ const ROLL_NIGHT: f32 = 1.4;
 /// Share of the colour gain lost between the key and the white point: highlights desaturate on
 /// their way to paper white.
 const HIGHLIGHT_COLOUR: f32 = 0.8;
+/// Extra colour gain in the shadows, at most this much at the black point: in this model the paper's
+/// shoulder squeezes the layers' differences as density rises, so shadows lose most of their colour,
+/// while the reference renderings keep shadow colour about as strong as the mid-tones' (1.3–3× ours
+/// on every roll). The gain grows with the square of the depth below the key, so mid-tones and the
+/// chart's patches hardly move.
+const SHADOW_COLOUR: f32 = 2.0;
+/// Levelled density below which [`SHADOW_COLOUR`] gives way again: right on the film base the three
+/// layers still converge into the paper's neutral black.
+const SHADOW_COLOUR_FLOOR: f32 = 0.06;
 /// Gain on the yellow–blue difference (the blue layer against the other two) relative to the
 /// red–green one: a colour negative's blue layer spans more density than the others, so leaving
 /// both at one gain over-saturates yellows and blues.
@@ -264,7 +273,9 @@ impl Print {
         let m = (u[0] + u[1] + u[2]) / 3.0;
         // colour fades into the paper's black and, partly, into its white
         let fade = (m / SHADOW).clamp(0.0, 1.0) * (1.0 - HIGHLIGHT_COLOUR * ((m - self.key) / self.top).clamp(0.0, 1.0));
-        let colour = self.colour * fade;
+        let depth = ((self.key - m) / self.key).clamp(0.0, 1.0);
+        let shadow = 1.0 + SHADOW_COLOUR * depth * depth * (m / SHADOW_COLOUR_FLOOR).clamp(0.0, 1.0);
+        let colour = self.colour * fade * shadow;
         let u = crosstalk(u, m, ((THIN_KEY - self.key) / THIN_SPAN).clamp(0.0, 1.0), self.warm);
         u.map(|d| {
             let dm = m - self.key;
@@ -310,6 +321,20 @@ mod tests {
         };
         // the three layers converge into the paper's black, close to the base
         assert!(chroma(0.01) < 0.5 * chroma(0.4), "{} {}", chroma(0.01), chroma(0.4));
+    }
+
+    #[test]
+    fn shadows_below_the_key_keep_their_colour() {
+        // the same density difference between the layers, in the shadows and at the key
+        let p = Print::new(0.4, None, 0.0, 3.0, Surface::Glossy);
+        let q = |u: f32| (libm::exp2f(u * 3.0) - 1.0) / 7.0;
+        let chroma = |u: f32| {
+            let y = p.apply([q(u + 0.01), q(u), q(u - 0.01)]);
+            (y[0] - y[2]) / lum(y)
+        };
+        // relative to their brightness, shadows carry more colour than the key: the paper's shoulder
+        // alone would leave them at about the key's (measured 1.03×, and 1.8× with the shadow gain)
+        assert!(chroma(0.15) > 1.4 * chroma(0.4), "{} {}", chroma(0.15), chroma(0.4));
     }
 
     #[test]
