@@ -115,6 +115,12 @@ const HIGHLIGHT_COLOUR: f32 = 0.8;
 /// red–green one: a colour negative's blue layer spans more density than the others, so leaving
 /// both at one gain over-saturates yellows and blues.
 const YELLOW_BLUE: f32 = 0.7;
+/// More yellow–blue separation for a thin frame, at most this much extra at the thinnest: a thin
+/// negative is printed with more colour in its warm and cool tones, as a printer's hard grade does.
+const DARK_YB: f32 = 0.2;
+/// The key above which a frame is not thin, and the span below it over which it becomes fully thin.
+const THIN_KEY: f32 = 0.4;
+const THIN_SPAN: f32 = 0.2;
 /// Gain on the red–green difference: below 1, so reds, skin and warm light do not print hotter
 /// than the scene.
 const RED_GREEN: f32 = 0.82;
@@ -124,11 +130,12 @@ const RED_GREEN: f32 = 0.82;
 const CROSSTALK: (f32, f32) = (0.3, 0.0);
 
 /// The channels after the dye-crosstalk correction, around their mean `m`:
-/// red–green scaled by [`RED_GREEN`], yellow–blue scaled by [`YELLOW_BLUE`] and pushed toward yellow by [`CROSSTALK`].
-fn crosstalk(u: [f32; 3], m: f32) -> [f32; 3] {
+/// red–green scaled by [`RED_GREEN`], yellow–blue scaled by [`YELLOW_BLUE`] (plus [`DARK_YB`] times `dark`, 0 for an
+/// ordinary frame to 1 for a thin one) and pushed toward yellow by [`CROSSTALK`].
+fn crosstalk(u: [f32; 3], m: f32, dark: f32) -> [f32; 3] {
     let rg = (u[0] - u[1]) * RED_GREEN;
     let yb = (u[0] + u[1]) / 2.0 - u[2];
-    let yb = yb * YELLOW_BLUE + if rg > 0.0 { rg * CROSSTALK.0 } else { -rg * CROSSTALK.1 };
+    let yb = yb * (YELLOW_BLUE + DARK_YB * dark) + if rg > 0.0 { rg * CROSSTALK.0 } else { -rg * CROSSTALK.1 };
     [m + yb / 3.0 + rg / 2.0, m + yb / 3.0 - rg / 2.0, m - 2.0 * yb / 3.0]
 }
 
@@ -239,7 +246,7 @@ impl Print {
         // colour fades into the paper's black and, partly, into its white
         let fade = (m / SHADOW).clamp(0.0, 1.0) * (1.0 - HIGHLIGHT_COLOUR * ((m - self.key) / self.top).clamp(0.0, 1.0));
         let colour = self.colour * fade;
-        let u = crosstalk(u, m);
+        let u = crosstalk(u, m, ((THIN_KEY - self.key) / THIN_SPAN).clamp(0.0, 1.0));
         u.map(|d| {
             let dm = m - self.key;
             let x = self.x_mid
