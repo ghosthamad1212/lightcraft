@@ -229,6 +229,9 @@ pub struct Converter {
     /// takes highlights into white on its own.
     ceiling: f32,
     toning: look::Toning,
+    /// The per-channel gammas are the automatic balance on a paper print (not a picked neutral), so
+    /// [`SHADOW_WARMTH`] applies.
+    auto_balance: bool,
 }
 
 impl Converter {
@@ -322,6 +325,7 @@ impl Converter {
             ceiling: if print.is_some() { LEVELS_CAP } else { 1.0 },
             print,
             toning: look::Toning::new(p),
+            auto_balance: p.tone == Tone::Paper && neutral.is_none() && !p.monochrome,
         }
     }
 
@@ -357,6 +361,7 @@ impl Converter {
         c.gamma = gamma;
         c.knee = gamma.map(color::encode_pow_knee);
         c.post_gain = gain;
+        c.auto_balance = false;
         c
     }
 
@@ -414,7 +419,18 @@ impl Converter {
     /// paper, then the tone curve, the toning and the host's encoding. The paper mixes the
     /// channels (tone and colour apart), so it has no per-channel table.
     fn printed(&self, print: &print::Print, p: [f32; 3]) -> [f32; 3] {
-        let q = [0, 1, 2].map(|ch| libm::powf(p[ch].max(0.0), self.gamma[ch]));
+        let mut q = [0, 1, 2].map(|ch| libm::powf(p[ch].max(0.0), self.gamma[ch]));
+        if self.auto_balance {
+            // Below the key, part of the balance's correction of a warm light is taken back: the
+            // shadows keep some of the light's warmth.
+            let g0 = libm::cbrtf(self.gamma[0] * self.gamma[1] * self.gamma[2]);
+            let d = self.gamma.map(|g| libm::logf(g / g0));
+            let warm = ((d[0] + d[1]) / 2.0 - d[2]).max(0.0) * SHADOW_WARMTH * print.depth_below_key(q);
+            if warm > 0.0 {
+                let ease = [warm / 3.0, warm / 3.0, -2.0 * warm / 3.0];
+                q = [0, 1, 2].map(|ch| libm::powf(p[ch].max(0.0), g0 * libm::expf(d[ch] - ease[ch])));
+            }
+        }
         let y = print.apply(q);
         self.finished(y.map(|v| self.curve.apply(color::srgb_encode(v))))
     }
@@ -525,6 +541,11 @@ impl Converter {
 /// balance.
 const METER_BALANCE: f32 = 0.15;
 
+/// Share of the automatic balance's correction of a warm light (blue gamma below the others') that
+/// is taken back at the black point, growing linearly from none at the key: shadows lit by tungsten
+/// or a warm hall keep some of its warmth, as in the reference renderings, where our shadows came out
+/// bluer by b* 4–9 on the warm-lit rolls. Cool or green casts are corrected in full.
+const SHADOW_WARMTH: f32 = 0.6;
 /// Share of the automatic balance (as an exponent on its per-channel gammas) the paper print
 /// applies when no neutral was picked: the owner's exports keep most of a tungsten light's warmth.
 const PRINT_BALANCE: f32 = 0.6;
