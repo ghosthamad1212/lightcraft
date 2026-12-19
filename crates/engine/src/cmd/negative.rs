@@ -322,11 +322,25 @@ pub fn specs() -> Vec<CommandSpec> {
                 template.enabled = true;
                 template.base = None;
                 template.gray = None;
+                // The frames are measured in the camera's channels under one white balance, the roll's:
+                // the camera's automatic balance moves from frame to frame, the film's base does not.
+                // (a source's info is read right after loading it, while it is the one loaded)
+                let mut sources = Vec::with_capacity(ids.len());
+                let mut infos = Vec::with_capacity(ids.len());
+                for id in &ids {
+                    sources.push(s.source_now(*id, SCAN).map_err(|e| bad(c, e))?);
+                    infos.push(s.source_info(*id));
+                }
+                let wb = lightcraft_pipeline::negative::roll_wb(&infos);
                 let mut frames = Vec::with_capacity(ids.len());
                 let mut spaces = Vec::with_capacity(ids.len());
-                for id in &ids {
-                    let (smp, space) = samples(s, *id, &template, c)?;
-                    frames.push(smp);
+                for ((id, src), info) in ids.iter().zip(&sources).zip(&infos) {
+                    let space = match wb {
+                        Some(wb) => lightcraft_pipeline::negative::scan_space_balanced(info, wb),
+                        None => lightcraft_pipeline::negative::scan_space_of(info),
+                    };
+                    let d = s.develop_of(*id).unwrap_or_default();
+                    frames.push(samples_of(src, &d, &template, space, c)?);
                     spaces.push(space);
                 }
                 let o = lightcraft_pipeline::negative::measure_options(&template);
