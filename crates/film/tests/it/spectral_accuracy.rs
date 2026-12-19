@@ -72,7 +72,7 @@ fn convert(s: &Scan, p: Params, gray_pick: bool) -> Vec<[f64; 3]> {
     let o = MeasureOptions { border: 0.1, ..MeasureOptions::default() };
     let m = measure::measure(&s.px, s.w, s.h, &o).unwrap_or_else(|e| panic!("{e}"));
     let Some(a) = m.analysis(None) else { panic!("no analysis") };
-    let p = Params { balance: m.balance, ..p };
+    let p = Params { balance: m.balance, key: m.key, ..p };
     let neutral = gray_pick.then(|| s.px[s.centres[21]]);
     let c = Converter::new(&a, &p, Encoding::Linear, neutral);
     s.centres.iter().map(|i| c.convert(s.px[*i]).map(f64::from)).collect()

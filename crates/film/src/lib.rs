@@ -137,6 +137,18 @@ pub struct Params {
     /// derived from a base alone ([`Analysis::from_base`]); a measured range makes it irrelevant.
     /// A preset sets it to its [`Preset::scan_gamma`].
     pub film_gamma: [f32; 3],
+    /// Where a printer meters the frame, as a scan value per channel in the converter's encoding
+    /// ([`Measurement::key`]): [`Tone::Paper`] prints it as a mid-tone. `None` places a key
+    /// a little below the middle of the levels.
+    pub key: Option<[f32; 3]>,
+    /// The key the print's contrast is chosen for ([`Measurement::grade`]): on a roll the roll's,
+    /// so every frame prints on one paper grade. `None` chooses it for [`Params::key`].
+    pub grade: Option<[f32; 3]>,
+    /// The picture's own deep shadows ([`Measurement::shadow`]), which [`Tone::Paper`] takes into
+    /// the paper's black. `None` takes the black point there.
+    pub shadow: Option<[f32; 3]>,
+    /// The paper [`Tone::Paper`] prints on: how deep its black goes.
+    pub surface: print::Surface,
 }
 
 impl Default for Params {
@@ -175,6 +187,10 @@ impl Default for Params {
             lows_range: 30.0,
             monochrome: false,
             film_gamma: [NEGATIVE_GAMMA; 3],
+            key: None,
+            grade: None,
+            shadow: None,
+            surface: print::Surface::Glossy,
         }
     }
 }
@@ -207,9 +223,15 @@ pub struct Converter {
     /// [`color::encode_pow_knee`] of each `gamma`.
     knee: [f32; 3],
     curve: tone::Curve,
-    /// The paper's curve, for [`Tone::Paper`].
-    paper: Option<print::Paper>,
+    /// The print, for [`Tone::Paper`]: replaces the encoding gamma and lifts the clip at white.
+    print: Option<print::Print>,
+    /// Where the points clip the linear positive: 1, or [`LEVELS_CAP`] for a print, whose paper
+    /// takes highlights into white on its own.
+    ceiling: f32,
     toning: look::Toning,
+    /// The per-channel gammas are the automatic balance on a paper print (not a picked neutral), so
+    /// [`SHADOW_WARMTH`] applies.
+    auto_balance: bool,
 }
 
 impl Converter {
@@ -247,13 +269,46 @@ impl Converter {
         let brightness = libm::exp2f(-finite(p.brightness, 0.0).clamp(-50.0, 50.0) / 50.0) * p.tone.gamma();
         // The per-channel balance corrects a colour cast; a monochrome positive has none, and
         // unequal gammas would tint it.
-        let balance = if p.monochrome { [1.0; 3] } else { p.balance };
+        // On the paper print the automatic balance takes out only part of a light's cast: a
+        // printer leaves tungsten warm.
+        let strength = if p.tone == Tone::Paper && neutral.is_none() { PRINT_BALANCE } else { 1.0 };
+        let balance = if p.monochrome { [1.0; 3] } else { partial_balance(p.balance, strength) };
         let mut gamma = [0.0; 3];
         let mut knee = [0.0; 3];
         for ch in 0..3 {
             gamma[ch] = brightness * finite(balance[ch], 1.0).clamp(0.4, 2.5);
             knee[ch] = color::encode_pow_knee(gamma[ch]);
         }
+        // The print's key in levelled density: the metered scan value through the levels and the
+        // balance, without the exposure and brightness, which move the print away from it.
+        let print =
+            (p.tone == Tone::Paper).then(|| {
+                let levels = |k: [f32; 3]| {
+                    [0, 1, 2].map(|ch| {
+                        let e = film::exposure_encoded(k[ch], enc, factor[ch], exponent[ch]);
+                        let q = ((e - 1.0) * scale / gain).clamp(0.0, LEVELS_CAP);
+                        let g = finite(balance[ch], 1.0).clamp(0.4, 2.5) * p.tone.gamma();
+                        libm::log2f(1.0 + libm::powf(q, g) * (libm::exp2f(stops) - 1.0)) / stops
+                    })
+                };
+                let metered = |k: [f32; 3]| {
+                    let u = levels(k);
+                    (u[0] + u[1] + u[2]) / 3.0
+                };
+                let key = p.key.map(metered).unwrap_or(DEFAULT_KEY);
+                let print = print::Print::new(key, p.grade.map(metered), p.shadow.map(metered).unwrap_or(0.0), stops, p.surface)
+                    .lit(if p.monochrome { 0.0 } else { p.balance[0] - p.balance[2] });
+                // A printer's partial correction toward grey from the frame's own metered colour,
+                // when no neutral was picked: the rest of a light's colour stays in the print.
+                match (p.key, neutral, p.monochrome) {
+                    (Some(k), None, false) => {
+                        let u = levels(k);
+                        let m = (u[0] + u[1] + u[2]) / 3.0;
+                        print.filtered(u.map(|v| -METER_BALANCE * (v - m)))
+                    }
+                    _ => print,
+                }
+            });
         Self {
             enc,
             factor,
@@ -267,8 +322,10 @@ impl Converter {
             gamma,
             knee,
             curve: tone::Curve::new(p),
-            paper: (p.tone == Tone::Paper).then(print::Paper::standard),
+            ceiling: if print.is_some() { LEVELS_CAP } else { 1.0 },
+            print,
             toning: look::Toning::new(p),
+            auto_balance: p.tone == Tone::Paper && neutral.is_none() && !p.monochrome,
         }
     }
 
@@ -304,6 +361,7 @@ impl Converter {
         c.gamma = gamma;
         c.knee = gamma.map(color::encode_pow_knee);
         c.post_gain = gain;
+        c.auto_balance = false;
         c
     }
 
@@ -318,7 +376,7 @@ impl Converter {
         ((e - 1.0) * self.scale).clamp(0.0, LEVELS_CAP)
     }
 
-    /// The white and black points on a linear positive, clamped to 0..1.
+    /// The white and black points on a linear positive, clamped to 0..1 (to the ceiling).
     fn points(&self, v: f32) -> f32 {
         let mut x = v * self.white_gain;
         if self.black_point > 0.0 {
@@ -326,7 +384,7 @@ impl Converter {
         } else if self.black_point < 0.0 {
             x = (x + self.black_point) / (1.0 + self.black_point);
         }
-        x.clamp(0.0, 1.0)
+        x.clamp(0.0, self.ceiling)
     }
 
     /// The colour stage, monochrome and the points on a levelled positive.
@@ -336,7 +394,7 @@ impl Converter {
             p = [color::luminance(p).max(0.0); 3];
         }
         for (v, g) in p.iter_mut().zip(self.post_gain) {
-            *v = (self.points(*v) * g).clamp(0.0, 1.0);
+            *v = (self.points(*v) * g).clamp(0.0, self.ceiling);
         }
         p
     }
@@ -354,10 +412,27 @@ impl Converter {
     /// Channel `ch` of a linear positive (after the points) as the sRGB-encoded sample before
     /// toning: brightness (a gamma) and the tone curve, which act in sRGB-encoded space.
     fn encoded(&self, p: f32, ch: usize) -> f32 {
-        if let Some(paper) = &self.paper {
-            return self.curve.apply(color::srgb_encode(paper.apply(libm::powf(p.max(0.0), self.gamma[ch]))));
-        }
         self.curve.apply(color::srgb_encode_pow(p, self.gamma[ch], self.knee[ch]))
+    }
+
+    /// A levelled positive (after the points, unclipped) printed: brightness and balance, the
+    /// paper, then the tone curve, the toning and the host's encoding. The paper mixes the
+    /// channels (tone and colour apart), so it has no per-channel table.
+    fn printed(&self, print: &print::Print, p: [f32; 3]) -> [f32; 3] {
+        let mut q = [0, 1, 2].map(|ch| libm::powf(p[ch].max(0.0), self.gamma[ch]));
+        if self.auto_balance {
+            // Below the key, part of the balance's correction of a warm light is taken back: the
+            // shadows keep some of the light's warmth.
+            let g0 = libm::cbrtf(self.gamma[0] * self.gamma[1] * self.gamma[2]);
+            let d = self.gamma.map(|g| libm::logf(g / g0));
+            let warm = ((d[0] + d[1]) / 2.0 - d[2]).max(0.0) * SHADOW_WARMTH * print.depth_below_key(q);
+            if warm > 0.0 {
+                let ease = [warm / 3.0, warm / 3.0, -2.0 * warm / 3.0];
+                q = [0, 1, 2].map(|ch| libm::powf(p[ch].max(0.0), g0 * libm::expf(d[ch] - ease[ch])));
+            }
+        }
+        let y = print.apply(q);
+        self.finished(y.map(|v| self.curve.apply(color::srgb_encode(v))))
     }
 
     /// The toning and the host's encoding on an sRGB-encoded positive.
@@ -373,7 +448,10 @@ impl Converter {
     /// encoding, 0..1: the exact path, two `powf` per channel.
     pub fn convert(&self, neg: [f32; 3]) -> [f32; 3] {
         let p = self.positive(neg);
-        if self.enc == Encoding::Linear && self.curve.is_identity() && self.toning.is_identity && self.paper.is_none() {
+        if let Some(print) = &self.print {
+            return self.printed(print, p);
+        }
+        if self.enc == Encoding::Linear && self.curve.is_identity() && self.toning.is_identity {
             // Encoding and decoding again would cancel: a gamma on the linear value.
             return [libm::powf(p[0], self.gamma[0]), libm::powf(p[1], self.gamma[1]), libm::powf(p[2], self.gamma[2])];
         }
@@ -448,6 +526,9 @@ impl Converter {
             };
         }
         p = self.graded(p);
+        if let Some(print) = &self.print {
+            return self.printed(print, p);
+        }
         let mut out = [0.0f32; 3];
         for (ch, (o, (table, v))) in out.iter_mut().zip(t.output.iter().zip(p)).enumerate() {
             *o = if v < EXACT_BELOW { self.output_entry(v, ch, t.folded) } else { lookup(table, v) };
@@ -455,6 +536,40 @@ impl Converter {
         if t.folded { out } else { self.finished(out) }
     }
 }
+
+/// Share of the metered key's colour the print corrects toward grey, on top of the levels'
+/// balance.
+const METER_BALANCE: f32 = 0.15;
+
+/// Share of the automatic balance's correction of a warm light (blue gamma below the others') that
+/// is taken back at the black point, growing linearly from none at the key: shadows lit by tungsten
+/// or a warm hall keep some of its warmth, as in the reference renderings, where our shadows came out
+/// bluer by b* 4–9 on the warm-lit rolls. Cool or green casts are corrected in full.
+const SHADOW_WARMTH: f32 = 0.55;
+/// Share of the automatic balance (as an exponent on its per-channel gammas) the paper print
+/// applies when no neutral was picked: the owner's exports keep most of a tungsten light's warmth.
+const PRINT_BALANCE: f32 = 0.6;
+
+/// How much of the green–magenta part of the cast the print's balance takes out. Light off the
+/// daylight–tungsten line (green fluorescent, sodium lamps) is adapted to less than warm light,
+/// so a printer leaves more of it in the print than of a warm cast.
+const PRINT_BALANCE_GREEN: f32 = 0.4;
+
+/// `balance` (per-channel gammas) taken `strength` of the way to neutral, except its green–magenta
+/// part, which is taken [`PRINT_BALANCE_GREEN`] of the way.
+fn partial_balance(balance: [f32; 3], strength: f32) -> [f32; 3] {
+    if strength >= 1.0 || !balance.iter().all(|b| b.is_finite() && *b > 0.0) {
+        return balance.map(|b| if b.is_finite() && b > 0.0 { libm::powf(b, strength) } else { b });
+    }
+    let l = balance.map(libm::logf);
+    let g = (2.0 * l[1] - l[0] - l[2]) / 6.0;
+    let green = [-g, 2.0 * g, -g];
+    [0, 1, 2].map(|ch| libm::expf(strength * (l[ch] - green[ch]) + PRINT_BALANCE_GREEN * green[ch]))
+}
+
+/// The print's key, in levelled density, when the frame was not metered: a little below the
+/// middle, where the mean density of an ordinary scene sits between its black and white points.
+const DEFAULT_KEY: f32 = 0.4;
 
 /// Entries per channel in [`Tables`].
 pub const TABLE_SIZE: usize = 2048;
@@ -518,6 +633,19 @@ pub(crate) fn finite(v: f32, fallback: f32) -> f32 {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_print_leaves_more_of_a_green_cast_than_of_a_warm_one() {
+        let taken = |b: [f32; 3]| {
+            let r = partial_balance(b, PRINT_BALANCE);
+            // how much of the correction's log is applied
+            libm::logf(r[1]).abs().max(libm::logf(r[0]).abs()) / libm::logf(b[1]).abs().max(libm::logf(b[0]).abs())
+        };
+        // a green cast (needs less green) and a warm cast (needs less red, more blue), equal in size
+        let green = taken([1.1, 0.8, 1.1]);
+        let warm = taken([0.8, 1.0, 1.25]);
+        assert!(green < warm, "{green} {warm}");
+    }
+
     use super::*;
 
     const BASE: [f32; 3] = [0.6, 0.35, 0.15];
@@ -762,6 +890,30 @@ mod tests {
         let c = Converter::new(&Analysis::manual([f32::NAN, 0.0, f32::INFINITY]), &Params::default(), Encoding::Srgb, Some([f32::NAN; 3]));
         let out = c.convert([f32::NAN, -1.0, 2.0]);
         assert!(out.iter().all(|v| v.is_finite() && (0.0..=1.0).contains(v)), "{out:?}");
+    }
+
+    #[test]
+    fn a_neutral_pair_makes_both_greys_grey_on_the_paper_print_too() {
+        // The print mixes the channels (tone and colour apart), so the pair's per-channel slopes
+        // must still reach it: a shadow grey and a light grey both print grey.
+        let gamma = [0.5, 0.6, 0.75];
+        let neg = |s: f32| {
+            let e = 1.0 + s * (libm::exp2f(RANGE_STOPS) - 1.0);
+            [0, 1, 2].map(|ch| Encoding::Srgb.encode(film::transmittance_at(e, BASE[ch], gamma[ch])))
+        };
+        let a = Analysis::manual(BASE);
+        let spread = |c: [f32; 3]| {
+            let l = c.map(|v| libm::log2f(v.max(1e-3)));
+            (l[0] - l[1]).abs().max((l[1] - l[2]).abs()).max((l[0] - l[2]).abs())
+        };
+        let p = Params { tone: Tone::Paper, ..Params::default() };
+        let (light, dark) = (neg(0.5), neg(0.05));
+        let one = Converter::new(&a, &p, Encoding::Srgb, Some(light));
+        let pair = Converter::with_neutral_pair(&a, &p, Encoding::Srgb, light, dark);
+        assert!(spread(one.convert(dark)) > 0.2, "one spot leaves the shadow cast: {:?}", one.convert(dark));
+        for s in [0.05, 0.15, 0.5] {
+            assert!(spread(pair.convert(neg(s))) < 0.08, "{s}: {:?}", pair.convert(neg(s)));
+        }
     }
 
     #[test]
