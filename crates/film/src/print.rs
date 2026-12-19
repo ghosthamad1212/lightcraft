@@ -146,6 +146,26 @@ const WARM_SPAN: f32 = 0.06;
 /// unless the print corrects them. Zero on a grey, so greys stay grey.
 const CROSSTALK: (f32, f32) = (0.3, 0.0);
 
+/// The paper's departure from the logistic, as paper exposure added to the neutral at exposures
+/// −1.2, −0.9, … 0.6 (log10 from the curve's centre; the key sits near −0.3), linear between
+/// them and flat outside: a real paper's curve is not one symmetric logistic. Its highlights
+/// near paper white are a little denser, its lower mid-tones a little lighter and its deep
+/// shadows denser again, so the print holds tone in bright walls and opens the shadows just
+/// below the key without lifting the black. Applied to the neutral only, so greys stay grey and
+/// the colour gain is unchanged. Small enough that the curve stays monotonic.
+///
+/// Fitted, as one curve for every film, to the owner's whole-roll references (see the module
+/// note): a curve per stock fitted no better on frames it had not seen.
+const SHAPE: [f32; 7] = [-0.046, 0.122, 0.005, 0.038, -0.057, 0.025, 0.003];
+
+/// [`SHAPE`] at neutral paper exposure `x`.
+fn shape(x: f32) -> f32 {
+    let t = ((x + 1.2) / 0.3).clamp(0.0, 6.0);
+    let i = (t as usize).min(5);
+    let f = t - i as f32;
+    SHAPE[i] * (1.0 - f) + SHAPE[i + 1] * f
+}
+
 /// The channels after the dye-crosstalk correction, around their mean `m`:
 /// red–green scaled by [`RED_GREEN`], yellow–blue scaled by [`YELLOW_BLUE`] (plus [`DARK_YB`] times `dark`, 0 for an
 /// ordinary frame to 1 for a thin one) and pushed toward yellow by [`CROSSTALK`] (plus
@@ -279,9 +299,8 @@ impl Print {
         let u = crosstalk(u, m, ((THIN_KEY - self.key) / THIN_SPAN).clamp(0.0, 1.0), self.warm);
         u.map(|d| {
             let dm = m - self.key;
-            let x = self.x_mid
-                - if dm > 0.0 { self.highlights * libm::powf(dm / self.top, SHOULDER) * self.top } else { self.contrast * dm }
-                - colour * (d - m);
+            let xn = self.x_mid - if dm > 0.0 { self.highlights * libm::powf(dm / self.top, SHOULDER) * self.top } else { self.contrast * dm };
+            let x = xn + shape(xn) - colour * (d - m);
             libm::powf(10.0, -(paper(x, self.dmax) - DMIN)).clamp(0.0, 1.0)
         })
     }
