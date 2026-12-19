@@ -114,7 +114,7 @@ impl HueMap {
 
 /// The paper print's rendering (see the module notes for where the numbers come from).
 pub const PRINT: HueMap = HueMap {
-    gain: [0.1768, 0.01847, -0.0143, -0.0006446, 0.01486, 0.1461, 0.05094],
+    gain: [0.2000, 0.01847, -0.0143, -0.0006446, 0.01486, 0.1461, 0.05094],
     turn: [0.01036, -0.04215, -0.06438, -0.02557, 0.05715, -0.07104, -0.04516],
     by_lightness: [0.4047, -0.1121, -0.1963, -0.313, -0.5371],
     vibrance: 0.6996,
