@@ -105,6 +105,11 @@ const HIGH_KEY: f32 = 0.55;
 /// How much darker than mid-grey a key thinner than [`LOW_KEY`] prints, per unit it falls short:
 /// night frames stay night.
 const DARK_SCENE: f32 = 0.3;
+/// On a roll, paper exposure (log10) by which a frame prints lighter per unit its metered key lies
+/// above [`LOW_KEY`]: a lab's meter evens a roll's scenes out only in part, so a light scene (white
+/// walls, a bright hall) still prints somewhat lighter than an ordinary one. Below the dark-scene
+/// limit the frame is left to [`DARK_SCENE`].
+const KEY_FOLLOW: f32 = 0.2;
 /// On a roll, the thinnest key that is not a dark scene is at most this many times the roll's
 /// key ([`LOW_KEY`] otherwise).
 const ROLL_NIGHT: f32 = 1.4;
@@ -196,6 +201,8 @@ pub struct Print {
     top: f32,
     /// How warm the frame's light is, 0 (neutral or cool) to 1.
     warm: f32,
+    /// Paper exposure taken off every tone ([`KEY_FOLLOW`]): positive prints lighter.
+    lift: f32,
 }
 
 impl Print {
@@ -219,6 +226,10 @@ impl Print {
         // A key denser than HIGH_KEY is a light scene: it is placed no further down than HIGH_KEY, so
         // it prints lighter than mid-grey.
         let guard = |k: f32| if k < low { low + DARK_SCENE * (low - k) } else { k.min(HIGH_KEY) };
+        let lift = match grade {
+            Some(g) if g.is_finite() && key.is_finite() => KEY_FOLLOW * (key.clamp(0.05, 0.95).max(low) - LOW_KEY),
+            _ => 0.0,
+        };
         let key = if key.is_finite() { guard(key).clamp(0.05, 0.95) } else { 0.4 };
         let grade = match grade {
             Some(g) if g.is_finite() => guard(g).clamp(0.05, 0.95),
@@ -242,6 +253,7 @@ impl Print {
             filtration: [0.0; 3],
             top: 1.0 - grade,
             warm: 0.0,
+            lift,
         }
     }
 
@@ -287,6 +299,7 @@ impl Print {
         u.map(|d| {
             let dm = m - self.key;
             let x = self.x_mid
+                - self.lift
                 - if dm > 0.0 { self.highlights * libm::powf(dm / self.top, SHOULDER) * self.top } else { self.contrast * dm }
                 - colour * (d - m);
             libm::powf(10.0, -(paper(x, self.dmax) - DMIN)).clamp(0.0, 1.0)
@@ -316,6 +329,20 @@ mod tests {
         // a light scene (its mean far above the middle) is not brought down to mid-grey, and
         // still is not burnt to paper white
         assert!(at(0.85) > 1.5 * at(0.4) && at(0.85) < 0.8, "{} {}", at(0.85), at(0.4));
+    }
+
+    #[test]
+    fn on_a_roll_a_light_scene_prints_lighter_than_an_ordinary_one_metered_alone() {
+        let q = |key: f32| [(libm::exp2f(key * 3.0) - 1.0) / 7.0; 3];
+        // a light scene's key (below the light-scene limit, so only the meter's part-correction acts)
+        let key = 0.5;
+        let alone = Print::new(key, None, 0.0, 3.0, Surface::Glossy).apply(q(key))[1];
+        let on_roll = Print::new(key, Some(key), 0.0, 3.0, Surface::Glossy).apply(q(key))[1];
+        assert!(on_roll > 1.1 * alone, "{on_roll} {alone}");
+        // a frame at the dark-scene limit is not moved
+        let low = Print::new(LOW_KEY, Some(LOW_KEY), 0.0, 3.0, Surface::Glossy).apply(q(LOW_KEY))[1];
+        let low_alone = Print::new(LOW_KEY, None, 0.0, 3.0, Surface::Glossy).apply(q(LOW_KEY))[1];
+        assert!((low - low_alone).abs() < 1e-4 * low_alone.max(1e-3) + 1e-6, "{low} {low_alone}");
     }
 
     #[test]
