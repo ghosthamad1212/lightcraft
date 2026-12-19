@@ -194,6 +194,27 @@ pub fn converter(n: &Negative) -> Converter {
     Converter::new(&a, &p, Encoding::Linear, neutral)
 }
 
+/// Whether the settings convert a negative into a paper print, whose colour rendering by hue
+/// ([`lightcraft_film::hues::PRINT`]) the finishing stage applies ([`print_look`]).
+pub fn prints(s: &DevelopSettings) -> bool {
+    enabled(s) && converter(&s.negative).prints()
+}
+
+/// The paper print's colour rendering by hue as a 3D table on the display-encoded output colour
+/// (sRGB-encoded, red fastest), the form the finishing stage applies a look in on the CPU and the
+/// GPU alike. Built once.
+pub fn print_look() -> std::sync::Arc<crate::lut::Lut3d> {
+    static LUT: std::sync::OnceLock<std::sync::Arc<crate::lut::Lut3d>> = std::sync::OnceLock::new();
+    LUT.get_or_init(|| {
+        const N: usize = 33;
+        let data = (0..N * N * N)
+            .map(|i| lightcraft_film::hues::PRINT.apply_srgb([i % N, (i / N) % N, i / (N * N)].map(|k| k as f32 / (N - 1) as f32)))
+            .collect();
+        std::sync::Arc::new(crate::lut::Lut3d { size: N, data, domain_min: [0.0; 3], domain_max: [1.0; 3], title: None })
+    })
+    .clone()
+}
+
 /// Converts `img` (linear Rec.2020) in place when the settings convert a negative.
 pub fn apply(img: &mut Rgb32f, s: &DevelopSettings) {
     if !enabled(s) {
