@@ -258,6 +258,13 @@ impl Print {
         Self { filtration: filtration.map(|f| if f.is_finite() { f.clamp(-0.3, 0.3) } else { 0.0 }), ..self }
     }
 
+    /// How far a levelled linear positive's mean density lies below the key: 0 at the key and above,
+    /// 1 at the black point.
+    pub fn depth_below_key(&self, q: [f32; 3]) -> f32 {
+        let m = (self.density(q[0]) + self.density(q[1]) + self.density(q[2])) / 3.0;
+        ((self.key - m) / self.key).clamp(0.0, 1.0)
+    }
+
     /// Levelled density (0 at the black point, 1 at the white point, more past it) of a levelled
     /// linear positive `q` (1 = the white point): the inverse of the levels' `(2^(u·stops) − 1) /
     /// (2^stops − 1)`.
