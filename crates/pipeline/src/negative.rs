@@ -42,6 +42,30 @@ pub fn scan_space_of(info: &crate::SourceInfo) -> Option<[[f64; 3]; 3]> {
     valid_space(Mat3(m).inverse()?.0)
 }
 
+/// The scan space of a raw source as if it had been developed under the white balance `wb`
+/// (multipliers on the camera's channels relative to green) instead of its own as-shot one: the
+/// camera's channels under one balance shared by the frames of a roll. A camera's automatic white
+/// balance moves from frame to frame although the film's base does not, and the base of each
+/// frame then reads in a different colour. `None` where [`scan_space_of`] is.
+pub fn scan_space_balanced(info: &crate::SourceInfo, wb: [f64; 3]) -> Option<[[f64; 3]; 3]> {
+    let space = scan_space_of(info)?;
+    let Some(own) = info.develop_wb else { return Some(space) };
+    if !wb.iter().all(|v| v.is_finite() && *v > 0.0) {
+        return Some(space);
+    }
+    // developed = M · diag(own) · camera; scan = diag(wb) · camera = diag(wb / own) · M⁻¹ · developed
+    valid_space(std::array::from_fn(|i| space[i].map(|v| v * wb[i] / own[i])))
+}
+
+/// The white balance the frames of a roll share: per channel, the geometric mean of their sources'
+/// as-shot balances. `None` unless every frame has one.
+pub fn roll_wb(infos: &[crate::SourceInfo]) -> Option<[f64; 3]> {
+    let wbs: Option<Vec<[f64; 3]>> = infos.iter().map(|i| i.develop_wb).collect();
+    let wbs = wbs.filter(|w| !w.is_empty())?;
+    let n = wbs.len() as f64;
+    Some([0, 1, 2].map(|c| (wbs.iter().map(|w| w[c].ln()).sum::<f64>() / n).exp()))
+}
+
 /// `m` when it is a usable scan space: finite, invertible, and white (1, 1, 1 in Rec.2020) in the
 /// positive octant.
 fn valid_space(m: [[f64; 3]; 3]) -> Option<[[f64; 3]; 3]> {
@@ -333,6 +357,30 @@ mod accuracy;
 mod tests {
     use super::*;
     use lightcraft_film::{RANGE_STOPS, film};
+
+    #[test]
+    fn frames_shot_under_different_camera_balances_read_one_film_base_in_the_roll_space() {
+        // One film base in the camera's channels, developed by two frames whose automatic white
+        // balance differed: each frame's own scan space sees the base in a different colour, the
+        // roll's shared balance sees one colour.
+        let m = [[1.6, -0.45, -0.15], [-0.2, 1.45, -0.25], [0.0, -0.35, 1.35]];
+        let camera = [0.21f64, 0.34, 0.47];
+        let ratio = |info: &crate::SourceInfo, space: [[f64; 3]; 3]| {
+            let own = info.develop_wb.unwrap_or([1.0; 3]);
+            let developed = Mat3(m).apply(std::array::from_fn(|c| camera[c] * own[c]));
+            let v = Mat3(space).apply(developed);
+            [(v[0] / v[1]).log2(), (v[2] / v[1]).log2()]
+        };
+        let frame = |wb: [f64; 3]| crate::SourceInfo { raw: true, develop_matrix: Some(m), develop_wb: Some(wb), ..Default::default() };
+        let (a, b) = (frame([2.11, 1.0, 1.38]), frame([1.91, 1.0, 1.47]));
+        let own = |i: &crate::SourceInfo| ratio(i, scan_space_of(i).expect("a space"));
+        let apart = (own(&a)[0] - own(&b)[0]).abs() + (own(&a)[1] - own(&b)[1]).abs();
+        let wb = roll_wb(&[a.clone(), b.clone()]).expect("a roll balance");
+        let shared = |i: &crate::SourceInfo| ratio(i, scan_space_balanced(i, wb).expect("a space"));
+        let together = (shared(&a)[0] - shared(&b)[0]).abs() + (shared(&a)[1] - shared(&b)[1]).abs();
+        assert!(apart > 0.1, "{apart}");
+        assert!(together < 0.01 * apart, "{together} {apart}");
+    }
 
     /// A grey ramp negative made in a camera's own channels (straight-line film, each channel its
     /// own density range) and developed with `develop` (white-balanced camera RGB → Rec.2020), as

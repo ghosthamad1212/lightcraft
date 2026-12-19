@@ -282,6 +282,11 @@ fn load_bytes_now(
                 // (the catalog knows the original's size: `media::source_info`)
                 native_long: None,
                 develop_matrix,
+                develop_wb: develop_matrix.and_then(|_| {
+                    let g = f64::from(t.wb[1]);
+                    let wb = t.wb.map(|v| f64::from(v) / g);
+                    wb.iter().all(|v| v.is_finite() && *v > 0.0).then_some(wb)
+                }),
             },
             used_reduced,
         ));
