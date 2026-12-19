@@ -5938,6 +5938,7 @@ name = "lightcraft-film"
 version = "0.22.0"
 dependencies = [
  "libm",
+ "lightcraft-color",
 ]
 
 [[package]]

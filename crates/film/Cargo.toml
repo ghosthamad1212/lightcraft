@@ -11,3 +11,4 @@ workspace = true
 [dependencies]
 # Pure-Rust libm: the conversion's maths gives the same numbers on every target, the browser included.
 libm = { workspace = true }
+lightcraft-color = { workspace = true }
