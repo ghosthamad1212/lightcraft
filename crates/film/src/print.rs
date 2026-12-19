@@ -111,6 +111,15 @@ const ROLL_NIGHT: f32 = 1.4;
 /// Share of the colour gain lost between the key and the white point: highlights desaturate on
 /// their way to paper white.
 const HIGHLIGHT_COLOUR: f32 = 0.8;
+/// Extra colour gain in the shadows, at most this much at the black point: in this model the paper's
+/// shoulder squeezes the layers' differences as density rises, so shadows lose most of their colour,
+/// while the reference renderings keep shadow colour about as strong as the mid-tones' (1.3–3× ours
+/// on every roll). The gain grows with the square of the depth below the key, so mid-tones and the
+/// chart's patches hardly move.
+const SHADOW_COLOUR: f32 = 2.0;
+/// Levelled density below which [`SHADOW_COLOUR`] gives way again: right on the film base the three
+/// layers still converge into the paper's neutral black.
+const SHADOW_COLOUR_FLOOR: f32 = 0.06;
 /// Gain on the yellow–blue difference (the blue layer against the other two) relative to the
 /// red–green one: a colour negative's blue layer spans more density than the others, so leaving
 /// both at one gain over-saturates yellows and blues.
@@ -124,6 +133,14 @@ const THIN_SPAN: f32 = 0.2;
 /// Gain on the red–green difference: below 1, so reds, skin and warm light do not print hotter
 /// than the scene.
 const RED_GREEN: f32 = 0.82;
+/// Extra yellow per unit of warm red–green difference on a thin frame lit by warm light, at most
+/// (fully thin, fully warm): a thin negative shot under tungsten is printed with its warm tones
+/// toward yellow rather than magenta, as a printer keeps a lamp-lit room golden.
+const DARK_WARM_YELLOW: f32 = 0.5;
+/// The light's warmth (red minus blue of the automatic balance's gammas) above which a frame
+/// counts as warm-lit, and the span over which it becomes fully warm.
+const WARM_CAST: f32 = 0.12;
+const WARM_SPAN: f32 = 0.06;
 /// Yellow added per unit of red–green difference, on the warm and the cool side: the unwanted
 /// absorptions of the dyes, which pull reds and oranges toward magenta and cyans toward blue
 /// unless the print corrects them. Zero on a grey, so greys stay grey.
@@ -131,11 +148,12 @@ const CROSSTALK: (f32, f32) = (0.3, 0.0);
 
 /// The channels after the dye-crosstalk correction, around their mean `m`:
 /// red–green scaled by [`RED_GREEN`], yellow–blue scaled by [`YELLOW_BLUE`] (plus [`DARK_YB`] times `dark`, 0 for an
-/// ordinary frame to 1 for a thin one) and pushed toward yellow by [`CROSSTALK`].
-fn crosstalk(u: [f32; 3], m: f32, dark: f32) -> [f32; 3] {
+/// ordinary frame to 1 for a thin one) and pushed toward yellow by [`CROSSTALK`] (plus
+/// [`DARK_WARM_YELLOW`] times `dark · warm` on the warm side).
+fn crosstalk(u: [f32; 3], m: f32, dark: f32, warm: f32) -> [f32; 3] {
     let rg = (u[0] - u[1]) * RED_GREEN;
     let yb = (u[0] + u[1]) / 2.0 - u[2];
-    let yb = yb * (YELLOW_BLUE + DARK_YB * dark) + if rg > 0.0 { rg * CROSSTALK.0 } else { -rg * CROSSTALK.1 };
+    let yb = yb * (YELLOW_BLUE + DARK_YB * dark) + if rg > 0.0 { rg * (CROSSTALK.0 + DARK_WARM_YELLOW * dark * warm) } else { -rg * CROSSTALK.1 };
     [m + yb / 3.0 + rg / 2.0, m + yb / 3.0 - rg / 2.0, m - 2.0 * yb / 3.0]
 }
 
@@ -176,6 +194,8 @@ pub struct Print {
     filtration: [f32; 3],
     /// Levelled density from the key to the white point (where the highlight contrast is set).
     top: f32,
+    /// How warm the frame's light is, 0 (neutral or cool) to 1.
+    warm: f32,
 }
 
 impl Print {
@@ -221,7 +241,15 @@ impl Print {
             dmax,
             filtration: [0.0; 3],
             top: 1.0 - grade,
+            warm: 0.0,
         }
+    }
+
+    /// The same print for a frame whose light has warmth `cast`: the red gamma minus the blue
+    /// gamma of the frame's automatic balance (0 for a neutral light).
+    pub fn lit(self, cast: f32) -> Self {
+        let warm = if cast.is_finite() { ((cast - WARM_CAST) / WARM_SPAN).clamp(0.0, 1.0) } else { 0.0 };
+        Self { warm, ..self }
     }
 
     /// The same print with a colour filtration: per channel, levelled density added before the
@@ -245,8 +273,10 @@ impl Print {
         let m = (u[0] + u[1] + u[2]) / 3.0;
         // colour fades into the paper's black and, partly, into its white
         let fade = (m / SHADOW).clamp(0.0, 1.0) * (1.0 - HIGHLIGHT_COLOUR * ((m - self.key) / self.top).clamp(0.0, 1.0));
-        let colour = self.colour * fade;
-        let u = crosstalk(u, m, ((THIN_KEY - self.key) / THIN_SPAN).clamp(0.0, 1.0));
+        let depth = ((self.key - m) / self.key).clamp(0.0, 1.0);
+        let shadow = 1.0 + SHADOW_COLOUR * depth * depth * (m / SHADOW_COLOUR_FLOOR).clamp(0.0, 1.0);
+        let colour = self.colour * fade * shadow;
+        let u = crosstalk(u, m, ((THIN_KEY - self.key) / THIN_SPAN).clamp(0.0, 1.0), self.warm);
         u.map(|d| {
             let dm = m - self.key;
             let x = self.x_mid
@@ -291,6 +321,20 @@ mod tests {
         };
         // the three layers converge into the paper's black, close to the base
         assert!(chroma(0.01) < 0.5 * chroma(0.4), "{} {}", chroma(0.01), chroma(0.4));
+    }
+
+    #[test]
+    fn shadows_below_the_key_keep_their_colour() {
+        // the same density difference between the layers, in the shadows and at the key
+        let p = Print::new(0.4, None, 0.0, 3.0, Surface::Glossy);
+        let q = |u: f32| (libm::exp2f(u * 3.0) - 1.0) / 7.0;
+        let chroma = |u: f32| {
+            let y = p.apply([q(u + 0.01), q(u), q(u - 0.01)]);
+            (y[0] - y[2]) / lum(y)
+        };
+        // relative to their brightness, shadows carry more colour than the key: the paper's shoulder
+        // alone would leave them at about the key's (measured 1.03×, and 1.8× with the shadow gain)
+        assert!(chroma(0.15) > 1.4 * chroma(0.4), "{} {}", chroma(0.15), chroma(0.4));
     }
 
     #[test]
@@ -355,5 +399,24 @@ mod tests {
         };
         let (a, b) = (chroma(&thin, 0.36), chroma(&dense, 0.4));
         assert!(a < 1.3 * b, "{a} {b}");
+    }
+
+    #[test]
+    fn a_thin_frame_under_warm_light_prints_its_warm_tones_more_yellow_and_greys_stay_grey() {
+        let q = |u: f32| (libm::exp2f(u * 3.0) - 1.0) / 7.0;
+        let warm_tone = |p: &Print| {
+            let y = p.apply([q(0.24), q(0.2), q(0.2)]);
+            (y[0] + y[1]) / 2.0 - y[2]
+        };
+        let thin = Print::new(0.2, None, 0.0, 3.0, Surface::Glossy);
+        let (w, n) = (warm_tone(&thin.lit(0.3)), warm_tone(&thin.lit(0.0)));
+        assert!(w > 1.01 * n, "{w} {n}");
+        // a neutral light, or an ordinary exposure, prints as before
+        assert_eq!(thin.lit(0.05).apply([q(0.24), q(0.2), q(0.2)]), thin.apply([q(0.24), q(0.2), q(0.2)]));
+        let normal = Print::new(0.45, None, 0.0, 3.0, Surface::Glossy);
+        assert_eq!(normal.lit(0.3).apply([q(0.5), q(0.45), q(0.45)]), normal.apply([q(0.5), q(0.45), q(0.45)]));
+        // grey stays grey
+        let g = thin.lit(0.3).apply([q(0.2); 3]);
+        assert!((g[0] - g[2]).abs() < 1e-6 && (g[0] - g[1]).abs() < 1e-6);
     }
 }
