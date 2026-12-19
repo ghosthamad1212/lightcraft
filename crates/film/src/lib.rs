@@ -36,6 +36,7 @@ pub mod analysis;
 pub mod color;
 pub mod film;
 pub mod greyline;
+pub mod hues;
 pub mod look;
 pub mod measure;
 pub mod preset;
@@ -442,6 +443,12 @@ impl Converter {
             Encoding::Srgb => out,
             Encoding::Linear => [color::srgb_decode(out[0]), color::srgb_decode(out[1]), color::srgb_decode(out[2])],
         }
+    }
+
+    /// Whether the positive is a paper print, whose colour rendering by hue ([`hues::PRINT`]) the
+    /// host applies once the positive is back in its working space.
+    pub fn prints(&self) -> bool {
+        self.print.is_some()
     }
 
     /// One RGB sample of the negative, in the converter's encoding, as the positive in the same
