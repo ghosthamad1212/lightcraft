@@ -72,7 +72,7 @@ fn convert(s: &Scan, p: Params, gray_pick: bool) -> Vec<[f64; 3]> {
     let o = MeasureOptions { border: 0.1, ..MeasureOptions::default() };
     let m = measure::measure(&s.px, s.w, s.h, &o).unwrap_or_else(|e| panic!("{e}"));
     let Some(a) = m.analysis(None) else { panic!("no analysis") };
-    let p = Params { balance: m.balance, ..p };
+    let p = Params { balance: m.balance, key: m.key, ..p };
     let neutral = gray_pick.then(|| s.px[s.centres[21]]);
     let c = Converter::new(&a, &p, Encoding::Linear, neutral);
     s.centres.iter().map(|i| c.convert(s.px[*i]).map(f64::from)).collect()
@@ -130,6 +130,34 @@ fn the_one_click_conversion_keeps_chart_colours_on_a_film_it_did_not_model() {
     let worst = all.iter().map(|s| s.worst).sum::<f64>() / n;
     let neutral = all.iter().map(|s| s.neutral_chroma).fold(0.0, f64::max);
     eprintln!("spectral chart: mean {mean:.2}, mean worst {worst:.2}, neutral chroma {neutral:.2}");
+    assert!(mean < 6.0, "mean hue/chroma ΔE2000 {mean:.2}");
+    assert!(worst < 15.5, "mean worst patch {worst:.2}");
+    assert!(neutral < 9.5, "a neutral patch has chroma {neutral:.2}");
+}
+
+#[test]
+fn the_paper_prints_colour_rendering_keeps_chart_colours_within_the_same_limits() {
+    // The print's rendering by hue (`hues::PRINT`) is applied by the host after the conversion, on
+    // the display colour. Measured on this branch: mean 5.91, mean worst 14.2, neutral chroma 5.5
+    // (5.95, 14.28 and 3.6 without it).
+    use lightcraft_color::transfer::{linear_to_srgb, srgb_to_linear};
+    let look = |o: [f64; 3]| {
+        let e = lightcraft_film::hues::PRINT.apply_srgb(o.map(|v| linear_to_srgb(v.clamp(0.0, 1.0) as f32)));
+        e.map(|v| f64::from(srgb_to_linear(v)))
+    };
+    let all: Vec<Score> = setups()
+        .iter()
+        .map(|(f, l, c)| {
+            score(
+                &convert(&scan(f, *l, c, 0.0), Preset::default_preset().params(&Sliders::default()), false).into_iter().map(look).collect::<Vec<_>>(),
+            )
+        })
+        .collect();
+    let n = all.len() as f64;
+    let mean = all.iter().map(|s| s.mean).sum::<f64>() / n;
+    let worst = all.iter().map(|s| s.worst).sum::<f64>() / n;
+    let neutral = all.iter().map(|s| s.neutral_chroma).fold(0.0, f64::max);
+    eprintln!("spectral chart through the print's rendering: mean {mean:.2}, mean worst {worst:.2}, neutral chroma {neutral:.2}");
     assert!(mean < 6.0, "mean hue/chroma ΔE2000 {mean:.2}");
     assert!(worst < 15.5, "mean worst patch {worst:.2}");
     assert!(neutral < 9.5, "a neutral patch has chroma {neutral:.2}");

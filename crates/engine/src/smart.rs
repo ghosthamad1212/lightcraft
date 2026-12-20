@@ -293,6 +293,7 @@ pub fn decode(bytes: &[u8]) -> Result<(Rgb32f, Option<CameraTone>, Option<Source
         native_long: None,
         // (Convert Negative reads its scan space from the settings, recorded at measurement)
         develop_matrix: None,
+        develop_wb: None,
     });
     Ok((img, tone, info))
 }

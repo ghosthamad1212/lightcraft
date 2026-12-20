@@ -139,6 +139,11 @@ pub struct SourceInfo {
     /// table): Convert Negative takes the pixels back to the camera's own channels with it
     /// ([`negative::scan_space_of`]).
     pub develop_matrix: Option<[[f64; 3]; 3]>,
+    /// The white balance a raw source was developed under, as multipliers on the camera's channels
+    /// relative to green, with [`Self::develop_matrix`]: the camera's as-shot white, which changes
+    /// from frame to frame. Convert Negative takes it back out so that the frames of a roll share
+    /// one balance ([`negative::scan_space_balanced`]).
+    pub develop_wb: Option<[f64; 3]>,
 }
 
 impl Default for SourceInfo {
@@ -157,6 +162,7 @@ impl Default for SourceInfo {
             proraw: None,
             native_long: None,
             develop_matrix: None,
+            develop_wb: None,
         }
     }
 }
