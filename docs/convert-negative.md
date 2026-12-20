@@ -81,7 +81,7 @@ are their makers' trademarks and only say which stock a recipe takes after.
 | `photo.convertNegative` | Photo ▸ Convert Negative: switches the conversion on (measuring it if it has no measurement) and opens the panel. No photo selected: an error. |
 | `develop.negative` | Switches the conversion on or off and sets its choices; see the parameters below. Returns the conversion, with `presetName` and, when it measured, the `border` used (%). |
 | `develop.negativePick` | `{x, y, target?}`: the film base (`target: "base"`, the default) or the gray point (`"gray"`) from the scan at a normalized point (outside 0 … 1: the nearest edge). Switches the conversion on and to Advanced, and measures it first if it has no measurement. |
-| `develop.negativeRoll` | `{ids?, border?, preset?, exposure?, saturation?}`: converts every selected frame (or `ids`) in one undo step. Each frame is measured on its own scan; the film choices (preset, tone, look, white balance, sliders, picked film base) come from the active photo when it is converted; `exposure` and `saturation` set those two sliders on every frame of the roll. Returns `{converted, failed}`. |
+| `develop.negativeRoll` | `{ids?, border?, preset?, exposure?, saturation?, contrast?, blacks?}`: converts every selected frame (or `ids`) in one undo step. Each frame is measured on its own scan; the film choices (preset, tone, look, white balance, sliders, picked film base) come from the active photo when it is converted; `exposure`, `saturation`, `contrast` and `blacks` (Advanced) set those sliders on every frame of the roll. Returns `{converted, failed}`. |
 | `develop.set` | The sliders above, by id. |
 
 `develop.negative` parameters (each optional; an unknown name or a wrong type is an error, and then

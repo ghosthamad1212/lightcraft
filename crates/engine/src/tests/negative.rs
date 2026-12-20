@@ -270,7 +270,7 @@ fn a_roll_converts_together_in_one_undo_step() {
 }
 
 #[test]
-fn a_roll_prints_lighter_and_richer_on_every_frame_with_its_exposure_and_saturation() {
+fn a_roll_prints_lighter_richer_and_deeper_on_every_frame_with_its_print_sliders() {
     let mut s = Session::with_demo();
     let ids: Vec<crate::PhotoId> = s.visible_cloned().iter().take(3).copied().collect();
     let all: Vec<u64> = ids.iter().map(|i| i.0).collect();
@@ -295,7 +295,13 @@ fn a_roll_prints_lighter_and_richer_on_every_frame_with_its_exposure_and_saturat
         // a print choice, not a reading of the scan: the roll's measurement stays
         assert_eq!(s.develop_of(*id).unwrap().negative.measured, *m);
     }
-    for p in [json!({"ids": all, "exposure": 9}), json!({"ids": all, "saturation": "more"})] {
+    // deeper blacks on every frame (Advanced), and nothing else needs to move for it
+    s.execute("develop.negativeRoll", &json!({"ids": all, "saturation": 0, "advanced": true, "blacks": -40})).unwrap();
+    for (id, before) in ids.iter().zip(&plain) {
+        let after = look(&mut s, *id);
+        assert!(lum(after) < lum(*before), "frame {}: {before:?} -> {after:?}", id.0);
+    }
+    for p in [json!({"ids": all, "exposure": 9}), json!({"ids": all, "saturation": "more"}), json!({"ids": all, "blacks": -60})] {
         assert!(s.execute("develop.negativeRoll", &p).is_err(), "{p}");
     }
 }
