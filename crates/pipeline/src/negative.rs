@@ -42,6 +42,30 @@ pub fn scan_space_of(info: &crate::SourceInfo) -> Option<[[f64; 3]; 3]> {
     valid_space(Mat3(m).inverse()?.0)
 }
 
+/// The scan space of a raw source as if it had been developed under the white balance `wb`
+/// (multipliers on the camera's channels relative to green) instead of its own as-shot one: the
+/// camera's channels under one balance shared by the frames of a roll. A camera's automatic white
+/// balance moves from frame to frame although the film's base does not, and the base of each
+/// frame then reads in a different colour. `None` where [`scan_space_of`] is.
+pub fn scan_space_balanced(info: &crate::SourceInfo, wb: [f64; 3]) -> Option<[[f64; 3]; 3]> {
+    let space = scan_space_of(info)?;
+    let Some(own) = info.develop_wb else { return Some(space) };
+    if !wb.iter().all(|v| v.is_finite() && *v > 0.0) {
+        return Some(space);
+    }
+    // developed = M · diag(own) · camera; scan = diag(wb) · camera = diag(wb / own) · M⁻¹ · developed
+    valid_space(std::array::from_fn(|i| space[i].map(|v| v * wb[i] / own[i])))
+}
+
+/// The white balance the frames of a roll share: per channel, the geometric mean of their sources'
+/// as-shot balances. `None` unless every frame has one.
+pub fn roll_wb(infos: &[crate::SourceInfo]) -> Option<[f64; 3]> {
+    let wbs: Option<Vec<[f64; 3]>> = infos.iter().map(|i| i.develop_wb).collect();
+    let wbs = wbs.filter(|w| !w.is_empty())?;
+    let n = wbs.len() as f64;
+    Some([0, 1, 2].map(|c| (wbs.iter().map(|w| w[c].ln()).sum::<f64>() / n).exp()))
+}
+
 /// `m` when it is a usable scan space: finite, invertible, and white (1, 1, 1 in Rec.2020) in the
 /// positive octant.
 fn valid_space(m: [[f64; 3]; 3]) -> Option<[[f64; 3]; 3]> {
@@ -113,6 +137,9 @@ pub fn params(n: &Negative) -> (Params, Analysis) {
         if let Some(wb) = WbPreset::parse(&n.wb) {
             p.wb = wb;
         }
+        if let Some(s) = lightcraft_film::print::Surface::parse(&n.paper) {
+            p.surface = s;
+        }
         p.lights = f(n.highlights);
         p.darks = f(n.shadows);
         p.whites = f(n.whites);
@@ -140,6 +167,9 @@ pub fn params(n: &Negative) -> (Params, Analysis) {
     p.soft_highs = f(n.soft_highs);
     p.soft_lows = f(n.soft_lows);
     let auto = AutoBalance::parse(&n.auto_balance).unwrap_or_default();
+    p.key = n.measured.and_then(|m| m.key).map(f32x3);
+    p.grade = n.measured.and_then(|m| m.grade).map(f32x3);
+    p.shadow = n.measured.and_then(|m| m.shadow).map(f32x3);
     let measured = n.measured.and_then(|m| {
         let m = measurement_of(&m);
         Some((m.analysis(picked)?, auto.balance(m.balance, m.balance_mean)))
@@ -165,6 +195,9 @@ fn measurement_of(m: &NegativeMeasurement) -> Measurement {
         balance: f32x3(m.balance),
         balance_mean: f32x3(m.balance_mean),
         base_from_border: m.base_from_border,
+        key: m.key.map(f32x3),
+        grade: m.grade.map(f32x3),
+        shadow: m.shadow.map(f32x3),
     }
 }
 
@@ -183,6 +216,27 @@ pub fn converter(n: &Negative) -> Converter {
     }
     let neutral = if n.advanced { n.gray.map(f32x3) } else { None };
     Converter::new(&a, &p, Encoding::Linear, neutral)
+}
+
+/// Whether the settings convert a negative into a paper print, whose colour rendering by hue
+/// ([`lightcraft_film::hues::PRINT`]) the finishing stage applies ([`print_look`]).
+pub fn prints(s: &DevelopSettings) -> bool {
+    enabled(s) && converter(&s.negative).prints()
+}
+
+/// The paper print's colour rendering by hue as a 3D table on the display-encoded output colour
+/// (sRGB-encoded, red fastest), the form the finishing stage applies a look in on the CPU and the
+/// GPU alike. Built once.
+pub fn print_look() -> std::sync::Arc<crate::lut::Lut3d> {
+    static LUT: std::sync::OnceLock<std::sync::Arc<crate::lut::Lut3d>> = std::sync::OnceLock::new();
+    LUT.get_or_init(|| {
+        const N: usize = 33;
+        let data = (0..N * N * N)
+            .map(|i| lightcraft_film::hues::PRINT.apply_srgb([i % N, (i / N) % N, i / (N * N)].map(|k| k as f32 / (N - 1) as f32)))
+            .collect();
+        std::sync::Arc::new(crate::lut::Lut3d { size: N, data, domain_min: [0.0; 3], domain_max: [1.0; 3], title: None })
+    })
+    .clone()
 }
 
 /// Converts `img` (linear Rec.2020) in place when the settings convert a negative.
@@ -293,6 +347,9 @@ pub fn stored(m: &Measurement) -> NegativeMeasurement {
         balance: d(m.balance),
         balance_mean: d(m.balance_mean),
         base_from_border: m.base_from_border,
+        key: m.key.map(d),
+        grade: m.grade.map(d),
+        shadow: m.shadow.map(d),
     }
 }
 
@@ -321,6 +378,30 @@ mod accuracy;
 mod tests {
     use super::*;
     use lightcraft_film::{RANGE_STOPS, film};
+
+    #[test]
+    fn frames_shot_under_different_camera_balances_read_one_film_base_in_the_roll_space() {
+        // One film base in the camera's channels, developed by two frames whose automatic white
+        // balance differed: each frame's own scan space sees the base in a different colour, the
+        // roll's shared balance sees one colour.
+        let m = [[1.6, -0.45, -0.15], [-0.2, 1.45, -0.25], [0.0, -0.35, 1.35]];
+        let camera = [0.21f64, 0.34, 0.47];
+        let ratio = |info: &crate::SourceInfo, space: [[f64; 3]; 3]| {
+            let own = info.develop_wb.unwrap_or([1.0; 3]);
+            let developed = Mat3(m).apply(std::array::from_fn(|c| camera[c] * own[c]));
+            let v = Mat3(space).apply(developed);
+            [(v[0] / v[1]).log2(), (v[2] / v[1]).log2()]
+        };
+        let frame = |wb: [f64; 3]| crate::SourceInfo { raw: true, develop_matrix: Some(m), develop_wb: Some(wb), ..Default::default() };
+        let (a, b) = (frame([2.11, 1.0, 1.38]), frame([1.91, 1.0, 1.47]));
+        let own = |i: &crate::SourceInfo| ratio(i, scan_space_of(i).expect("a space"));
+        let apart = (own(&a)[0] - own(&b)[0]).abs() + (own(&a)[1] - own(&b)[1]).abs();
+        let wb = roll_wb(&[a.clone(), b.clone()]).expect("a roll balance");
+        let shared = |i: &crate::SourceInfo| ratio(i, scan_space_balanced(i, wb).expect("a space"));
+        let together = (shared(&a)[0] - shared(&b)[0]).abs() + (shared(&a)[1] - shared(&b)[1]).abs();
+        assert!(apart > 0.1, "{apart}");
+        assert!(together < 0.01 * apart, "{together} {apart}");
+    }
 
     /// A grey ramp negative made in a camera's own channels (straight-line film, each channel its
     /// own density range) and developed with `develop` (white-balanced camera RGB → Rec.2020), as
@@ -432,6 +513,23 @@ mod tests {
     }
 
     #[test]
+    fn a_lustre_paper_prints_softer_blacks_than_a_glossy_one() {
+        let (w, h) = (60, 40);
+        let darkest = |paper: &str| {
+            let mut img = scan(w, h);
+            let mut s = DevelopSettings::default();
+            s.negative.enabled = true;
+            s.negative.advanced = true;
+            s.negative.base = Some(scan_colour(img.data[0]));
+            s.negative.paper = paper.into();
+            apply(&mut img, &s);
+            img.data.iter().map(|p| p[1]).fold(f32::INFINITY, f32::min)
+        };
+        let (glossy, lustre) = (darkest(""), darkest("lustre"));
+        assert!(lustre > 1.5 * glossy && lustre < 0.05, "glossy {glossy}, lustre {lustre}");
+    }
+
+    #[test]
     fn the_border_is_the_base_and_converts_to_black() {
         let (w, h) = (60, 40);
         let mut img = scan(w, h);
@@ -440,13 +538,17 @@ mod tests {
         s.negative.advanced = true;
         s.negative.base = Some(scan_colour(img.data[0]));
         apply(&mut img, &s);
-        assert!(img.data[0].iter().all(|v| v.abs() < 1e-3), "{:?}", img.data[0]);
+        // (the print's black: the paper's maximum density, a little above 0, and neutral)
+        let b = img.data[0];
+        assert!(b.iter().all(|v| (0.0..0.02).contains(v)) && (b[0] - b[1]).abs() < 1e-3 && (b[1] - b[2]).abs() < 1e-3, "{b:?}");
         // The same base ignored by the Simple panel: the preset's base is not this scan's.
         let mut simple = scan(w, h);
         s.negative.advanced = false;
         apply(&mut simple, &s);
-        let gap = simple.data[0].iter().zip(img.data[0]).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
-        assert!(gap > 1e-4, "{:?} {:?}", simple.data[0], img.data[0]);
+        // (compared over the frame: at the base both print near the paper's black, whose shoulder
+        // flattens differences)
+        let gap = simple.data.iter().zip(&img.data).flat_map(|(a, b)| (0..3).map(move |c| (a[c] - b[c]).abs())).fold(0.0, f32::max);
+        assert!(gap > 1e-2, "the Simple panel used the picked base: {gap}");
         let mid = scan(w, h).data[h / 2 * w + w / 2];
         let mut inner = scan(w, h);
         s.negative.advanced = true;
@@ -596,6 +698,7 @@ mod tests {
             glow: f64::NAN,
             wb: "nope".into(),
             look: "nope".into(),
+            paper: "nope".into(),
             base: Some([f64::NAN, -1.0, 1e30]),
             gray: Some([f64::NAN, 0.0, 9.0]),
             gray2: Some([0.5, f64::INFINITY, -1.0]),
@@ -607,6 +710,9 @@ mod tests {
                 balance: [f64::INFINITY; 3],
                 balance_mean: [f64::NAN, -1.0, 1e300],
                 base_from_border: true,
+                key: Some([f64::NAN, -1.0, 1e300]),
+                grade: Some([1e300, f64::NAN, -1.0]),
+                shadow: Some([-1.0, 1e300, f64::NAN]),
             }),
             presat: Some(f64::NAN),
             auto_balance: "blend".into(),
