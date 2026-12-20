@@ -340,6 +340,10 @@ pub struct Negative {
     /// How this frame was measured with its roll (`lightcraft_film::roll::Process` names;
     /// empty: this frame alone).
     pub roll: String,
+    /// On a roll, the scale on the converted picture's colour (CIELAB-like chroma) that the
+    /// roll's own frames set when they are converted together; 1 (no change) for a frame converted
+    /// alone. Not a slider: Saturation still applies on top.
+    pub roll_colour: f64,
     /// Colour balance of the mid-tones (red / cyan, green / magenta, blue / yellow), −50..50.
     pub mids_red: f64,
     pub mids_green: f64,
@@ -410,6 +414,7 @@ impl Default for Negative {
             push: 0.0,
             soft_highs: 0.0,
             soft_lows: 0.0,
+            roll_colour: 1.0,
         }
     }
 }
@@ -469,6 +474,7 @@ impl Negative {
         n.lows_range = fit(n.lows_range, 0.0, 100.0, 30.0);
         n.soft_highs = fit(n.soft_highs, 0.0, 100.0, 0.0);
         n.push = fit(n.push, -1.0, 3.0, 0.0);
+        n.roll_colour = fit(n.roll_colour, 0.0, 2.0, 1.0);
         n.soft_lows = fit(n.soft_lows, 0.0, 100.0, 0.0);
         n.presat = n.presat.map(|v| fit(v, 1.0, 5.0, 3.0));
         n.border = fit(n.border, 0.0, 45.0, 15.0);

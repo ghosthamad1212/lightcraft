@@ -15,6 +15,28 @@ use crate::{
     measure::{grey_balance, measure_samples, neutral_balance, typical},
 };
 
+/// The mean mid-tone chroma (CIELAB, of the developed picture before any roll colour) at which a roll
+/// keeps its colour as converted: a roll whose frames come out with less colour than this is given
+/// less still. The film model lifts a weakly coloured roll toward a common level (each channel's
+/// levels are set from the scene), while the owner's prints of the same rolls keep a roll's own
+/// restraint: across six rolls the printed colour fell with the converted colour, 0.6× the
+/// conversion's on the palest rolls, as converted on the most colourful.
+const ROLL_CHROMA: f32 = 36.5;
+/// How strongly a roll's colour follows its mean mid-tone chroma below [`ROLL_CHROMA`].
+const ROLL_CHROMA_POWER: f32 = 0.55;
+/// The least colour scale a roll gets.
+const ROLL_COLOUR_MIN: f32 = 0.5;
+
+/// The colour scale (1 = none) for the frames of one film converted together, from the mean
+/// chroma of their converted mid-tones: below [`ROLL_CHROMA`] the roll keeps less colour, never
+/// more. 1 for a value that is not a positive number.
+pub fn roll_colour(mid_chroma: f32) -> f32 {
+    if !(mid_chroma.is_finite() && mid_chroma > 0.0) {
+        return 1.0;
+    }
+    libm::powf(mid_chroma / ROLL_CHROMA, ROLL_CHROMA_POWER).clamp(ROLL_COLOUR_MIN, 1.0)
+}
+
 /// How a roll's measurement reaches each frame.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Process {
@@ -404,6 +426,19 @@ fn shift(shared: [f32; 3], own: [f32; 3], base: [f32; 3], slope: [f32; 3], follo
 mod tests {
     use super::*;
     use crate::{Converter, Encoding, Params, RANGE_STOPS, Tone, film, measure::sample};
+
+    /// A pale roll keeps less colour than a colourful one, never more than converted, and a
+    /// measurement that is not a number changes nothing.
+    #[test]
+    fn a_pale_roll_keeps_less_colour_and_none_is_added() {
+        let pale = roll_colour(12.0);
+        let colourful = roll_colour(30.0);
+        assert!(pale < colourful, "{pale} {colourful}");
+        assert!(colourful <= 1.0 && roll_colour(80.0) <= 1.0);
+        assert!(pale > 0.0);
+        assert_eq!(roll_colour(f32::NAN), 1.0);
+        assert_eq!(roll_colour(0.0), 1.0);
+    }
 
     const BASE: [f32; 3] = [0.6, 0.35, 0.15];
 

@@ -251,11 +251,12 @@ pub fn apply(img: &mut Rgb32f, s: &DevelopSettings) {
         let (into, back) = spaces(&s.negative);
         let (into, back) = (into.to_f32(), back.to_f32());
         let mul = |m: &[[f32; 3]; 3], v: [f32; 3]| m.map(|r| r[0] * v[0] + r[1] * v[1] + r[2] * v[2]);
+        let colour = roll_colour(&s.negative);
         let w = img.width;
         par_rows(&mut img.data, w, |_, row| {
             for px in row {
                 let scan = mul(&into, *px).map(unit);
-                *px = mul(&back, c.convert_with(&tables, scan));
+                *px = scaled_colour(mul(&back, c.convert_with(&tables, scan)), colour);
             }
         });
     });
@@ -272,11 +273,26 @@ pub fn pixel_converter(s: &DevelopSettings) -> impl Fn([f32; 3]) -> [f32; 3] + u
     });
     let (into, back) = spaces(&s.negative);
     let (into, back) = (into.to_f32(), back.to_f32());
+    let colour = roll_colour(&s.negative);
     move |px| {
         let Some((c, tables)) = &on else { return px };
         let mul = |m: &[[f32; 3]; 3], v: [f32; 3]| m.map(|r| r[0] * v[0] + r[1] * v[1] + r[2] * v[2]);
-        mul(&back, c.convert_with(tables, mul(&into, px).map(unit)))
+        scaled_colour(mul(&back, c.convert_with(tables, mul(&into, px).map(unit))), colour)
     }
+}
+
+/// The roll's colour scale ([`Negative::roll_colour`]), `None` when it changes nothing.
+fn roll_colour(n: &Negative) -> Option<f32> {
+    let k = n.sanitized().roll_colour as f32;
+    ((k - 1.0).abs() > 1e-4).then_some(k)
+}
+
+/// `px` (linear Rec.2020) with its colour scaled by `k` at the same lightness and hue, in Oklab,
+/// whose chroma follows what the eye sees.
+fn scaled_colour(px: [f32; 3], k: Option<f32>) -> [f32; 3] {
+    let Some(k) = k else { return px };
+    let l = lightcraft_color::perceptual::oklab_from_2020(px);
+    lightcraft_color::perceptual::oklab_to_2020([l[0], l[1] * k, l[2] * k])
 }
 
 /// `src` as the rest of the pipeline sees it: converted to a positive when the settings convert a
@@ -722,6 +738,7 @@ mod tests {
             clip_method: "nope".into(),
             base_from_border: true,
             roll: "nope".into(),
+            roll_colour: f64::NAN,
             mids_red: f64::NAN,
             mids_green: 1e9,
             mids_blue: -1e9,

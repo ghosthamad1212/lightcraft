@@ -110,6 +110,32 @@ pub(crate) fn converted_mean(src: &lightcraft_raster::Rgb32f, d: &DevelopSetting
     (n > 0.0).then(|| sum.map(|v| (v / n).exp()))
 }
 
+/// Mid-tones (CIELAB lightness 15..95) whose chroma [`mid_chroma`] averages.
+const MID_TONES: (f32, f32) = (15.0, 95.0);
+/// The size of the small render [`mid_chroma`] reads.
+const CHROMA_RENDER: usize = 480;
+
+/// The mean CIELAB chroma of the mid-tones of `src` developed with `d` (the whole develop, as the
+/// picture shows), inside the measurement's border; `None` with no mid-tones there.
+fn mid_chroma(src: &lightcraft_raster::Rgb32f, info: &lightcraft_pipeline::SourceInfo, d: &DevelopSettings) -> Option<f64> {
+    let img = lightcraft_pipeline::render(src, info, d, &lightcraft_pipeline::RenderRequest::fit(CHROMA_RENDER, CHROMA_RENDER)).image;
+    let (w, h) = (img.width, img.height);
+    let b = (d.negative.border / 100.0).clamp(0.0, 0.45);
+    let (bx, by) = ((w as f64 * b) as usize, (h as f64 * b) as usize);
+    let (mut n, mut sum) = (0f64, 0f64);
+    for y in by..h.saturating_sub(by) {
+        for x in bx..w.saturating_sub(bx) {
+            let p = img.data.get(y * w + x)?;
+            let lab = lightcraft_color::perceptual::srgb_to_cielab([p[0], p[1], p[2]].map(|v| f32::from(v) / 255.0));
+            if lab[0] > MID_TONES.0 && lab[0] < MID_TONES.1 {
+                sum += f64::from(lab[1].hypot(lab[2]));
+                n += 1.0;
+            }
+        }
+    }
+    (n > 0.0).then(|| sum / n)
+}
+
 /// Exposure, temperature and tint moved so a conversion whose overall colour is `now` comes out
 /// `want`: exposure by the luminance ratio, temperature and tint by solving the white balance
 /// gains (red and blue against each other, green against both) for the colour ratios.
@@ -284,6 +310,7 @@ pub fn specs() -> Vec<CommandSpec> {
                         n.scan_space = space;
                         // a frame measured alone is no longer part of a roll's measurement
                         n.roll.clear();
+                        n.roll_colour = 1.0;
                     }
                     out = state(n, c)?;
                     if measuring {
@@ -346,20 +373,51 @@ pub fn specs() -> Vec<CommandSpec> {
                 let o = lightcraft_pipeline::negative::measure_options(&template);
                 let measured = roll::measure_roll(&frames, process, &o).map_err(|e| bad(c, e))?;
                 let label = "Convert Roll";
-                let mut report = Vec::with_capacity(ids.len());
                 let films = roll::films(&frames);
-                let ops: Vec<Op> = ids
+                // each frame's conversion as measured with the roll, before the roll's colour
+                let mut developed: Vec<Option<DevelopSettings>> = ids
                     .iter()
-                    .zip(measured.iter().zip(&spaces).zip(&films))
-                    .filter_map(|(id, ((m, space), film))| {
+                    .zip(measured.iter().zip(&spaces))
+                    .map(|(id, (m, space))| {
                         let mut d = (*s.develop_of(*id)?).clone();
                         d.negative = Negative {
                             measured: Some(lightcraft_pipeline::negative::stored(m)),
                             scan_space: *space,
                             roll: if process == roll::Process::Frame { String::new() } else { process.name().to_string() },
+                            roll_colour: 1.0,
                             ..template.clone()
                         };
-                        report.push(json!({"id": id.0, "measuredBase": if m.base_from_border { "border" } else { "image" }, "film": film}));
+                        Some(d)
+                    })
+                    .collect();
+                // The roll's colour: from the mean colour its frames convert to, per film.
+                let chroma: Vec<Option<f64>> = developed
+                    .iter()
+                    .zip(sources.iter().zip(&infos))
+                    .map(|(d, (src, info))| d.as_ref().and_then(|d| mid_chroma(src, info, d)))
+                    .collect();
+                if process != roll::Process::Frame {
+                    for film in 0..films.iter().copied().max().map_or(0, |g| g + 1) {
+                        let own: Vec<f64> = (0..ids.len()).filter(|i| films[*i] == film).filter_map(|i| chroma[i]).collect();
+                        if own.is_empty() {
+                            continue;
+                        }
+                        let k = f64::from(roll::roll_colour((own.iter().sum::<f64>() / own.len() as f64) as f32));
+                        for (i, d) in developed.iter_mut().enumerate() {
+                            if let Some(d) = d.as_mut().filter(|_| films[i] == film) {
+                                d.negative.roll_colour = k;
+                            }
+                        }
+                    }
+                }
+                let mut report = Vec::with_capacity(ids.len());
+                let ops: Vec<Op> = ids
+                    .iter()
+                    .zip(developed)
+                    .zip(measured.iter().zip(&films).zip(&chroma))
+                    .filter_map(|((id, d), ((m, film), chroma))| {
+                        let d = d?;
+                        report.push(json!({"id": id.0, "measuredBase": if m.base_from_border { "border" } else { "image" }, "film": film, "midChroma": chroma, "colour": d.negative.roll_colour}));
                         s.develop_op(*id, d, label)
                     })
                     .collect();
@@ -388,7 +446,8 @@ pub fn specs() -> Vec<CommandSpec> {
                 if ids.is_empty() {
                     return Err(bad(c, "select the frames to match besides the active one"));
                 }
-                let template = Negative { base: None, gray: None, gray2: None, measured: None, roll: String::new(), ..rd.negative.clone() };
+                let template =
+                    Negative { base: None, gray: None, gray2: None, measured: None, roll: String::new(), roll_colour: 1.0, ..rd.negative.clone() };
                 let label = "Match Frames";
                 let (mut ops, mut report) = (Vec::new(), Vec::new());
                 for id in ids {
