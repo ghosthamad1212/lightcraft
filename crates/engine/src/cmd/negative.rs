@@ -159,6 +159,10 @@ struct Choices {
     /// every frame, the way a lab prints a roll a little lighter or richer as the photographer asks.
     exposure: Option<f64>,
     saturation: Option<f64>,
+    /// The Temp and Tint sliders: on a roll, one colour balance for every frame, the way a lab
+    /// prints a roll a little warmer or less green as the photographer asks.
+    temp: Option<f64>,
+    tint: Option<f64>,
 }
 
 impl Choices {
@@ -189,6 +193,8 @@ impl Choices {
             advanced: flag(p, "advanced", c)?,
             exposure: number(p, "exposure", -5.0, 5.0, c)?,
             saturation: number(p, "saturation", -50.0, 50.0, c)?,
+            temp: number(p, "temp", -50.0, 50.0, c)?,
+            tint: number(p, "tint", -50.0, 50.0, c)?,
         })
     }
 
@@ -233,6 +239,8 @@ impl Choices {
             (&mut n.black_clip, self.black_clip),
             (&mut n.exposure, self.exposure),
             (&mut n.saturation, self.saturation),
+            (&mut n.temp, self.temp),
+            (&mut n.tint, self.tint),
         ] {
             if let Some(v) = v {
                 *field = v;
@@ -251,7 +259,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Convert Negative",
             [],
             None,
-            "{on?: bool (default true; false changes the other choices and leaves the conversion off), measure?: bool (measure the scan again, also while off), clearBase?: bool, clearGray?: bool (both gray points), advanced?: bool, preset?: film preset name, tone?, look?: names (\"\" = the preset's), paper?: glossy|lustre (the paper the `paper` tone prints on: lustre has softer blacks; \"\" = glossy), wb?: name (\"\" = As Shot: presets set none), presat?: 1..5 (null = the preset's), autoBalance?: neutral|warm|cool|average|blend|grey_line|off (grey_line fits a straight grey line in density over the frame, or the roll, and measures again), border?: 0..45 (% of each edge the measurement leaves out, default 15), whiteClip?, blackClip?: 0..5 (% of samples clipped, default 0.3 and 1), clipMethod?: channel|shared (shared keeps the colour balance), baseFromBorder?: bool (take the film base from unexposed film in the border strip when there is some; default true), exposure?: -5..5 (stops: the Exposure slider; on a roll, how light every frame prints), saturation?: -50..50 (the Saturation slider; on a roll, how colourful every frame prints)} — the photo is a film negative, converted to a positive; switching it on measures the scan, and so does changing what the measurement reads (border, clips, clip method) → the conversion; `measuredBase` says where the film base came from (border or image)",
+            "{on?: bool (default true; false changes the other choices and leaves the conversion off), measure?: bool (measure the scan again, also while off), clearBase?: bool, clearGray?: bool (both gray points), advanced?: bool, preset?: film preset name, tone?, look?: names (\"\" = the preset's), paper?: glossy|lustre (the paper the `paper` tone prints on: lustre has softer blacks; \"\" = glossy), wb?: name (\"\" = As Shot: presets set none), presat?: 1..5 (null = the preset's), autoBalance?: neutral|warm|cool|average|blend|grey_line|off (grey_line fits a straight grey line in density over the frame, or the roll, and measures again), border?: 0..45 (% of each edge the measurement leaves out, default 15), whiteClip?, blackClip?: 0..5 (% of samples clipped, default 0.3 and 1), clipMethod?: channel|shared (shared keeps the colour balance), baseFromBorder?: bool (take the film base from unexposed film in the border strip when there is some; default true), exposure?: -5..5 (stops: the Exposure slider; on a roll, how light every frame prints), saturation?: -50..50 (the Saturation slider; on a roll, how colourful every frame prints), temp?, tint?: -50..50 (the Temp and Tint sliders; on a roll, one colour balance for every frame)} — the photo is a film negative, converted to a positive; switching it on measures the scan, and so does changing what the measurement reads (border, clips, clip method) → the conversion; `measuredBase` says where the film base came from (border or image)",
             has_active,
             |s, p| {
                 let c = "develop.negative";
@@ -311,7 +319,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Convert Roll",
             [],
             None,
-            "{ids?: photo ids (default the selection), process?: roll|roll_fixed|frame (default roll: one film base and colour for the roll, each frame's own density range; roll_fixed: one measurement for every frame; frame: each alone; frames whose film bases differ in colour are measured as separate films), advanced?: bool, preset?: film preset name, tone?, look?: names (\"\" = the preset's), paper?: glossy|lustre (the paper the `paper` tone prints on: lustre has softer blacks; \"\" = glossy), wb?: name (\"\" = As Shot: presets set none), presat?: 1..5 (null = the preset's), autoBalance?: neutral|warm|cool|average|blend|grey_line|off (grey_line fits a straight grey line in density over the frame, or the roll, and measures again), border?: 0..45 (% of each edge the measurement leaves out, default 15), whiteClip?, blackClip?: 0..5 (% of samples clipped, default 0.3 and 1), clipMethod?: channel|shared (shared keeps the colour balance), baseFromBorder?: bool (take the film base from unexposed film in the border strip when there is some; default true), exposure?: -5..5 (stops: the Exposure slider; on a roll, how light every frame prints), saturation?: -50..50 (the Saturation slider; on a roll, how colourful every frame prints)} — convert the frames of one roll together: the active photo's conversion settings (with these choices) go to every frame, measured as `process` says, in one undo step → {changed, process, frames: [{id, measuredBase, film}]} (film: which film of the selection the frame is on, from 0)",
+            "{ids?: photo ids (default the selection), process?: roll|roll_fixed|frame (default roll: one film base and colour for the roll, each frame's own density range; roll_fixed: one measurement for every frame; frame: each alone; frames whose film bases differ in colour are measured as separate films), advanced?: bool, preset?: film preset name, tone?, look?: names (\"\" = the preset's), paper?: glossy|lustre (the paper the `paper` tone prints on: lustre has softer blacks; \"\" = glossy), wb?: name (\"\" = As Shot: presets set none), presat?: 1..5 (null = the preset's), autoBalance?: neutral|warm|cool|average|blend|grey_line|off (grey_line fits a straight grey line in density over the frame, or the roll, and measures again), border?: 0..45 (% of each edge the measurement leaves out, default 15), whiteClip?, blackClip?: 0..5 (% of samples clipped, default 0.3 and 1), clipMethod?: channel|shared (shared keeps the colour balance), baseFromBorder?: bool (take the film base from unexposed film in the border strip when there is some; default true), exposure?: -5..5 (stops: the Exposure slider; on a roll, how light every frame prints), saturation?: -50..50 (the Saturation slider; on a roll, how colourful every frame prints), temp?, tint?: -50..50 (the Temp and Tint sliders; on a roll, one colour balance for every frame)} — convert the frames of one roll together: the active photo's conversion settings (with these choices) go to every frame, measured as `process` says, in one undo step → {changed, process, frames: [{id, measuredBase, film}]} (film: which film of the selection the frame is on, from 0)",
             has_selection,
             |s, p| {
                 let c = "develop.negativeRoll";
