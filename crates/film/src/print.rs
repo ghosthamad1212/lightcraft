@@ -28,7 +28,7 @@
 //! 2.2 per decade of exposure, a longer toe than shoulder), not any product's curve or table.
 //!
 //! On this fork the constants below (paper maximum, black and white exposures, the low key, the
-//! colour gain and the highlight roll-off) were tuned by comparing whole-roll renders with the
+//! colour gain, the highlight roll-off and the highlight tint) were tuned by comparing whole-roll renders with the
 //! repository owner's own scanner-software exports of the same frames, at the owner's request.
 //! That is outside the clean-room standard (`standards/clean-room.md` §2.3), so this tuning must
 //! not be proposed upstream until a decision there allows it.
@@ -125,6 +125,14 @@ const SHADOW_COLOUR: f32 = 2.0;
 /// Levelled density below which [`SHADOW_COLOUR`] gives way again: right on the film base the three
 /// layers still converge into the paper's neutral black.
 const SHADOW_COLOUR_FLOOR: f32 = 0.06;
+/// Paper exposure (log10) taken off the yellow (red and green layers against blue) and off the
+/// green (green against red) at the white point, growing with the square of the way from the key
+/// up to it. The colour fade into paper white leaves highlights a little magenta and blue against
+/// the mid-tones; the reference renderings print white walls, shirts and skies clean or slightly
+/// warm, so the last stretch toward paper white leans toward green-yellow instead. Roll
+/// conversions only (where it was measured), like [`KEY_FOLLOW`]: a single frame keeps neutral
+/// whites.
+const HIGHLIGHT_TINT: (f32, f32) = (0.025, 0.02);
 /// Gain on the yellow–blue difference (the blue layer against the other two) relative to the
 /// red–green one: a colour negative's blue layer spans more density than the others, so leaving
 /// both at one gain over-saturates yellows and blues.
@@ -203,6 +211,8 @@ pub struct Print {
     warm: f32,
     /// Paper exposure taken off every tone ([`KEY_FOLLOW`]): positive prints lighter.
     lift: f32,
+    /// Share of [`HIGHLIGHT_TINT`] the print gets: all of it on a roll, none on a single frame.
+    tint: f32,
 }
 
 impl Print {
@@ -226,6 +236,7 @@ impl Print {
         // A key denser than HIGH_KEY is a light scene: it is placed no further down than HIGH_KEY, so
         // it prints lighter than mid-grey.
         let guard = |k: f32| if k < low { low + DARK_SCENE * (low - k) } else { k.min(HIGH_KEY) };
+        let grade_given = matches!(grade, Some(g) if g.is_finite());
         let lift = match grade {
             Some(g) if g.is_finite() && key.is_finite() => KEY_FOLLOW * (key.clamp(0.05, 0.95).max(low) - LOW_KEY),
             _ => 0.0,
@@ -254,6 +265,7 @@ impl Print {
             top: 1.0 - grade,
             warm: 0.0,
             lift,
+            tint: if grade_given { 1.0 } else { 0.0 },
         }
     }
 
@@ -291,17 +303,23 @@ impl Print {
         let u = [0, 1, 2].map(|ch| self.density(q[ch]) + self.filtration[ch]);
         let m = (u[0] + u[1] + u[2]) / 3.0;
         // colour fades into the paper's black and, partly, into its white
-        let fade = (m / SHADOW).clamp(0.0, 1.0) * (1.0 - HIGHLIGHT_COLOUR * ((m - self.key) / self.top).clamp(0.0, 1.0));
+        let high = ((m - self.key) / self.top).clamp(0.0, 1.0);
+        let fade = (m / SHADOW).clamp(0.0, 1.0) * (1.0 - HIGHLIGHT_COLOUR * high);
+        // the highlight tint, as paper exposure taken off each channel (red, green, blue)
+        let (yellow, green) = HIGHLIGHT_TINT;
+        let tint = [yellow / 3.0 - green / 2.0, yellow / 3.0 + green / 2.0, -2.0 * yellow / 3.0].map(|t| t * self.tint * high * high);
         let depth = ((self.key - m) / self.key).clamp(0.0, 1.0);
         let shadow = 1.0 + SHADOW_COLOUR * depth * depth * (m / SHADOW_COLOUR_FLOOR).clamp(0.0, 1.0);
         let colour = self.colour * fade * shadow;
         let u = crosstalk(u, m, ((THIN_KEY - self.key) / THIN_SPAN).clamp(0.0, 1.0), self.warm);
-        u.map(|d| {
+        [0, 1, 2].map(|ch| {
+            let d = u[ch];
             let dm = m - self.key;
             let x = self.x_mid
                 - self.lift
                 - if dm > 0.0 { self.highlights * libm::powf(dm / self.top, SHOULDER) * self.top } else { self.contrast * dm }
-                - colour * (d - m);
+                - colour * (d - m)
+                - tint[ch];
             libm::powf(10.0, -(paper(x, self.dmax) - DMIN)).clamp(0.0, 1.0)
         })
     }
@@ -369,6 +387,19 @@ mod tests {
         // relative to their brightness, shadows carry more colour than the key: the paper's shoulder
         // alone would leave them at about the key's (measured 1.03×, and 1.8× with the shadow gain)
         assert!(chroma(0.15) > 1.4 * chroma(0.4), "{} {}", chroma(0.15), chroma(0.4));
+    }
+
+    #[test]
+    fn on_a_roll_whites_lean_green_yellow_while_the_key_and_a_single_frame_stay_grey() {
+        let q = |u: f32| (libm::exp2f(u * 3.0) - 1.0) / 7.0;
+        let roll = Print::new(0.4, Some(0.4), 0.0, 3.0, Surface::Glossy);
+        let white = roll.apply([q(0.95); 3]);
+        // yellow: blue below red and green; green: green above red
+        assert!(white[2] < white[0] && white[1] > white[0], "{white:?}");
+        let key = roll.apply([q(0.4); 3]);
+        assert!((key[0] - key[2]).abs() < 1e-6 && (key[0] - key[1]).abs() < 1e-6, "{key:?}");
+        let single = Print::new(0.4, None, 0.0, 3.0, Surface::Glossy).apply([q(0.95); 3]);
+        assert!((single[0] - single[2]).abs() < 1e-6 && (single[0] - single[1]).abs() < 1e-6, "{single:?}");
     }
 
     #[test]
