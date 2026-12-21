@@ -34,6 +34,10 @@ const ESSENTIAL: [&str; 5] = ["negative.exposure", "negative.brightness", "negat
 /// The sliders under Advanced in either mode.
 const MORE_SLIDERS: [&str; 3] = ["negative.saturation", "negative.softHighs", "negative.softLows"];
 
+/// Scan Deblur: how much of the scan's blur comes out of its edges, and the blur's size (Measure
+/// Blur sets it from the scan).
+const DEBLUR: [&str; 2] = ["negative.deblur", "negative.deblurRadius"];
+
 /// The colour balance by tonal range, under Advanced in either mode.
 const BALANCE: [&str; 11] = [
     "negative.highsRed",
@@ -452,6 +456,18 @@ fn advanced(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &lightcraft_develop::
     for c in MORE_SLIDERS {
         control(app, ui, d, c, true);
     }
+    divider(ui);
+    note(ui, "Scan Detail");
+    for c in DEBLUR {
+        control(app, ui, d, c, true);
+    }
+    padded(ui, |ui| {
+        if text_button(ui, "negative-measureBlur", "Measure Blur", false).clicked()
+            && let Err(e) = app.run("develop.negativeMeasureBlur", json!({}))
+        {
+            app.toast(ui.ctx(), e);
+        }
+    });
     divider(ui);
     note(ui, "Color Balance");
     for c in BALANCE {

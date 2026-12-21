@@ -307,6 +307,36 @@ pub fn specs() -> Vec<CommandSpec> {
             }
         ),
         cmd!(
+            "develop.negativeMeasureBlur",
+            "Measure Scan Blur",
+            [],
+            None,
+            "{amount?: 0..100 (also sets Scan Deblur; default: leaves it, or 100 when it is off)} — measures the optical blur of the active photo's scan on its sharpest edges, at full size inside its crop, and sets Deblur Radius to it (pixels of the original scan) → {radius, amount}; an error when the scan has too few sharp edges to measure",
+            has_active,
+            |s, p| {
+                let c = "develop.negativeMeasureBlur";
+                let id = s.active().ok_or_else(|| bad(c, "no active photo"))?;
+                let amount = number(p, "amount", 0.0, 100.0, c)?;
+                let d = s.develop_of(id).unwrap_or_default();
+                let src = s.source_now(id, SourceLevel::Full).map_err(|e| bad(c, e))?;
+                // the source may be smaller than the original (a reduced raw): measure in its pixels, store in the original's
+                let native = s.catalog.photo(id).map_or(0, |p| p.width.max(p.height) as usize);
+                let per_px = if native > 0 { native as f64 / src.width.max(src.height).max(1) as f64 } else { 1.0 };
+                let radius = lightcraft_pipeline::deblur::estimate(&framed(&src, &d))
+                    .ok_or_else(|| bad(c, "the scan has too few sharp edges to measure its blur; set Deblur Radius by hand"))?;
+                let radius = (radius as f64 * per_px).clamp(0.3, 3.0);
+                let mut out = Value::Null;
+                super::develop::edit(s, c, "Measure Scan Blur", |d: &mut DevelopSettings| {
+                    let n = &mut d.negative;
+                    n.deblur_radius = (radius * 100.0).round() / 100.0;
+                    n.deblur = amount.unwrap_or(if n.deblur > 0.0 { n.deblur } else { 100.0 });
+                    out = json!({"radius": n.deblur_radius, "amount": n.deblur});
+                    Ok(())
+                })?;
+                Ok(out)
+            }
+        ),
+        cmd!(
             "develop.negativeRoll",
             "Convert Roll",
             [],
