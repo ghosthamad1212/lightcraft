@@ -71,7 +71,7 @@ fn full_json(s: &DevelopSettings) -> Value {
 /// by the control specs). Each named control is compared with the same control at a value it is not
 /// set to, so a control the recipe sets to its default (a reset) is stored too, and nothing else is.
 /// `None` when the recipe names nothing that is stored, or a control that cannot be written.
-fn recipe_partial(recipe: &[(String, f64)]) -> Option<Value> {
+pub(super) fn recipe_partial(recipe: &[(String, f64)]) -> Option<Value> {
     let (mut named, mut other) = (DevelopSettings::default(), DevelopSettings::default());
     for (id, v) in recipe {
         if !controls::set(&mut named, id, *v) {
@@ -89,6 +89,15 @@ fn recipe_partial(recipe: &[(String, f64)]) -> Option<Value> {
 
 /// The longest name or group a saved recipe preset may have (characters).
 const MAX_PRESET_TEXT: usize = 100;
+
+/// The name a preset is saved under: `name`, trimmed, at most [`MAX_PRESET_TEXT`] characters.
+pub(super) fn preset_name(p: &Value, c: &str) -> Result<String> {
+    let name = str_param(p, "name").map(str::trim).filter(|n| !n.is_empty()).ok_or_else(|| bad(c, "missing name"))?;
+    if name.chars().count() > MAX_PRESET_TEXT {
+        return Err(bad(c, format!("a name or group is at most {MAX_PRESET_TEXT} characters")));
+    }
+    Ok(name.to_string())
+}
 
 pub(super) fn crop_dims(s: &Session, id: PhotoId) -> (f64, f64) {
     let p = s.catalog.photo(id);
@@ -1389,9 +1398,9 @@ pub fn specs() -> Vec<CommandSpec> {
             always,
             |s, p| {
                 const C: &str = "preset.saveRecipe";
-                let name = str_param(p, "name").map(str::trim).filter(|n| !n.is_empty()).ok_or_else(|| bad(C, "missing name"))?.to_string();
+                let name = preset_name(p, C)?;
                 let group = str_param(p, "group").map(str::trim).filter(|g| !g.is_empty()).unwrap_or("Import Recipes").to_string();
-                if name.chars().count() > MAX_PRESET_TEXT || group.chars().count() > MAX_PRESET_TEXT {
+                if group.chars().count() > MAX_PRESET_TEXT {
                     return Err(bad(C, format!("a name or group is at most {MAX_PRESET_TEXT} characters")));
                 }
                 let recipe = super::recipe_param(p, C)?;

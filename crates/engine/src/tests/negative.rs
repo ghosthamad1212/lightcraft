@@ -366,3 +366,63 @@ fn choosing_the_grey_line_measures_again_and_leaving_it_does_too() {
     s.execute("develop.negative", &json!({"autoBalance": "warm"})).unwrap();
     assert_eq!(negative(&s).measured, Some(plain), "back to a plain balance, measured as before");
 }
+
+/// The print sliders a film stock carries, as `negative.saveStock` reports them.
+fn print_sliders(n: &lightcraft_develop::Negative) -> [f64; 5] {
+    [n.exposure, n.contrast, n.saturation, n.temp, n.tint]
+}
+
+#[test]
+fn a_film_stock_saved_from_one_frame_prints_every_frame_of_the_next_roll_alike() {
+    let mut s = Session::with_demo();
+    let tuned_id = s.active().unwrap();
+    let others: Vec<u64> = s.visible_cloned().iter().filter(|x| **x != tuned_id).take(2).map(|x| x.0).collect();
+    let sliders = |s: &Session, id: u64| print_sliders(&s.develop_of(crate::PhotoId(id)).unwrap().negative);
+    s.execute("develop.negative", &json!({"exposure": 0.7, "contrast": 12, "saturation": -20, "temp": 15, "tint": -8})).unwrap();
+    let tuned = print_sliders(&negative(&s));
+    let r = s.execute("negative.saveStock", &json!({"name": "Test Stock"})).unwrap();
+    let keys = ["exposure", "contrast", "saturation", "temp", "tint"];
+    assert_eq!(keys.map(|k| r["values"][k].as_f64().unwrap()), tuned, "{r}");
+    for id in &others {
+        assert_ne!(sliders(&s, *id), tuned, "frame {id} starts elsewhere");
+    }
+    // the next roll of the same stock: every frame takes its sliders
+    s.execute("develop.negativeRoll", &json!({"ids": others, "stock": "Test Stock"})).unwrap();
+    for id in &others {
+        assert_eq!(sliders(&s, *id), tuned, "frame {id}");
+    }
+    // a slider given in the same call wins over the stock's; the rest still come from the stock
+    s.execute("develop.negativeRoll", &json!({"ids": others, "stock": "Test Stock", "exposure": -tuned[0]})).unwrap();
+    for id in &others {
+        let got = sliders(&s, *id);
+        assert_eq!((got[0], &got[1..]), (-tuned[0], &tuned[1..]), "frame {id}");
+    }
+    // saving the name again replaces that stock's values: still one stock by that name
+    s.execute("develop.negative", &json!({"saturation": -tuned[2]})).unwrap();
+    s.execute("negative.saveStock", &json!({"name": "Test Stock"})).unwrap();
+    let stocks = s.execute("negative.stocks", &json!({})).unwrap();
+    let named: Vec<_> = stocks.as_array().unwrap().iter().filter(|x| x["name"] == "Test Stock").collect();
+    assert_eq!(named.len(), 1, "{stocks}");
+    assert_eq!(named[0]["values"]["saturation"].as_f64(), Some(-tuned[2]), "{stocks}");
+}
+
+#[test]
+fn an_unknown_film_stock_is_an_error_and_changes_nothing() {
+    let mut s = Session::with_demo();
+    // only a converted negative has a film stock to save
+    assert!(s.execute("negative.saveStock", &json!({"name": "Test Stock"})).is_err());
+    let ids: Vec<crate::PhotoId> = s.visible_cloned().iter().take(3).copied().collect();
+    let all: Vec<u64> = ids.iter().map(|i| i.0).collect();
+    let before: Vec<_> = ids.iter().map(|id| s.develop_of(*id).unwrap()).collect();
+    let presets = s.presets.len();
+    for (c, p) in
+        [("develop.negative", json!({"stock": "Nope 800", "exposure": 1})), ("develop.negativeRoll", json!({"ids": all, "stock": "Nope 800"}))]
+    {
+        let e = s.execute(c, &p).unwrap_err().to_string();
+        assert!(e.contains("Nope 800"), "{c}: {e}");
+    }
+    for (id, d) in ids.iter().zip(&before) {
+        assert_eq!(s.develop_of(*id).unwrap(), *d, "photo {}", id.0);
+    }
+    assert_eq!(s.presets.len(), presets);
+}
