@@ -318,6 +318,8 @@ controls! {
     "negative.push" => negative.push, "Push / Pull", Negative, -1, 3, 0, 1, 0, Centered;
     "negative.softHighs" => negative.soft_highs, "Soft Highlights", Negative, 0, 100, 0, 1, 0, Plain;
     "negative.softLows" => negative.soft_lows, "Soft Shadows", Negative, 0, 100, 0, 1, 0, Plain;
+    "negative.deblur" => negative.deblur, "Scan Deblur", Negative, 0, 100, 0, 1, 0, Plain;
+    "negative.deblurRadius" => negative.deblur_radius, "Deblur Radius", Negative, 0.3, 3, 1, 0.05, 2, Plain;
     "negative.midsRed" => negative.mids_red, "Midtones Cyan / Red", Negative, -50, 50, 0, 1, 0, Gradient { from: "#30b8c0", to: "#d84040" };
     "negative.midsGreen" => negative.mids_green, "Midtones Magenta / Green", Negative, -50, 50, 0, 1, 0, Gradient { from: "#c040b0", to: "#3aa040" };
     "negative.midsBlue" => negative.mids_blue, "Midtones Yellow / Blue", Negative, -50, 50, 0, 1, 0, Gradient { from: "#e0b030", to: "#3a78d8" };

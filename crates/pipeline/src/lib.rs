@@ -39,6 +39,7 @@ pub mod light_v3;
 // generated (`light_v3_params.rs`), kept in its own compact layout
 #[rustfmt::skip]
 pub mod light_v3_params;
+pub mod deblur;
 pub mod local;
 pub mod local_tone;
 pub mod lut;
@@ -739,6 +740,8 @@ pub fn lin_needs_cpu_stage(info: &SourceInfo, s: &DevelopSettings) -> bool {
 /// scene-linear stage, in place.
 pub fn lin_cpu(img: &mut Rgb32f, info: &SourceInfo, p: &Plan<'_>) {
     let s = &*p.settings;
+    // (the scan's own blur comes out of the light it recorded, before the inversion bends it)
+    negative::deblur(img, s, p.px_per_long / p.native_long.max(1) as f64);
     // (the negative becomes a positive before anything edits it)
     negative::apply(img, s);
     // (before the white balance: the gain's input is the as-shot development, as in the file)

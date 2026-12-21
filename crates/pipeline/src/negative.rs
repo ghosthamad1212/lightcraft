@@ -261,6 +261,17 @@ pub fn apply(img: &mut Rgb32f, s: &DevelopSettings) {
     });
 }
 
+/// Scan Deblur ([`crate::deblur`]) of a negative's scan `img`, drawn at `scale` output pixels per
+/// pixel of the original scan: the blur's radius is in the original's pixels.
+pub fn deblur(img: &mut Rgb32f, s: &DevelopSettings, scale: f64) {
+    let n = &s.negative;
+    if !enabled(s) || n.deblur.is_nan() || n.deblur <= 0.0 {
+        return;
+    }
+    let sigma = (n.deblur_radius * scale) as f32;
+    crate::timed("deblur", || crate::deblur::apply(img, sigma, (n.deblur / 100.0) as f32));
+}
+
 /// The conversion of one source pixel (linear Rec.2020) to the positive the pipeline sees, for a
 /// few samples (a picker): the identity while the settings convert no negative.
 pub fn pixel_converter(s: &DevelopSettings) -> impl Fn([f32; 3]) -> [f32; 3] + use<> {
@@ -735,9 +746,13 @@ mod tests {
             lows_range: f64::INFINITY,
             soft_highs: f64::NAN,
             soft_lows: 1e9,
+            deblur: 1e9,
+            deblur_radius: f64::INFINITY,
             push: f64::NEG_INFINITY,
         };
-        apply(&mut img, &DevelopSettings { negative, ..DevelopSettings::default() });
+        let s = DevelopSettings { negative, ..DevelopSettings::default() };
+        deblur(&mut img, &s, 1.0);
+        apply(&mut img, &s);
         assert!(img.data.iter().flatten().all(|v| v.is_finite()), "{:?}", &img.data[..6]);
         assert!(measure(&Rgb32f::new(0, 0), 0.08).is_err());
     }

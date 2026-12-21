@@ -358,6 +358,12 @@ pub struct Negative {
     /// Tonal roll-off into white and into black, 0..100.
     pub soft_highs: f64,
     pub soft_lows: f64,
+    /// Scan Deblur: how much of the scan's own optical blur is taken out of its edges before the
+    /// conversion, 0..100 (0: off).
+    pub deblur: f64,
+    /// The scan's blur (Gaussian sigma) in pixels of the original scan, 0.3..3: set by hand or
+    /// measured on the scan (`develop.negativeMeasureBlur`).
+    pub deblur_radius: f64,
 }
 
 impl Default for Negative {
@@ -410,6 +416,8 @@ impl Default for Negative {
             push: 0.0,
             soft_highs: 0.0,
             soft_lows: 0.0,
+            deblur: 0.0,
+            deblur_radius: 1.0,
         }
     }
 }
@@ -470,6 +478,8 @@ impl Negative {
         n.soft_highs = fit(n.soft_highs, 0.0, 100.0, 0.0);
         n.push = fit(n.push, -1.0, 3.0, 0.0);
         n.soft_lows = fit(n.soft_lows, 0.0, 100.0, 0.0);
+        n.deblur = fit(n.deblur, 0.0, 100.0, 0.0);
+        n.deblur_radius = fit(n.deblur_radius, 0.3, 3.0, 1.0);
         n.presat = n.presat.map(|v| fit(v, 1.0, 5.0, 3.0));
         n.border = fit(n.border, 0.0, 45.0, 15.0);
         n.white_clip = fit(n.white_clip, 0.0, 5.0, 0.3);
