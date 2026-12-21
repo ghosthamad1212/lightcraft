@@ -346,6 +346,41 @@ fn rebate_base(pixels: &[[f32; 3]], w: usize, h: usize, inner: (usize, usize, us
     (sum(&base) >= sum(&bright) * 0.8).then_some(base)
 }
 
+/// The share of the picture whose density tells whether it holds a small lamp.
+const LAMP_SHARE: f32 = 0.0003;
+/// How far (stops of density, mean of the channels) the densest [`LAMP_SHARE`] may lie past the
+/// white point before it counts as a lamp: a picture of cloth and walls stays under it.
+const LAMP_FROM: f32 = 0.3;
+/// The most density past [`LAMP_FROM`] that counts, in stops.
+const LAMP_MOST: f32 = 1.0;
+/// How far the white point moves toward a lamp, per stop of density counted. Tuned like the
+/// print's constants ([`crate::print`]).
+const LAMP_ROOM: f32 = 0.4;
+
+/// How much denser (stops, mean of the channels) the white point of the frame `px`, measured alone
+/// as `own`, should lie to leave room for a small lamp in the picture; 0 without one. A chandelier
+/// or a street light covers less of the frame than the white clip leaves out, so the levels ignore
+/// it and take the next brightest thing, white clothes or a lit wall, to paper white; a print
+/// holds those below the lamp.
+pub(crate) fn lamp_room(px: &[[f32; 3]], own: &Measurement) -> f32 {
+    let Some(densest) = quantiles(px, LAMP_SHARE) else { return 0.0 };
+    let l = |v: f32| libm::log2f(v.max(crate::film::MIN_TRANSMITTANCE));
+    let past = (0..3).map(|c| l(own.white[c]) - l(densest[c])).sum::<f32>() / 3.0;
+    if past.is_finite() { LAMP_ROOM * (past - LAMP_FROM).clamp(0.0, LAMP_MOST) } else { 0.0 }
+}
+
+/// `white` moved `room` stops denser ([`lamp_room`]), every channel's range growing by the same
+/// share, so the picture's colours stay.
+pub(crate) fn raise_white(black: [f32; 3], white: [f32; 3], room: f32) -> [f32; 3] {
+    let l = |v: f32| libm::log2f(v.max(crate::film::MIN_TRANSMITTANCE));
+    let span = [0, 1, 2].map(|c| l(black[c]) - l(white[c]));
+    let mean = (span[0] + span[1] + span[2]) / 3.0;
+    if !(mean > 0.0 && room > 0.0) {
+        return white;
+    }
+    [0, 1, 2].map(|c| libm::exp2f(l(white[c]) - room / mean * span[c]).max(crate::film::MIN_TRANSMITTANCE))
+}
+
 /// Per-channel quantile `q` of linear samples (binned on their sRGB encoding, which spreads the
 /// dense end over many more bins than a linear scale would).
 fn quantiles(samples: &[[f32; 3]], q: f32) -> Option<[f32; 3]> {
