@@ -153,21 +153,18 @@ fn apply_luminance(img: &mut Rgb32f, nr: NrLum, contrast: f32) {
 
 pub fn denoise(img: &mut Rgb32f, s: &DevelopSettings, scale: f32, colour_noise: Option<&crate::nrc_joint::JointNoise>) {
     let contrast = nr_contrast_weight(s);
-    // Contrast 0 is the shared developer's blend, unchanged, including joint colour NR.
-    if contrast == 0.0 {
-        let mut craft = crate::bridge::take_craft_rgb32f(img);
-        craft_develop::local::denoise(&mut craft, &crate::bridge::to_craft_settings(s), scale, colour_noise);
-        crate::bridge::put_craft_rgb32f(img, craft);
+    let (lum, colour) = nr_params(s, scale);
+    // luminance first: the joint colour NR measures its noise on what that leaves
+    apply_luminance_nr(img, lum, contrast);
+    if colour.is_none() {
         return;
-    }
-    let (lum, _) = nr_params(s, scale);
-    if let Some(nr) = lum {
-        apply_luminance(img, nr, contrast);
     }
     let mut rest = s.clone();
     rest.detail.nr_luminance = 0.0;
+    let measured = (colour_noise.is_none() && joint_colour_nr(s) && nrc_params(s, scale).is_some())
+        .then(|| crate::nrc_joint::noise_of_tiles(std::slice::from_ref(img)));
     let mut craft = crate::bridge::take_craft_rgb32f(img);
-    craft_develop::local::denoise(&mut craft, &crate::bridge::to_craft_settings(&rest), scale, colour_noise);
+    craft_develop::local::denoise(&mut craft, &crate::bridge::to_craft_settings(&rest), scale, colour_noise.or(measured.as_ref()));
     crate::bridge::put_craft_rgb32f(img, craft);
 }
 

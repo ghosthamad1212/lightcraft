@@ -1368,7 +1368,7 @@ fn color_nr_joint(
                 .filter(|s| s[0] == 1.0 && s.iter().all(|v| v.is_finite()))
                 .map(|s| (s[1], [[s[2], s[3], s[4]], [s[5], s[6], s[7]], [s[8], s[9], s[10]]]))
                 .collect();
-            nrc_joint::noise_from_samples(samples)
+            nrc_joint::noise_from_samples(&samples)
         }
     };
     noise.tolerance = nrc_joint::tolerance(detail);

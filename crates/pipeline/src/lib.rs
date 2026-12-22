@@ -33,6 +33,7 @@ pub mod curve;
 pub mod curve_input;
 pub mod dust;
 pub mod finish;
+mod finish_lanes;
 pub mod geometry;
 pub mod lens_blur;
 pub mod light_v3;
@@ -47,6 +48,7 @@ pub mod mask_space;
 pub mod masks;
 pub mod negative;
 pub mod nrc_joint;
+mod nrc_noise;
 pub mod optics;
 pub mod output;
 pub mod profiles;
@@ -689,11 +691,10 @@ pub fn colour_noise(src: &Rgb32f, info: &SourceInfo, p: &Plan<'_>) -> Option<nrc
     let (lum, _) = local::nr_params(s, p.detail_scale);
     // the source oriented and prefiltered once for all tiles
     let sampled = full.sample_windows(src, *fw, *fh, &windows);
-    let tiles: Vec<Rgb32f> = windows
-        .into_iter()
-        .zip(sampled)
-        .map(|(t, mut img)| {
-            let frame = if (t.w, t.h) == (*fw, *fh) { full.clone() } else { full.window(*fw, *fh, t) };
+    let mut tiles: Vec<(PixelWindow, Rgb32f)> = windows.into_iter().zip(sampled).collect();
+    for_rows(&mut tiles, 1, |_, tiles| {
+        for (t, img) in tiles {
+            let frame = if (t.w, t.h) == (*fw, *fh) { full.clone() } else { full.window(*fw, *fh, *t) };
             let tile = Plan {
                 settings: Cow::Borrowed(s),
                 frame,
@@ -708,14 +709,14 @@ pub fn colour_noise(src: &Rgb32f, info: &SourceInfo, p: &Plan<'_>) -> Option<nrc
                 frame_context: None,
                 ..*p
             };
-            negative::deblur(&mut img, s, p.px_per_long / p.native_long.max(1) as f64);
-            negative::apply(&mut img, s);
-            local_tone::apply(&mut img, info, &tile);
-            local::white_balance(&mut img, info, s);
-            local::apply_luminance_nr(&mut img, lum, local::nr_contrast_weight(s));
-            img
-        })
-        .collect();
+            negative::deblur(img, s, p.px_per_long / p.native_long.max(1) as f64);
+            negative::apply(img, s);
+            local_tone::apply(img, info, &tile);
+            local::white_balance(img, info, s);
+            local::apply_luminance_nr(img, lum, local::nr_contrast_weight(s));
+        }
+    });
+    let tiles: Vec<Rgb32f> = tiles.into_iter().map(|(_, img)| img).collect();
     let noise = nrc_joint::noise_of_tiles(&tiles);
     if let Some(t) = t {
         eprintln!("    nr colour noise model ({} tiles): {:.0} ms", tiles.len(), t.elapsed().as_secs_f64() * 1e3);

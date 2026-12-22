@@ -8,6 +8,7 @@ use lightcraft_geom::Point;
 use lightcraft_raster::Rgba8;
 
 use crate::colorops::ColorOps;
+use crate::finish_lanes::{LANES, LaneRow, LaneTail};
 use crate::geometry::Frame;
 use crate::local::log_lum;
 use crate::output::{DeepImage, DeepSamples, OutputDepth, OutputSpace, OutputTrc};
@@ -177,7 +178,7 @@ fn crystal_row(fp: &FinishParams, y: usize, w: usize) -> Vec<f32> {
 /// process ([`GrainModel`]). `crystal_row`: that row's crystal grain ([`crystal_row`]; empty: the
 /// pixel takes it alone).
 #[inline]
-fn add_grain(fp: &FinishParams, crystal_row: &[f32], x: usize, y: usize, mut e: [f32; 3], hdr: bool) -> [f32; 3] {
+pub(crate) fn add_grain(fp: &FinishParams, crystal_row: &[f32], x: usize, y: usize, mut e: [f32; 3], hdr: bool) -> [f32; 3] {
     let (out_to_norm, long) = (fp.out_to_norm, fp.ow.max(fp.oh));
     match &fp.grain {
         Some(GrainModel::Value(g)) => {
@@ -570,6 +571,124 @@ pub(crate) fn finish_deep(p: &Prepared, s: &DevelopSettings, frame: &Frame, info
     DeepImage { width: w, height: h, space, samples }
 }
 
+/// What the first half of the per-pixel stage needs, once per render: scene-linear pixel to display-linear colour.
+pub(crate) struct ColourStage<'a> {
+    p: &'a Prepared,
+    fp: &'a FinishParams,
+    terms: Vec<[f32; MASK_TERMS]>,
+    vig_fall: Option<VigFalloff>,
+    vig_cols: &'a [f32],
+    preview_light: Option<crate::light_v3::PreviewOps>,
+    exact: bool,
+    srgb: &'a [f32; SRGB_LUT_N + 1],
+    tone_only: bool,
+}
+
+impl ColourStage<'_> {
+    pub(crate) fn width(&self) -> usize {
+        self.p.img.width
+    }
+
+    /// The vignette's term of column `x`.
+    pub(crate) fn vig_col(&self, x: usize) -> f32 {
+        self.vig_cols.get(x).copied().unwrap_or(0.0)
+    }
+
+    /// Whether nothing but exposure and the global tone map changes a pixel, so [`ColourStage::colour`] is [`luminance_tone`].
+    fn tone_only(&self) -> bool {
+        let (p, fp) = (self.p, self.fp);
+        // an adjustment that needs a plane does nothing without it
+        let idle = |amount: f32, plane: bool| amount == 0.0 || !plane;
+        let sharpen_plane = if fp.pixel_sharpen { p.sharpen_blur.is_some() } else { p.texture_blur.is_some() };
+        p.masks.is_empty()
+            && fp.hl == 0.0
+            && fp.sh == 0.0
+            && idle(fp.dehaze, p.dark.is_some())
+            && idle(fp.clar, p.clarity_blur.is_some())
+            && idle(fp.tex, p.texture_blur.is_some())
+            && idle(fp.sharpen, sharpen_plane)
+            && fp.calib.is_none()
+            && fp.shadow_tint == 0.0
+            && fp.proraw.is_none()
+            && fp.light.is_none()
+            && fp.ops.is_identity()
+            && fp.vig.is_none()
+    }
+
+    /// The `n` scene-linear pixels from `i` when only exposure and tone act on them ([`ColourStage::tone_only`]).
+    pub(crate) fn tone_only_pixels(&self, i: usize, n: usize) -> Option<&[[f32; 3]]> {
+        if self.tone_only { self.p.img.data.get(i..i + n) } else { None }
+    }
+
+    /// Pixel `i` up to the gamut mapping: display-linear Rec.2020. `vig_terms`: the vignette's column and row terms.
+    pub(crate) fn colour(&self, i: usize, vig_terms: f32) -> [f32; 3] {
+        let (p, fp) = (self.p, self.fp);
+        let raw = p.img.data[i];
+        let local = pixel_local_terms(p, &self.terms, i);
+        let l_sat = local.values[11];
+        let l_hue = local.values[12];
+        let l_pre = p.log_l.data[i];
+        let l0 = l_pre + fp.ev;
+        let (mut c, l1) = adjust_scene_pixel(p, fp, i, raw, &local);
+
+        // --- local tone in log luminance
+        let shift = l1 - l0;
+        let base = p.base.data[i] + fp.ev + shift;
+        let delta = local_tone_delta(p, fp, i, base, l1, &local);
+        if delta != 0.0 {
+            let g = delta.exp2();
+            c = c.map(|v| v * g);
+        }
+
+        // --- calibration (scene linear, before the tone map)
+        if fp.calib.is_some() || fp.shadow_tint != 0.0 {
+            c = crate::colorops::calibrate(c, fp.calib.as_ref(), fp.shadow_tint);
+        }
+
+        // --- tone map: on luminance with highlight desaturation, or Apple ProRAW's in
+        // Lightroom's chain (per channel, with its Highlights / Shadows)
+        let mut d = match &fp.proraw {
+            Some(map) => proraw_tone(map, fp.lr_hs.as_ref(), c, base),
+            None => luminance_tone(&fp.tone, c, fp.peak),
+        };
+
+        // --- process V4: calibrated Contrast, Blacks (ProPhoto with the sRGB transfer)
+        d = apply_light(d, fp.light.as_ref(), self.preview_light.as_ref(), self.exact, self.srgb);
+
+        // --- colour
+        d = fp.ops.apply(d, l_sat, l_hue);
+        if let Some((dir, amt)) = local.tint {
+            let lab = lightcraft_color::perceptual::oklab_from_2020(d);
+            d = lightcraft_color::perceptual::oklab_to_2020([lab[0], lab[1] + dir[0] * 0.08 * amt, lab[2] + dir[1] * 0.08 * amt]);
+        }
+
+        // --- vignette (display linear, post-crop)
+        if let (Some(v), Some(f)) = (&fp.vig, &self.vig_fall) {
+            let t = f.falloff(vig_terms);
+            if t > 0.0 {
+                let lum = luminance_2020(d).clamp(0.0, 1.0);
+                if v.amount < 0.0 {
+                    let mut f = 1.0 + v.amount * t;
+                    if v.style == VignetteStyle::HighlightPriority {
+                        f += (1.0 - f) * v.highlights * smooth(0.4, 1.0, lum);
+                    }
+                    if v.style == VignetteStyle::PaintOverlay {
+                        d = d.map(|c| c * (1.0 - (-v.amount) * t) + 0.0);
+                    } else {
+                        d = d.map(|c| c * f);
+                    }
+                } else if fp.peak > 1.0 {
+                    // lighten towards SDR white; never pull HDR highlights down to it
+                    d = d.map(|c| c + (1.0 - c).max(0.0) * v.amount * t * 0.85);
+                } else {
+                    d = d.map(|c| c + (1.0 - c) * v.amount * t * 0.85);
+                }
+            }
+        }
+        d
+    }
+}
+
 /// The per-pixel stage: every output pixel's colour in the output primaries, encoded with the sRGB
 /// curve (tone curves and grain applied; not clamped), handed to `store` for the final encoding.
 /// `exact`: encode with the exact sRGB curve instead of the (8/10-bit accurate) table.
@@ -598,74 +717,27 @@ pub(crate) fn finish_with<T: Copy + Default + Send>(
     let vig_fall = vig.as_ref().map(|v| VigFalloff::new(v, aspect));
     let vig_cols: Vec<f32> =
         vig_fall.as_ref().map_or_else(Vec::new, |f| (0..w).map(|x| f.axis((vx + x as f32 + 0.5) / vw * 2.0 - 1.0, true)).collect());
+    let mut stage = ColourStage { p, fp, terms, vig_fall, vig_cols: &vig_cols, preview_light, exact, srgb, tone_only: false };
+    stage.tone_only = stage.tone_only();
+    let tail = LaneTail::new(fp, srgb);
+    let lanes = !exact && !hdr && !stop_after_curves && fp.proof.is_none();
     for_rows(&mut out, w, |y, row| {
-        let vig_row = vig_fall.as_ref().map_or(0.0, |f| f.axis((vy + y as f32 + 0.5) / vh * 2.0 - 1.0, false));
+        let vig_row = stage.vig_fall.as_ref().map_or(0.0, |f| f.axis((vy + y as f32 + 0.5) / vh * 2.0 - 1.0, false));
         // the crystal grain of the whole row at once when its pixels are axis-aligned
         let crystal_row = crystal_row(fp, y, row.len());
-        for (x, px) in row.iter_mut().enumerate() {
-            let i = y * w + x;
-            let raw = p.img.data[i];
-            let local = pixel_local_terms(p, &terms, i);
-            let l_sat = local.values[11];
-            let l_hue = local.values[12];
-            let l_pre = p.log_l.data[i];
-            let l0 = l_pre + fp.ev;
-            let (mut c, l1) = adjust_scene_pixel(p, fp, i, raw, &local);
-
-            // --- local tone in log luminance
-            let shift = l1 - l0;
-            let base = p.base.data[i] + fp.ev + shift;
-            let delta = local_tone_delta(p, fp, i, base, l1, &local);
-            if delta != 0.0 {
-                let g = delta.exp2();
-                c = c.map(|v| v * g);
-            }
-
-            // --- calibration (scene linear, before the tone map)
-            if fp.calib.is_some() || fp.shadow_tint != 0.0 {
-                c = crate::colorops::calibrate(c, fp.calib.as_ref(), fp.shadow_tint);
-            }
-
-            // --- tone map: on luminance with highlight desaturation, or Apple ProRAW's in
-            // Lightroom's chain (per channel, with its Highlights / Shadows)
-            let mut d = match &fp.proraw {
-                Some(map) => proraw_tone(map, fp.lr_hs.as_ref(), c, base),
-                None => luminance_tone(&fp.tone, c, peak),
-            };
-
-            // --- process V4: calibrated Contrast, Blacks (ProPhoto with the sRGB transfer)
-            d = apply_light(d, light.as_ref(), preview_light.as_ref(), exact, srgb);
-
-            // --- colour
-            d = fp.ops.apply(d, l_sat, l_hue);
-            if let Some((dir, amt)) = local.tint {
-                let lab = lightcraft_color::perceptual::oklab_from_2020(d);
-                d = lightcraft_color::perceptual::oklab_to_2020([lab[0], lab[1] + dir[0] * 0.08 * amt, lab[2] + dir[1] * 0.08 * amt]);
-            }
-
-            // --- vignette (display linear, post-crop)
-            if let (Some(v), Some(f)) = (vig, &vig_fall) {
-                let t = f.falloff(vig_cols.get(x).copied().unwrap_or(0.0) + vig_row);
-                if t > 0.0 {
-                    let lum = luminance_2020(d).clamp(0.0, 1.0);
-                    if v.amount < 0.0 {
-                        let mut f = 1.0 + v.amount * t;
-                        if v.style == VignetteStyle::HighlightPriority {
-                            f += (1.0 - f) * v.highlights * smooth(0.4, 1.0, lum);
-                        }
-                        if v.style == VignetteStyle::PaintOverlay {
-                            d = d.map(|c| c * (1.0 - (-v.amount) * t) + 0.0);
-                        } else {
-                            d = d.map(|c| c * f);
-                        }
-                    } else if hdr {
-                        // lighten towards SDR white; never pull HDR highlights down to it
-                        d = d.map(|c| c + (1.0 - c).max(0.0) * v.amount * t * 0.85);
-                    } else {
-                        d = d.map(|c| c + (1.0 - c) * v.amount * t * 0.85);
-                    }
+        if lanes {
+            let row_of = LaneRow { stage: &stage, tail: &tail, crystal_row: &crystal_row, vig_row, y };
+            for (k, run) in row.chunks_mut(LANES).enumerate() {
+                let x0 = k * LANES;
+                let e = row_of.encoded(x0, run.len());
+                for (l, px) in run.iter_mut().enumerate() {
+                    *px = store(vx_u + x0 + l, vy_u + y, [e[0][l], e[1][l], e[2][l]]);
                 }
             }
+            return;
+        }
+        for (x, px) in row.iter_mut().enumerate() {
+            let d = stage.colour(y * w + x, stage.vig_col(x) + vig_row);
 
             // --- gamut map to the output space (desaturate towards luminance until in range);
             // soft proofing maps into the proof space first and shows that in the output space
