@@ -160,7 +160,8 @@ const THIN_SPAN: f32 = 0.2;
 const RED_GREEN: f32 = 0.82;
 /// Extra yellow per unit of warm red–green difference on a thin frame lit by warm light, at most
 /// (fully thin, fully warm): a thin negative shot under tungsten is printed with its warm tones
-/// toward yellow rather than magenta, as a printer keeps a lamp-lit room golden.
+/// toward yellow rather than magenta, as a printer keeps a lamp-lit room golden. A single frame
+/// only: on a roll it made the measured frames worse, on rolls left out of the choice too.
 const DARK_WARM_YELLOW: f32 = 0.5;
 /// The light's warmth (red minus blue of the automatic balance's gammas) above which a frame
 /// counts as warm-lit, and the span over which it becomes fully warm.
@@ -219,7 +220,7 @@ pub struct Print {
     filtration: [f32; 3],
     /// Levelled density from the key to the white point (where the highlight contrast is set).
     top: f32,
-    /// How warm the frame's light is, 0 (neutral or cool) to 1.
+    /// How warm the frame's light is, 0 (neutral or cool, or a frame of a roll) to 1.
     warm: f32,
     /// Paper exposure taken off every tone ([`KEY_FOLLOW`]): positive prints lighter.
     lift: f32,
@@ -289,10 +290,10 @@ impl Print {
     }
 
     /// The same print for a frame whose light has warmth `cast`: the red gamma minus the blue
-    /// gamma of the frame's automatic balance (0 for a neutral light).
+    /// gamma of the frame's automatic balance (0 for a neutral light). Nothing changes on a roll.
     pub fn lit(self, cast: f32) -> Self {
         let warm = if cast.is_finite() { ((cast - WARM_CAST) / WARM_SPAN).clamp(0.0, 1.0) } else { 0.0 };
-        Self { warm, ..self }
+        Self { warm: warm * (1.0 - self.tint), ..self }
     }
 
     /// The same print with a colour filtration: per channel, levelled density added before the
