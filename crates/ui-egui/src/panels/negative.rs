@@ -960,7 +960,7 @@ fn advanced(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &lightcraft_develop::
         control(app, ui, d, c, true);
     }
     padded(ui, |ui| {
-        if text_button(ui, "negative-measureBlur", "Measure Blur", false).clicked()
+        if flat_button(ui, "negative-measureBlur", "Measure Blur", 0.0, false, true)
             && let Err(e) = app.run("develop.negativeMeasureBlur", json!({}))
         {
             app.toast(ui.ctx(), e);

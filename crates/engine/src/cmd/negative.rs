@@ -66,6 +66,13 @@ fn framed(src: &lightcraft_raster::Rgb32f, d: &DevelopSettings) -> lightcraft_ra
     if x1 > x0 && y1 > y0 { o.crop(x0, y0, x1 - x0, y1 - y0) } else { o }
 }
 
+/// Whether `d` crops the scan, but keeps more than half of each side.
+fn recomposes(d: &DevelopSettings) -> bool {
+    let r = d.crop.geometry.rect;
+    let (w, h) = (r.x1 - r.x0, r.y1 - r.y0);
+    w > 0.5 && h > 0.5 && (w < 1.0 || h < 1.0)
+}
+
 /// The scan space photo `id` converts in ([`lightcraft_develop::Negative::scan_space`]): the
 /// camera's own channels for a raw file with a colour matrix. Read after its source is loaded.
 fn scan_space(s: &Session, id: crate::PhotoId) -> Option<[[f64; 3]; 3]> {
@@ -92,14 +99,24 @@ fn samples_of(
     c: &str,
 ) -> Result<lightcraft_pipeline::negative::film::Samples> {
     let o = lightcraft_pipeline::negative::measure_options(n);
+    let read = |img: &lightcraft_raster::Rgb32f| lightcraft_pipeline::negative::samples_in(img, &o, space);
+    // Where the uncropped scan shows the film's own edge, it frames the picture already and a crop
+    // is composition: measuring only what it leaves would move the colours of what stays. A crop
+    // to half a side or less may pick one frame of a strip, so it is measured alone.
+    if recomposes(d)
+        && let Ok(whole) = read(&src.oriented(d.orientation))
+        && whole.ring_base.is_some()
+    {
+        return Ok(whole);
+    }
     let frame = framed(src, d);
-    let mut smp = lightcraft_pipeline::negative::samples_in(&frame, &o, space).map_err(|e| bad(c, e))?;
+    let mut smp = read(&frame).map_err(|e| bad(c, e))?;
     // The film edge sets the colour (the film base is what the conversion takes as white). A crop
     // that leaves the edge out still converts against it: the edge is looked for in the whole scan.
     if smp.ring_base.is_none() && o.base_from_border {
         let whole = src.oriented(d.orientation);
         if (whole.width, whole.height) != (frame.width, frame.height) {
-            smp.ring_base = lightcraft_pipeline::negative::samples_in(&whole, &o, space).ok().and_then(|w| w.ring_base);
+            smp.ring_base = read(&whole).ok().and_then(|w| w.ring_base);
         }
     }
     Ok(smp)
