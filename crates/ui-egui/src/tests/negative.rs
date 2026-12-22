@@ -30,10 +30,9 @@ fn photo_menu_opens_the_panel_and_the_selector_picks_the_film_base() {
     assert_eq!((h.app.ui.right, h.app.ui.view), (RightPanel::Negative, ViewMode::Detail));
     let n = negative(&h);
     assert!(n.enabled && !n.advanced && n.measured.is_some(), "{n:?}");
-    assert!(!h.app.widgets.iter().any(|(w, _)| w == "icon:negBase"), "Simple has no selector");
-    assert!(!h.app.widgets.iter().any(|(w, _)| w == "button:negativeMode-advanced"), "Advanced starts folded");
+    assert!(!h.app.widgets.iter().any(|(w, _)| w == "button:negativeMode-advanced"), "Setup starts folded");
 
-    let r = h.request("ui.clickWidget", json!({"id": "section:neg-advanced"}), T);
+    let r = h.request("ui.clickWidget", json!({"id": "section:neg-setup"}), T);
     assert_eq!(r["ok"], true, "{r}");
     h.settle(SETTLE);
     let r = h.request("ui.clickWidget", json!({"id": "button:negativeMode-advanced"}), T);
@@ -85,7 +84,13 @@ fn the_gray_point_selector_and_the_modes() {
     let mut h = demo();
     h.request("ui.menu.invoke", json!({"command": "photo.convertNegative"}), T);
     h.settle(SETTLE);
-    click(&mut h, "section:neg-advanced");
+    click(&mut h, "section:neg-setup");
+    click(&mut h, "section:neg-color");
+    let shows = |h: &Headless, id: &str| h.app.widgets.iter().any(|(w, _)| w == id);
+    assert!(shows(&h, "slider:negative.midsRed") && !shows(&h, "slider:negative.lowsRed"), "one range at a time");
+    click(&mut h, "button:negativeRange-lows");
+    assert!(shows(&h, "slider:negative.lowsRed") && !shows(&h, "slider:negative.midsRed"));
+    assert!(!h.app.widgets.iter().any(|(w, _)| w == "icon:negGray"), "Simple has no gray point");
     click(&mut h, "button:negativeMode-advanced");
     click(&mut h, "icon:negGray");
     assert_eq!(h.app.ui.tool, "negGray");
@@ -103,7 +108,7 @@ fn the_gray_point_selector_and_the_modes() {
     click(&mut h, "icon:negBase");
     assert_eq!(h.app.ui.tool, "negBase");
     click(&mut h, "button:negativeMode-simple");
-    assert_eq!(h.app.ui.tool, "", "Simple has no selector to leave armed");
+    assert_eq!(h.app.ui.tool, "", "Simple leaves no selector armed");
     assert!(!negative(&h).advanced);
 
     // switching modes while off leaves the conversion off
@@ -142,7 +147,7 @@ fn done_return_and_the_menu_entry_again() {
     assert_eq!(h.app.ui.right, RightPanel::Negative);
 
     // off, Done is still there
-    click(&mut h, "section:neg-advanced");
+    click(&mut h, "section:neg-setup");
     click(&mut h, "check:negativeOn");
     click(&mut h, "button:negative-done");
     assert_eq!(h.app.ui.right, RightPanel::Edit);
@@ -188,7 +193,7 @@ fn the_roll_converts_together_and_syncs_the_film() {
     }
     assert_eq!(of(&h, ids[0]).base, picked, "Sync keeps the film base picked on the frame being edited");
 
-    click(&mut h, "section:neg-advanced");
+    click(&mut h, "section:neg-setup");
     click(&mut h, "button:negative-measureRoll");
     assert_ne!(of(&h, ids[1]).measured, of(&h, ids[0]).measured, "each frame measured from its own scan");
     assert_eq!(of(&h, ids[1]).preset, "Gold 200");
@@ -221,6 +226,7 @@ fn a_film_stock_is_saved_and_picked_from_the_panel() {
     let tuned = json!({"command": "develop.negative", "params": {"exposure": 0.6, "temp": 12, "tint": -6}});
     h.request("engine.execute", tuned, T);
     let saved = negative(&h);
+    click(&mut h, "section:neg-look");
     click(&mut h, "button:negative-saveStock");
     let r = h.request("ui.text", json!({"text": "Roll Stock"}), T);
     assert_eq!(r["ok"], true, "{r}");
@@ -311,6 +317,7 @@ fn the_edge_margin_is_the_photos_own_and_moving_it_measures_again() {
     h.request("ui.menu.invoke", json!({"command": "photo.convertNegative"}), T);
     h.request("engine.execute", json!({"command": "develop.negative", "params": {"border": 30}}), T);
     h.settle(SETTLE);
+    click(&mut h, "section:neg-setup");
     let before = negative(&h);
     let track = h.app.widgets.iter().find(|(w, _)| w == "slider:negative.border").map(|(_, r)| *r).expect("the margin slider is on screen");
     // from where the handle stands for 30 of 45 %

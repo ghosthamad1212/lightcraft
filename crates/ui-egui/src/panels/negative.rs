@@ -2,17 +2,19 @@
 //!
 //! Kept simple, in the order of a film-scanning workflow as public guides for dedicated
 //! film-conversion tools describe it (see `docs/film-workflow.md`); the layout follows that
-//! workflow only, every control, word and colour is ours. From the top:
+//! workflow only, every control, word and colour is ours. What every roll needs is on show:
 //!
-//! - the scan as it is, with the crop and the measured area drawn on it;
-//! - Convert: sample the film border (the `negBase` selector), the film and its look, a saved
-//!   film stock (its print sliders), the edge margin, and one button for the frame or the selected roll (`develop.negative`,
-//!   `develop.negativeRoll`); once converted, the button shows the negative again;
-//! - Basic: tone profile, exposure, brightness, contrast, the tone sliders, temperature and tint;
-//! - a bar of Copy, Paste, Sync (the roll), Match (brightness and colour) and Reset;
-//! - More, closed at first: the switch, the Simple / Advanced mode, measuring again or frame by
-//!   frame, film base and gray point, white balance, the remaining sliders and colour balance;
-//! - Export and Done.
+//! - the film, a saved film stock (once there is one), the film border and one button for the
+//!   frame or the selected roll (`develop.negative`, `develop.negativeRoll`); once converted, the
+//!   button shows the negative again;
+//! - the five print sliders, the ones a film stock saves: exposure, contrast, saturation,
+//!   temperature and tint;
+//! - pinned at the foot, Copy, Paste and Reset (with a roll selected also Sync and Match), Export
+//!   and, outside film-only mode, Done.
+//!
+//! The rest is in folds, closed at first: Look, Tone, Color Balance, Scan Detail, and Setup (the
+//! measured area, the edge margin, measuring again, the switch and the Simple / Advanced mode).
+//! The accent marks the next step: Convert until the frames are converted, then Export.
 //!
 //! The sliders are develop controls (`negative.*`). The tone profile, look, white balance and the
 //! extra tone sliders apply in the Advanced mode, which the panel's Convert switches on.
@@ -23,34 +25,34 @@ use lightcraft_engine::cmd::{FILM_STOCKS, has_stock};
 use lightcraft_pipeline::negative::film::PRESETS;
 use serde_json::{Value, json};
 
-use super::edit::control;
+use super::edit::{apply_slider_out, control};
 use crate::LightcraftApp;
 use crate::icons::Icon;
 use crate::theme::Tokens;
-use crate::widgets::{divider, register, slider_salted};
-use lightcraft_develop::ControlSpec;
+use crate::widgets::{register, slider_salted};
+use lightcraft_develop::{ControlSpec, controls};
 
-/// The sliders under Advanced in either mode.
-const MORE_SLIDERS: [&str; 3] = ["negative.saturation", "negative.softHighs", "negative.softLows"];
+/// The sliders on show: a print's brightness, contrast and colour, the ones a film stock saves.
+const PRINT: [&str; 5] = ["negative.exposure", "negative.contrast", "negative.saturation", "negative.temp", "negative.tint"];
+
+/// The Tone fold's sliders in either mode, before and after the ones the Advanced mode adds.
+const TONE_FIRST: &str = "negative.brightness";
+const TONE_LAST: [&str; 2] = ["negative.softHighs", "negative.softLows"];
 
 /// Scan Deblur: how much of the scan's blur comes out of its edges, and the blur's size (Measure
 /// Blur sets it from the scan).
 const DEBLUR: [&str; 2] = ["negative.deblur", "negative.deblurRadius"];
 
-/// The colour balance by tonal range, under Advanced in either mode.
-const BALANCE: [&str; 11] = [
-    "negative.highsRed",
-    "negative.highsGreen",
-    "negative.highsBlue",
-    "negative.highsRange",
-    "negative.midsRed",
-    "negative.midsGreen",
-    "negative.midsBlue",
-    "negative.lowsRed",
-    "negative.lowsGreen",
-    "negative.lowsBlue",
-    "negative.lowsRange",
+/// The colour balance by tonal range, in either mode: one range is shown at a time, picked in the
+/// cells above its sliders.
+const RANGES: [(&str, &str, &[&str]); 3] = [
+    ("Highlights", "highs", &["negative.highsRed", "negative.highsGreen", "negative.highsBlue", "negative.highsRange"]),
+    ("Midtones", "mids", &["negative.midsRed", "negative.midsGreen", "negative.midsBlue"]),
+    ("Shadows", "lows", &["negative.lowsRed", "negative.lowsGreen", "negative.lowsBlue", "negative.lowsRange"]),
 ];
+
+/// The balance sliders' captions under their range: the colour each one adds, and the range's reach.
+const RANGE_LABELS: [&str; 4] = ["Red", "Green", "Blue", "Range"];
 
 /// The tone sliders the Advanced mode adds.
 const TONE_ADVANCED: [&str; 7] =
@@ -120,14 +122,15 @@ fn choice(app: &mut LightcraftApp, ui: &mut egui::Ui, key: &str, label: &str, cu
 /// The width of the panel's label column, which right-aligns captions as the slider rows do.
 const LABEL_COLUMN: f32 = 96.0;
 
-/// A caption in the label column, right-aligned, then whatever `add` lays out after it.
-fn labelled_row<R>(ui: &mut egui::Ui, label: &str, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
+/// A caption in the label column, right-aligned, then whatever `add` lays out after it; `height` is
+/// the row's, so the caption lines up with what follows.
+fn labelled_row<R>(ui: &mut egui::Ui, label: &str, height: f32, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
     let t = Tokens::get(ui.ctx());
     egui::Frame::NONE
         .inner_margin(egui::Margin { left: 16, right: 16, top: 2, bottom: 2 })
         .show(ui, |ui| {
             ui.horizontal(|ui| {
-                let (r, _) = ui.allocate_exact_size(vec2(LABEL_COLUMN, 22.0), Sense::hover());
+                let (r, _) = ui.allocate_exact_size(vec2(LABEL_COLUMN, height), Sense::hover());
                 let g = egui::WidgetText::from(egui::RichText::new(crate::i18n::tr(label)).font(t.font(12.0))).into_galley(
                     ui,
                     Some(egui::TextWrapMode::Truncate),
@@ -145,7 +148,7 @@ fn labelled_row<R>(ui: &mut egui::Ui, label: &str, add: impl FnOnce(&mut egui::U
 /// A flat filled dropdown box in a labelled row (`button:{id}`), its menu opened with
 /// `egui::Popup::menu` on the returned response.
 fn flat_dropdown(ui: &mut egui::Ui, id: &str, label: &str, shown: &str) -> egui::Response {
-    labelled_row(ui, label, |ui| {
+    labelled_row(ui, label, 22.0, |ui| {
         let t = Tokens::get(ui.ctx());
         let (_, r) = ui.allocate_space(vec2(ui.available_width(), 22.0));
         let resp = crate::widgets::HitArea::new(format!("{}: {shown}", crate::i18n::tr(label)), ui.scope_id().with(("flat-dropdown", id)))
@@ -172,21 +175,23 @@ fn flat_dropdown(ui: &mut egui::Ui, id: &str, label: &str, shown: &str) -> egui:
     })
 }
 
-/// The panel's two tabs as a row of equal flat cells; says which one was picked (`true`: Crop).
-fn tabs(ui: &mut egui::Ui, crop: bool) -> Option<bool> {
+/// A row of equal flat cells, the one at `on` picked (`button:{prefix}-{key}`); `marked` cells get a
+/// dot. Says which other one was clicked.
+fn cells(ui: &mut egui::Ui, prefix: &str, items: &[(&str, &str)], on: usize, marked: &[bool]) -> Option<usize> {
     let t = Tokens::get(ui.ctx());
     let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 32.0), Sense::hover());
+    let w = row.width() / items.len().max(1) as f32;
     let mut picked = None;
-    for (i, (label, key)) in [("Convert", "convert"), ("Crop", "crop")].into_iter().enumerate() {
-        let w = row.width() / 2.0;
+    for (i, (label, key)) in items.iter().enumerate() {
         let r = egui::Rect::from_min_size(egui::pos2(row.left() + w * i as f32, row.top()), vec2(w, row.height()));
-        let on = crop == (i == 1);
+        let selected = i == on;
+        let edited = marked.get(i).copied().unwrap_or(false);
         let text = crate::i18n::tr(label);
-        let resp = crate::widgets::HitArea::new(text.to_string(), ui.scope_id().with(("negative-tab", key)))
-            .widget(format!("button:negativeTab-{key}"))
-            .selected(on)
+        let resp = crate::widgets::HitArea::new(text.to_string(), ui.scope_id().with((prefix, *key)))
+            .widget(format!("button:{prefix}-{key}"))
+            .selected(selected)
             .show_at(ui, r);
-        let fill = if on {
+        let fill = if selected {
             t.inset
         } else if resp.response.hovered() {
             t.hover
@@ -194,74 +199,78 @@ fn tabs(ui: &mut egui::Ui, crop: bool) -> Option<bool> {
             t.chrome
         };
         ui.painter().rect_filled(r, 0.0, fill);
-        let g = egui::WidgetText::from(egui::RichText::new(text.to_uppercase()).font(t.semibold(10.5)).extra_letter_spacing(2.0)).into_galley(
-            ui,
-            Some(egui::TextWrapMode::Truncate),
-            r.width() - 8.0,
-            egui::TextStyle::Button,
-        );
-        ui.painter().galley(r.center() - g.size() / 2.0, g, if on { t.text } else { t.text_dim });
+        let ink = if selected { t.text } else { t.text_dim };
+        let g = egui::WidgetText::from(egui::RichText::new(text.to_uppercase()).font(t.semibold(10.5)).extra_letter_spacing(1.0).color(ink))
+            .into_galley(ui, Some(egui::TextWrapMode::Truncate), r.width() - 12.0, egui::TextStyle::Button);
+        ui.painter().galley(r.center() - g.size() / 2.0, g, ink);
+        if selected {
+            ui.painter().hline(r.shrink(12.0).x_range(), r.bottom() - 2.0, egui::Stroke::new(2.0, t.text));
+        }
+        if edited {
+            ui.painter().circle_filled(egui::pos2(r.right() - 8.0, r.top() + 9.0), 2.5, t.accent);
+        }
         resp.face_under_ring();
-        if resp.clicked() && !on {
-            picked = Some(i == 1);
+        if resp.clicked() && !selected {
+            picked = Some(i);
         }
     }
     ui.painter().hline(row.x_range(), row.bottom(), egui::Stroke::new(1.0, t.divider));
     picked
 }
 
-/// The film base / gray point row: a swatch of the picked colour (none: what is used instead),
-/// the selector and a clear button.
-fn picker_row(app: &mut LightcraftApp, ui: &mut egui::Ui, tool: &str, label: &str, picked: Option<[f64; 3]>, fallback: &str) {
-    let t = Tokens::get(ui.ctx());
-    padded(ui, |ui| {
-        ui.horizontal(|ui| {
-            ui.label(egui::RichText::new(crate::i18n::tr(label)).font(t.font(13.0)).color(t.text_dim));
-            let (r, resp) = ui.allocate_exact_size(vec2(22.0, 22.0), Sense::hover());
-            match picked {
-                Some(c) => {
-                    let enc = |v: f64| (lightcraft_color::transfer::linear_to_srgb(v.clamp(0.0, 1.0) as f32) * 255.0).round() as u8;
-                    let colour = Color32::from_rgb(enc(c[0]), enc(c[1]), enc(c[2]));
-                    ui.painter().rect_filled(r, 4.0, colour);
-                    ui.painter().rect_stroke(r, 4.0, egui::Stroke::new(1.0, t.text_dim), egui::StrokeKind::Inside);
-                    // (the numbers of the colour shown, 0–255 sRGB, as a colour picker reports them)
-                    resp.on_hover_text(format!("RGB {} {} {}", enc(c[0]), enc(c[1]), enc(c[2])));
-                }
-                None => {
-                    ui.painter().rect_stroke(r, 4.0, egui::Stroke::new(1.0, t.text_dim), egui::StrokeKind::Inside);
-                    ui.label(egui::RichText::new(crate::i18n::tr(fallback)).font(t.font(12.0)).color(t.text_dim));
+/// The film border / gray point row: a swatch of the colour in use (the picked one, else the
+/// `measured` one) and where it comes from, the selector, and a clear button for a picked one.
+fn picker_row(
+    app: &mut LightcraftApp,
+    ui: &mut egui::Ui,
+    tool: &str,
+    label: &str,
+    picked: Option<[f64; 3]>,
+    measured: Option<[f64; 3]>,
+    unpicked: &str,
+) {
+    labelled_row(ui, label, 28.0, |ui| {
+        let t = Tokens::get(ui.ctx());
+        if let Some(c) = picked.or(measured) {
+            swatch(ui, c);
+        }
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            let active = app.ui.tool == tool;
+            let tip = if tool == "negBase" { "Pick the film base from the unexposed border" } else { "Pick something that should be gray" };
+            if crate::widgets::icon_button(ui, tool, Icon::Picker, vec2(28.0, 28.0), active, true, tip).clicked() {
+                if active {
+                    app.ui.tool.clear();
+                } else if let Err(e) = app.run(&format!("tool.{tool}"), json!({})) {
+                    app.toast(ui.ctx(), e);
                 }
             }
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let active = app.ui.tool == tool;
-                let tip = if tool == "negBase" { "Pick the film base from the unexposed border" } else { "Pick something that should be gray" };
-                if crate::widgets::icon_button(ui, tool, Icon::Picker, vec2(28.0, 28.0), active, true, tip).clicked() {
-                    if active {
-                        app.ui.tool.clear();
-                    } else if let Err(e) = app.run(&format!("tool.{tool}"), json!({})) {
-                        app.toast(ui.ctx(), e);
-                    }
-                }
-                let clear = if tool == "negBase" { "clearBase" } else { "clearGray" };
-                if picked.is_some() && flat_button(ui, &format!("negative-{clear}"), "Clear", 0.0, false, true) {
-                    set(app, ui, json!({ clear: true }));
-                }
+            let clear = if tool == "negBase" { "clearBase" } else { "clearGray" };
+            if picked.is_some() && flat_button(ui, &format!("negative-{clear}"), "Clear", 0.0, false, true) {
+                set(app, ui, json!({ clear: true }));
+            }
+            let source = crate::i18n::tr(if picked.is_some() { "Picked" } else { unpicked });
+            ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                ui.add(egui::Label::new(egui::RichText::new(source).font(t.font(12.0)).color(t.text_label)).truncate());
             });
         });
     });
+}
+
+/// A swatch of a scan colour (linear), its numbers on hover (0–255 sRGB, as a colour picker reports
+/// them).
+fn swatch(ui: &mut egui::Ui, c: [f64; 3]) {
+    let t = Tokens::get(ui.ctx());
+    let (r, resp) = ui.allocate_exact_size(vec2(18.0, 18.0), Sense::hover());
+    let enc = |v: f64| (lightcraft_color::transfer::linear_to_srgb(v.clamp(0.0, 1.0) as f32) * 255.0).round() as u8;
+    ui.painter().rect_filled(r, 0.0, Color32::from_rgb(enc(c[0]), enc(c[1]), enc(c[2])));
+    ui.painter().rect_stroke(r, 0.0, egui::Stroke::new(1.0, t.text_dim), egui::StrokeKind::Inside);
+    resp.on_hover_text(format!("RGB {} {} {}", enc(c[0]), enc(c[1]), enc(c[2])));
 }
 
 /// Puts away an armed Film Base or Gray Point selector (its row is gone, or the conversion is off).
 fn put_selector_away(app: &mut LightcraftApp) {
     if matches!(app.ui.tool.as_str(), "negBase" | "negGray") {
         app.ui.tool.clear();
-    }
-}
-
-/// The Done button: as Return (`tool.done`), back to the Edit panel.
-fn done_button(app: &mut LightcraftApp, ui: &mut egui::Ui) {
-    if flat_button(ui, "negative-done", "Done", 0.0, false, true) {
-        let _ = app.run("tool.done", json!({}));
     }
 }
 
@@ -321,13 +330,11 @@ fn border_slider(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId, n: &li
 /// conversion mode, so picking one switches the conversion to it (the other Advanced choices start
 /// at the film's own); the film's own look works in either mode.
 fn look_picker(app: &mut LightcraftApp, ui: &mut egui::Ui, n: &lightcraft_develop::Negative, film_look: &str) {
-    let t = Tokens::get(ui.ctx());
     let current = if n.advanced { n.look.as_str() } else { "" };
     let shown = match current {
         "" => crate::i18n::tr(label_of(&LOOKS, film_look)).to_string(),
         v => crate::i18n::tr(label_of(&LOOKS, v)).to_string(),
     };
-    let _ = t;
     let r = flat_dropdown(ui, "negative-look", "Look", &shown);
     egui::Popup::menu(&r).show(|ui| {
         let own = format!("{} ({})", crate::i18n::tr("Film's Own"), crate::i18n::tr(label_of(&LOOKS, film_look)));
@@ -339,14 +346,6 @@ fn look_picker(app: &mut LightcraftApp, ui: &mut egui::Ui, n: &lightcraft_develo
                 set(app, ui, json!({"look": value, "advanced": true}));
             }
         }
-    });
-}
-
-/// A small caption heading a group of controls.
-fn note(ui: &mut egui::Ui, text: &str) {
-    let t = Tokens::get(ui.ctx());
-    padded(ui, |ui| {
-        ui.label(egui::RichText::new(crate::i18n::tr(text)).font(t.font(12.0)).color(t.text_dim));
     });
 }
 
@@ -412,16 +411,18 @@ fn stock_of(app: &LightcraftApp, ui: &egui::Ui, d: &lightcraft_develop::DevelopS
 }
 
 /// The film stock row: a dropdown of None and the saved film stocks (picking one sets the selected
-/// frames' print sliders to the stock's with `preset.apply`, and Convert passes it), and, once
-/// the scan is converted, Save as Film Stock with a name field (`negative.saveStock`).
+/// frames' print sliders to the stock's with `preset.apply`, and Convert passes it). Left out while
+/// no stock is saved.
 fn stock_row(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &lightcraft_develop::DevelopSettings, frames: usize) {
     let stocks: Vec<(String, String)> =
         app.session.presets.iter().filter(|p| p.group == FILM_STOCKS).map(|p| (p.id.clone(), p.name.clone())).collect();
+    if stocks.is_empty() {
+        return;
+    }
     let current = stock_of(app, ui, d);
     let at = current.as_ref().and_then(|c| stocks.iter().position(|(id, _)| id == c)).map_or(0, |i| i + 1);
     let mut items: Vec<(usize, &str, &str)> = vec![(0, "None", "none")];
     items.extend(stocks.iter().enumerate().map(|(i, (id, name))| (i + 1, name.as_str(), id.as_str())));
-    let mut draft = ui.ctx().data(|d| d.get_temp::<Option<String>>(stock_draft_key())).flatten();
     let shown = at.checked_sub(1).and_then(|i| stocks.get(i)).map_or(crate::i18n::tr("None"), |(_, name)| name).to_string();
     let r = flat_dropdown(ui, "negative-stock", "Film stock", &shown);
     let mut chosen = None;
@@ -459,13 +460,16 @@ fn stock_row(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &lightcraft_develop:
             }
         }
     }
-    if !d.negative.enabled {
-        ui.ctx().data_mut(|d| d.insert_temp(stock_draft_key(), None::<String>));
-        return;
-    }
+}
+
+/// Save as Film Stock with a name field (`negative.saveStock`), offering the name of the stock the
+/// frame has.
+fn save_stock(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &lightcraft_develop::DevelopSettings) {
+    let mut draft = ui.ctx().data(|d| d.get_temp::<Option<String>>(stock_draft_key())).flatten();
     padded(ui, |ui| {
         if draft.is_none() && step_button(ui, "negative-saveStock", "Save as Film Stock…", false, true) {
-            draft = Some(at.checked_sub(1).and_then(|i| stocks.get(i)).map(|(_, name)| name.clone()).unwrap_or_default());
+            let has = stock_of(app, ui, d);
+            draft = Some(app.session.presets.iter().find(|p| has.as_ref() == Some(&p.id)).map(|p| p.name.clone()).unwrap_or_default());
             ui.ctx().data_mut(|d| d.insert_temp(egui::Id::unique("negative-stock-focus"), true));
         }
         let Some(text) = draft.as_mut() else { return };
@@ -535,24 +539,24 @@ pub(crate) fn flat_button_tip(ui: &mut egui::Ui, widget: &str, label: &str, widt
         (false, true) => t.hover,
         (false, false) => t.button,
     };
+    // (white or black, whichever reads better on the theme's accent)
     let ink = if !enabled {
         t.text_disabled
-    } else if strong {
-        Color32::WHITE
-    } else {
+    } else if !strong {
         t.text_label
+    } else if egui::Rgba::from(t.accent).intensity() > 0.2 {
+        Color32::BLACK
+    } else {
+        Color32::WHITE
     };
     let p = ui.painter();
     p.rect_filled(r, 0.0, fill);
     // spaced capitals, closer together when the cell is narrow
-    let caps = |spacing: f32| {
-        egui::WidgetText::from(egui::RichText::new(text.to_uppercase()).font(t.semibold(10.5)).extra_letter_spacing(spacing)).into_galley(
-            ui,
-            Some(egui::TextWrapMode::Truncate),
-            r.width() - 4.0,
-            egui::TextStyle::Button,
-        )
-    };
+    let caps =
+        |spacing: f32| {
+            egui::WidgetText::from(egui::RichText::new(text.to_uppercase()).font(t.semibold(10.5)).extra_letter_spacing(spacing).color(ink))
+                .into_galley(ui, Some(egui::TextWrapMode::Truncate), r.width() - 4.0, egui::TextStyle::Button)
+        };
     let mut galley = caps(2.0);
     if galley.elided {
         galley = caps(0.6);
@@ -572,17 +576,13 @@ fn step_button(ui: &mut egui::Ui, widget: &str, label: &str, strong: bool, enabl
     flat_button(ui, widget, label, w, strong, enabled)
 }
 
-/// The fold of everything past the essentials; starts closed.
-const MORE: &str = "neg-advanced";
-
-/// The Basic section's sliders: these three in either mode.
-const BASIC: [&str; 3] = ["negative.exposure", "negative.brightness", "negative.contrast"];
-
-/// The Basic tone sliders that apply in the Advanced mode, which the panel's Convert uses.
-const BASIC_ADVANCED: [&str; 4] = ["negative.highlights", "negative.shadows", "negative.whites", "negative.blacks"];
-
-/// The colour sliders closing the Basic section.
-const BASIC_COLOR: [&str; 2] = ["negative.temp", "negative.tint"];
+/// The folds past the essentials (`section:{id}`), in order; each starts closed.
+const LOOK: &str = "neg-look";
+const TONE: &str = "neg-tone";
+const COLOR: &str = "neg-color";
+const DETAIL: &str = "neg-detail";
+const SETUP: &str = "neg-setup";
+const FOLDS: [&str; 5] = [LOOK, TONE, COLOR, DETAIL, SETUP];
 
 /// A section title: small spaced capitals between two hairlines.
 fn section_title(ui: &mut egui::Ui, title: &str) {
@@ -602,7 +602,6 @@ fn section_title(ui: &mut egui::Ui, title: &str) {
 /// [`crate::state::UiState::folded_sections`]). Says whether the section is open.
 fn fold_section_title(app: &mut LightcraftApp, ui: &mut egui::Ui, id: &str, title: &str) -> bool {
     let t = Tokens::get(ui.ctx());
-    ui.add_space(8.0);
     let (_, r) = ui.allocate_space(vec2(ui.available_width(), 36.0));
     let title = crate::i18n::tr(title);
     let resp = crate::panels::detail::host::target(ui, ("fold-header", id), r, crate::panels::detail::host::Target::new(title));
@@ -617,14 +616,13 @@ fn fold_section_title(app: &mut LightcraftApp, ui: &mut egui::Ui, id: &str, titl
         p.rect_stroke(r.shrink(1.0), 0.0, egui::Stroke::new(1.5, t.accent), egui::StrokeKind::Inside);
     }
     p.hline(r.x_range(), r.top(), egui::Stroke::new(1.0, t.divider));
-    p.hline(r.x_range(), r.bottom(), egui::Stroke::new(1.0, t.divider));
     let galley = egui::WidgetText::from(egui::RichText::new(title.to_uppercase()).font(t.semibold(11.0)).extra_letter_spacing(2.0)).into_galley(
         ui,
         Some(egui::TextWrapMode::Truncate),
         r.width() - 56.0,
         egui::TextStyle::Body,
     );
-    ui.painter().galley(egui::pos2(r.left() + 16.0, r.center().y - galley.size().y / 2.0), galley, t.text);
+    ui.painter().galley(egui::pos2(r.left() + 16.0, r.center().y - galley.size().y / 2.0), galley, if open { t.text } else { t.text_label });
     let chevron = egui::Rect::from_center_size(egui::pos2(r.right() - 22.0, r.center().y), vec2(10.0, 10.0));
     crate::icons::paint(ui.painter(), chevron, if open { Icon::ChevronDown } else { Icon::ChevronRight }, t.text_dim);
     if craft::ui::contract::clicked(&resp) {
@@ -634,14 +632,14 @@ fn fold_section_title(app: &mut LightcraftApp, ui: &mut egui::Ui, id: &str, titl
     open
 }
 
-/// The scan as it is (the negative, before any conversion) at the top of the panel, with the crop
+/// The scan as it is (the negative, before any conversion), with the crop
 /// and, inside it, the margin the measurement leaves out drawn on it: what the film base and
 /// levels are read from. The picture is read once per photo and orientation.
 fn negative_thumb(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId, d: &lightcraft_develop::DevelopSettings, border: f64) {
     let t = Tokens::get(ui.ctx());
     // a fixed height, picture or not, so nothing below moves when it arrives
     const HEIGHT: f32 = 150.0;
-    ui.add_space(12.0);
+    ui.add_space(4.0);
     let (outer, resp) = ui.allocate_exact_size(vec2(ui.available_width(), HEIGHT), Sense::hover());
     let key = egui::Id::unique(("negative-thumb", id.0, d.orientation));
     let cached: Option<egui::TextureHandle> = ui.ctx().data(|m| m.get_temp(key));
@@ -724,7 +722,7 @@ fn crop_section(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &lightcraft_devel
             }
         }
     });
-    labelled_row(ui, "Rotate", |ui| {
+    labelled_row(ui, "Rotate", 28.0, |ui| {
         let w = (ui.available_width() - ui.spacing().item_spacing.x) / 2.0;
         if flat_button(ui, "negative-rotateLeft", "Left", w, false, true) {
             run(app, ui, "photo.rotateLeft", json!({}));
@@ -741,15 +739,15 @@ fn crop_section(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &lightcraft_devel
     });
 }
 
-/// The bar closing the panel: copy, paste, sync, match and reset, each one command.
+/// Copy, paste and reset, and with other frames selected sync and match, each one command.
 fn action_bar(app: &mut LightcraftApp, ui: &mut egui::Ui, n: &lightcraft_develop::Negative, roll: &[PhotoId]) {
-    let others = roll.len() - 1;
+    let several = roll.len() > 1;
     let has_clip = app.session.clipboard.is_some();
-    ui.add_space(10.0);
     padded(ui, |ui| {
         ui.horizontal(|ui| {
             let gap = ui.spacing().item_spacing.x;
-            let w = ((ui.available_width() - gap * 4.0) / 5.0).max(24.0);
+            let count = if several { 5.0 } else { 3.0 };
+            let w = ((ui.available_width() - gap * (count - 1.0)) / count).max(24.0);
             let button = |ui: &mut egui::Ui, id: &str, label: &str, tip: &str, enabled: bool| flat_button_tip(ui, id, label, w, false, enabled, tip);
             if button(ui, "negative-copy", "Copy", "Copy this photo's edit settings", true)
                 && let Err(e) = app.run("develop.copy", json!({}))
@@ -762,7 +760,8 @@ fn action_bar(app: &mut LightcraftApp, ui: &mut egui::Ui, n: &lightcraft_develop
                 app.toast(ui.ctx(), e);
             }
             // Sync copies every setting as it is, the picked film base and gray point included
-            if button(ui, "negative-syncRoll", "Sync", "Give the other selected frames this frame's settings", others > 0)
+            if several
+                && button(ui, "negative-syncRoll", "Sync", "Give the other selected frames this frame's settings", true)
                 && let Err(e) = app.run("develop.sync", json!({}))
             {
                 app.toast(ui.ctx(), e);
@@ -770,7 +769,7 @@ fn action_bar(app: &mut LightcraftApp, ui: &mut egui::Ui, n: &lightcraft_develop
             // Match Frames: each frame's converted brightness and colour to this one's (a camera-scanned roll
             // has the same exposure details on every frame, so matching those would change nothing)
             let tip = "Match the other selected frames' brightness and colour to this frame";
-            if button(ui, "negative-match", "Match", tip, others > 0 && n.enabled) {
+            if several && button(ui, "negative-match", "Match", tip, n.enabled) {
                 match app.run("develop.negativeMatch", json!({})) {
                     Ok(r) => {
                         let left = r["frames"].as_array().map_or(0, |f| f.iter().filter(|f| f["applied"] != true).count());
@@ -791,54 +790,76 @@ fn action_bar(app: &mut LightcraftApp, ui: &mut egui::Ui, n: &lightcraft_develop
     });
 }
 
+/// Whether any of `frames` still waits for its conversion.
+fn pending(app: &LightcraftApp, frames: &[PhotoId]) -> bool {
+    frames.iter().any(|x| app.session.develop_of(*x).is_none_or(|d| !d.negative.enabled || d.negative.measured.is_none()))
+}
+
+/// Whether the panel shows its Crop tab.
+fn crop_tab_key() -> egui::Id {
+    egui::Id::unique("negative-tab")
+}
+
 pub fn show(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) {
     let d = app.session.develop_of(id).unwrap_or_default();
     let n = d.negative.clone();
-    let t = Tokens::get(ui.ctx());
     let roll = frames(app, id);
-    let preset = lightcraft_pipeline::negative::preset_of(&n);
-    let border = border_of(ui, id, &n);
-    negative_thumb(app, ui, id, &d, border);
-    ui.add_space(10.0);
-    let tab_key = egui::Id::unique("negative-tab");
-    let crop_tab = ui.ctx().data(|m| m.get_temp::<bool>(tab_key)).unwrap_or(false);
-    if let Some(crop) = tabs(ui, crop_tab) {
-        ui.ctx().data_mut(|m| m.insert_temp(tab_key, crop));
+    let crop_tab = ui.ctx().data(|m| m.get_temp::<bool>(crop_tab_key())).unwrap_or(false);
+    if let Some(i) = cells(ui, "negativeTab", &[("Convert", "convert"), ("Crop", "crop")], usize::from(crop_tab), &[]) {
+        ui.ctx().data_mut(|m| m.insert_temp(crop_tab_key(), i == 1));
     }
     if crop_tab {
         crop_section(app, ui, &d);
-        // in film mode leaving the tab ends cropping; elsewhere Done puts the crop tool away
-        if !app.ui.settings.film_only {
-            padded(ui, |ui| done_button(app, ui));
-        }
         return;
     }
+    ui.add_space(10.0);
+    film_rows(app, ui, &d, roll.len());
+    ui.add_space(6.0);
+    convert_buttons(app, ui, id, &d, &roll);
+    ui.add_space(10.0);
+    // a black-and-white film has no colour to saturate
+    let mono = lightcraft_pipeline::negative::preset_of(&n).monochrome;
+    if n.enabled {
+        for c in PRINT {
+            control(app, ui, &d, c, !(mono && c == "negative.saturation"));
+        }
+        ui.add_space(10.0);
+    } else {
+        // (a name being typed for a film stock goes with its row)
+        ui.ctx().data_mut(|d| d.insert_temp(stock_draft_key(), None::<String>));
+    }
 
-    // Convert (the tab names it): sample the border, the film and look, the margin, and the one button
-    ui.add_space(8.0);
-    padded(ui, |ui| {
-        ui.horizontal(|ui| {
-            let active = app.ui.tool == "negBase";
-            if crate::widgets::icon_button(
-                ui,
-                "negSampleBorder",
-                Icon::Picker,
-                vec2(28.0, 28.0),
-                active,
-                true,
-                "Click the film border to convert from it",
-            )
-            .clicked()
-            {
-                if active {
-                    app.ui.tool.clear();
-                } else if let Err(e) = app.run("tool.negBase", json!({})) {
-                    app.toast(ui.ctx(), e);
-                }
+    // Everything else, folded away until asked for.
+    let seeded = egui::Id::unique("negative-advanced-seeded");
+    if !ui.ctx().data(|m| m.get_temp::<bool>(seeded)).unwrap_or(false) {
+        ui.ctx().data_mut(|m| m.insert_temp(seeded, true));
+        for fold in FOLDS {
+            if !app.ui.section_folded(fold) {
+                app.ui.toggle_folded(fold);
             }
-            ui.label(egui::RichText::new(crate::i18n::tr("Sample Film Border")).font(t.font(13.0)).color(t.text_label));
-        });
-    });
+        }
+    }
+    if n.enabled {
+        fold(app, ui, LOOK, "Look", |app, ui| look_section(app, ui, &d));
+        fold(app, ui, TONE, "Tone", |app, ui| tone_section(app, ui, &d));
+        fold(app, ui, COLOR, "Color Balance", |app, ui| color_section(app, ui, &d));
+        fold(app, ui, DETAIL, "Scan Detail", |app, ui| detail_section(app, ui, &d));
+    }
+    fold(app, ui, SETUP, "Setup", |app, ui| setup_section(app, ui, &d, &roll));
+}
+
+/// A fold titled `title` with `add`'s rows in it while it is open.
+fn fold(app: &mut LightcraftApp, ui: &mut egui::Ui, id: &str, title: &str, add: impl FnOnce(&mut LightcraftApp, &mut egui::Ui)) {
+    if fold_section_title(app, ui, id, title) {
+        add(app, ui);
+        ui.add_space(12.0);
+    }
+}
+
+/// What a conversion starts from: the film, a saved film stock and the film border.
+fn film_rows(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &lightcraft_develop::DevelopSettings, frames: usize) {
+    let n = &d.negative;
+    let preset = lightcraft_pipeline::negative::preset_of(n);
     let r = flat_dropdown(ui, "negative-preset", "Film", preset.name);
     egui::Popup::menu(&r).show(|ui| {
         for p in &PRESETS {
@@ -850,14 +871,27 @@ pub fn show(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) {
             }
         }
     });
-    if n.enabled {
-        look_picker(app, ui, &n, preset.look.name());
-    }
-    stock_row(app, ui, &d, roll.len());
-    border_slider(app, ui, id, &n);
-    ui.add_space(6.0);
-    let pending = roll.iter().any(|x| app.session.develop_of(*x).is_none_or(|d| !d.negative.enabled || d.negative.measured.is_none()));
+    stock_row(app, ui, d, frames);
+    // without a pick, Convert looks for the border itself
+    let unpicked = match (n.enabled, n.measured) {
+        (_, Some(_)) => "Measured",
+        (true, None) => "From Preset",
+        (false, None) => "Automatic",
+    };
+    picker_row(app, ui, "negBase", "Film Border", n.base, n.measured.map(|m| m.base), unpicked);
+}
+
+/// The one button: Convert while a frame waits for it, then Show the Negative.
+fn convert_buttons(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId, d: &lightcraft_develop::DevelopSettings, roll: &[PhotoId]) {
+    let n = &d.negative;
     padded(ui, |ui| {
+        if !pending(app, roll) {
+            if step_button(ui, "negative-revert", "Show the Negative", false, true) {
+                put_selector_away(app);
+                set(app, ui, json!({"on": false}));
+            }
+            return;
+        }
         // a frame of a converted roll showing its negative goes back as it was converted: converting
         // the roll again would give every frame this one's sliders
         let converted = |x: &PhotoId| app.session.develop_of(*x).is_some_and(|d| d.negative.enabled);
@@ -867,89 +901,163 @@ pub fn show(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) {
             }
             ui.add_space(4.0);
         }
-        if pending {
-            let label = if roll.len() == 1 {
-                crate::i18n::tr("Convert").to_string()
-            } else {
-                crate::i18n::tr("Convert {n} Negatives").replace("{n}", &roll.len().to_string())
-            };
-            if step_button(ui, "negative-convert", &label, false, true) {
-                let mut p = json!({"on": true, "advanced": true, "border": border});
-                if let Some(stock) = stock_of(app, ui, &d) {
-                    p["stock"] = json!(stock);
-                }
-                convert(app, ui, roll.len(), p);
-                border_used(ui, id, &n);
+        let label = if roll.len() == 1 {
+            crate::i18n::tr("Convert").to_string()
+        } else {
+            crate::i18n::tr("Convert {n} Negatives").replace("{n}", &roll.len().to_string())
+        };
+        if step_button(ui, "negative-convert", &label, true, true) {
+            let mut p = json!({"on": true, "advanced": true, "border": border_of(ui, id, n)});
+            if let Some(stock) = stock_of(app, ui, d) {
+                p["stock"] = json!(stock);
             }
-        } else if step_button(ui, "negative-revert", "Show the Negative", false, true) {
-            put_selector_away(app);
-            set(app, ui, json!({"on": false}));
+            convert(app, ui, roll.len(), p);
+            border_used(ui, id, n);
         }
     });
+}
 
-    // Basic: the tone profile and the sliders most scans need
-    if n.enabled {
-        section_title(ui, "Basic");
-        if n.advanced {
-            choice(app, ui, "tone", "Profile", &n.tone, &TONES, Some(label_of(&TONES, preset.tone.name())));
-        }
-        for c in BASIC {
-            control(app, ui, &d, c, true);
-        }
-        if n.advanced {
-            for c in BASIC_ADVANCED {
-                control(app, ui, &d, c, true);
-            }
-        }
-        for c in BASIC_COLOR {
-            control(app, ui, &d, c, true);
-        }
-    }
-
-    // Everything else, folded away until asked for.
-    let seeded = egui::Id::unique("negative-advanced-seeded");
-    if !ui.ctx().data(|m| m.get_temp::<bool>(seeded)).unwrap_or(false) {
-        ui.ctx().data_mut(|m| m.insert_temp(seeded, true));
-        if !app.ui.section_folded(MORE) {
-            app.ui.toggle_folded(MORE);
-        }
-    }
-    if fold_section_title(app, ui, MORE, "More") {
-        advanced(app, ui, &d, &roll);
-    }
+/// The panel's footer, pinned under its scrolling content on both tabs: the action bar, then
+/// Export and, outside film-only mode (where leaving the panel means nothing), Done.
+pub fn footer(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) {
+    let n = app.session.develop_of(id).unwrap_or_default().negative.clone();
+    let roll = frames(app, id);
+    ui.add_space(10.0);
+    action_bar(app, ui, &n, &roll);
     padded(ui, |ui| {
-        ui.vertical(|ui| {
+        ui.horizontal(|ui| {
             let label = if roll.len() == 1 {
                 crate::i18n::tr("Export…").to_string()
             } else {
                 crate::i18n::tr("Export {n} Frames…").replace("{n}", &roll.len().to_string())
             };
-            if step_button(ui, "negative-export", &label, false, true)
+            let done = !app.ui.settings.film_only;
+            let gap = ui.spacing().item_spacing.x;
+            let w = if done { ((ui.available_width() - gap) * 0.7).max(24.0) } else { ui.available_width() };
+            if flat_button(ui, "negative-export", &label, w, !pending(app, &roll), true)
                 && let Err(e) = app.run("dialog.export", json!({}))
             {
                 app.toast(ui.ctx(), e);
             }
+            // as Return: back to the Edit panel
+            let rest = ui.available_width().max(24.0);
+            if done && flat_button(ui, "negative-done", "Done", rest, false, true) {
+                let _ = app.run("tool.done", json!({}));
+            }
         });
-        if !app.ui.settings.film_only {
-            ui.add_space(6.0);
-            done_button(app, ui);
+    });
+    ui.add_space(10.0);
+}
+
+/// The Look fold: the tone profile and colour look (picking one switches the Advanced mode on),
+/// and saving the print sliders as a film stock.
+fn look_section(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &lightcraft_develop::DevelopSettings) {
+    let n = &d.negative;
+    let preset = lightcraft_pipeline::negative::preset_of(n);
+    // (in the Simple mode the film's own profile applies, whatever is stored)
+    let tone = if n.advanced { n.tone.as_str() } else { "" };
+    choice(app, ui, "tone", "Profile", tone, &TONES, Some(label_of(&TONES, preset.tone.name())));
+    look_picker(app, ui, n, preset.look.name());
+    ui.add_space(4.0);
+    save_stock(app, ui, d);
+}
+
+/// The Tone fold: brightness, the tone sliders of the Advanced mode, and the soft ends.
+fn tone_section(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &lightcraft_develop::DevelopSettings) {
+    control(app, ui, d, TONE_FIRST, true);
+    if d.negative.advanced {
+        // the paper print places its tones by the meter, whatever the range between the points
+        let paper = lightcraft_pipeline::negative::converter(&d.negative).prints();
+        for c in TONE_ADVANCED {
+            control(app, ui, d, c, !(paper && c == "negative.range"));
+        }
+    }
+    for c in TONE_LAST {
+        control(app, ui, d, c, true);
+    }
+}
+
+/// The Color Balance fold: the gray point and white balance (Advanced mode), and the balance by
+/// tonal range.
+fn color_section(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &lightcraft_develop::DevelopSettings) {
+    let n = &d.negative;
+    if n.advanced {
+        picker_row(app, ui, "negGray", "Gray Point", n.gray, None, "None");
+        let wb = if n.wb.is_empty() { "as_is" } else { n.wb.as_str() };
+        choice(app, ui, "wb", "White Balance", wb, &WBS, None);
+    }
+    ui.add_space(6.0);
+    balance(app, ui, d);
+}
+
+/// The colour balance of one tonal range, picked in the cells above the sliders; a range with its
+/// balance moved is marked, so an edit is not hidden behind another range.
+fn balance(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &lightcraft_develop::DevelopSettings) {
+    let key = egui::Id::unique("negative-balance-range");
+    let on = ui.ctx().data(|m| m.get_temp::<usize>(key)).unwrap_or(1).min(RANGES.len() - 1);
+    let moved: Vec<bool> = RANGES.iter().map(|(_, _, c)| c.iter().take(3).any(|c| controls::get(d, c).unwrap_or(0.0) != 0.0)).collect();
+    let items = RANGES.map(|(label, key, _)| (label, key));
+    if let Some(i) = cells(ui, "negativeRange", &items, on, &moved) {
+        ui.ctx().data_mut(|m| m.insert_temp(key, i));
+    }
+    let Some((_, _, ids)) = RANGES.get(on) else { return };
+    for (id, label) in ids.iter().zip(RANGE_LABELS) {
+        let Some(spec) = controls::find(id) else { continue };
+        let v = controls::get(d, id).unwrap_or(spec.default);
+        let out = slider_salted(ui, spec, v, true, Some(label), egui::Id::unique(app.session.active()));
+        apply_slider_out(app, spec, out, |app, v| app.run("develop.set", json!({"control": id, "value": v})));
+    }
+}
+
+/// The Scan Detail fold: Scan Deblur and measuring the scan's blur.
+fn detail_section(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &lightcraft_develop::DevelopSettings) {
+    for c in DEBLUR {
+        control(app, ui, d, c, true);
+    }
+    padded(ui, |ui| {
+        if step_button(ui, "negative-measureBlur", "Measure Blur", false, true)
+            && let Err(e) = app.run("develop.negativeMeasureBlur", json!({}))
+        {
+            app.toast(ui.ctx(), e);
         }
     });
 }
 
-/// The panel's footer, pinned under its scrolling content on both tabs: copy, paste, sync,
-/// match and reset.
-pub fn footer(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) {
-    let n = app.session.develop_of(id).unwrap_or_default().negative.clone();
-    let roll = frames(app, id);
-    action_bar(app, ui, &n, &roll);
-    ui.add_space(10.0);
-}
-
-/// The Advanced fold: the switch, the measurement, the remaining sliders and choices, the film
-/// base and gray point, and measuring the roll frame by frame.
-fn advanced(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &lightcraft_develop::DevelopSettings, roll: &[PhotoId]) {
-    let n = d.negative.clone();
+/// The Setup fold: the scan with its measured area, the edge margin, measuring again, the
+/// conversion's switch and its Simple / Advanced mode.
+fn setup_section(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &lightcraft_develop::DevelopSettings, roll: &[PhotoId]) {
+    let n = &d.negative;
+    let id = roll[0];
+    negative_thumb(app, ui, id, d, border_of(ui, id, n));
+    ui.add_space(6.0);
+    border_slider(app, ui, id, n);
+    if n.enabled {
+        padded(ui, |ui| {
+            ui.horizontal(|ui| {
+                if flat_button(ui, "negative-measure", "Measure Again", 0.0, false, true) {
+                    set(app, ui, json!({"measure": true, "border": border_of(ui, id, n)}));
+                    border_used(ui, id, n);
+                }
+                if roll.len() > 1 && flat_button(ui, "negative-measureRoll", "Measure Each Frame", 0.0, false, true) {
+                    convert(app, ui, roll.len(), json!({"process": "frame", "border": border_of(ui, id, n)}));
+                    border_used(ui, id, n);
+                }
+            });
+        });
+    }
+    labelled_row(ui, "Mode", 28.0, |ui| {
+        let w = (ui.available_width() - ui.spacing().item_spacing.x) / 2.0;
+        for (label, advanced) in [("Simple", false), ("Advanced", true)] {
+            let key = if advanced { "negativeMode-advanced" } else { "negativeMode-simple" };
+            if flat_button(ui, key, label, w, n.advanced == advanced, true) && n.advanced != advanced {
+                if !advanced {
+                    put_selector_away(app);
+                }
+                // (the mode alone: a conversion that is off stays off)
+                set(app, ui, json!({"advanced": advanced, "on": n.enabled}));
+            }
+        }
+    });
     padded(ui, |ui| {
         let mut on = n.enabled;
         let r = ui.checkbox(&mut on, crate::i18n::tr("Film negative"));
@@ -960,88 +1068,6 @@ fn advanced(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &lightcraft_develop::
             }
             set(app, ui, json!({"on": on}));
         }
-        ui.add_space(4.0);
-        ui.horizontal(|ui| {
-            for (label, advanced) in [("Simple", false), ("Advanced", true)] {
-                let key = if advanced { "negativeMode-advanced" } else { "negativeMode-simple" };
-                if flat_button(ui, key, label, 0.0, n.advanced == advanced, true) && n.advanced != advanced {
-                    if !advanced {
-                        put_selector_away(app);
-                    }
-                    // (the mode alone: a conversion that is off stays off)
-                    set(app, ui, json!({"advanced": advanced, "on": n.enabled}));
-                }
-            }
-        });
-    });
-    if !n.enabled {
-        return;
-    }
-    let others = roll.len() - 1;
-    padded(ui, |ui| {
-        ui.horizontal(|ui| {
-            if flat_button(ui, "negative-measure", "Measure Again", 0.0, false, true) {
-                set(app, ui, json!({"measure": true, "border": border_of(ui, roll[0], &n)}));
-                border_used(ui, roll[0], &n);
-            }
-            if others > 0 && flat_button(ui, "negative-measureRoll", "Measure Each Frame", 0.0, false, true) {
-                convert(app, ui, roll.len(), json!({"process": "frame", "border": border_of(ui, roll[0], &n)}));
-                border_used(ui, roll[0], &n);
-            }
-        });
-    });
-    if n.advanced {
-        picker_row(app, ui, "negBase", "Film Base", n.base, if n.measured.is_some() { "Measured" } else { "From Preset" });
-        if n.base.is_none()
-            && let Some(m) = n.measured
-        {
-            swatch_row(ui, "Measured base", m.base);
-        }
-        picker_row(app, ui, "negGray", "Gray Point", n.gray, "None");
-        let wb = if n.wb.is_empty() { "as_is" } else { n.wb.as_str() };
-        choice(app, ui, "wb", "White Balance", wb, &WBS, None);
-        // the paper print places its tones by the meter, whatever the range between the points
-        let paper = lightcraft_pipeline::negative::converter(&n).prints();
-        for c in TONE_ADVANCED.iter().filter(|c| !BASIC_ADVANCED.contains(c)) {
-            control(app, ui, d, c, !(paper && *c == "negative.range"));
-        }
-    }
-    // a black-and-white film has no colour to saturate
-    let mono = lightcraft_pipeline::negative::preset_of(&n).monochrome;
-    for c in MORE_SLIDERS {
-        control(app, ui, d, c, !(mono && c == "negative.saturation"));
-    }
-    divider(ui);
-    note(ui, "Scan Detail");
-    for c in DEBLUR {
-        control(app, ui, d, c, true);
-    }
-    padded(ui, |ui| {
-        if flat_button(ui, "negative-measureBlur", "Measure Blur", 0.0, false, true)
-            && let Err(e) = app.run("develop.negativeMeasureBlur", json!({}))
-        {
-            app.toast(ui.ctx(), e);
-        }
-    });
-    divider(ui);
-    note(ui, "Color Balance");
-    for c in BALANCE {
-        control(app, ui, d, c, true);
-    }
-}
-
-/// A read-only swatch of a scan colour (linear), with its numbers on hover.
-fn swatch_row(ui: &mut egui::Ui, label: &str, c: [f64; 3]) {
-    let t = Tokens::get(ui.ctx());
-    padded(ui, |ui| {
-        ui.horizontal(|ui| {
-            ui.label(egui::RichText::new(crate::i18n::tr(label)).font(t.font(13.0)).color(t.text_dim));
-            let (r, resp) = ui.allocate_exact_size(vec2(22.0, 22.0), Sense::hover());
-            let enc = |v: f64| (lightcraft_color::transfer::linear_to_srgb(v.clamp(0.0, 1.0) as f32) * 255.0).round() as u8;
-            ui.painter().rect_filled(r, 4.0, Color32::from_rgb(enc(c[0]), enc(c[1]), enc(c[2])));
-            ui.painter().rect_stroke(r, 4.0, egui::Stroke::new(1.0, t.text_dim), egui::StrokeKind::Inside);
-            resp.on_hover_text(format!("RGB {} {} {}", enc(c[0]), enc(c[1]), enc(c[2])));
-        });
     });
 }
 
