@@ -120,13 +120,15 @@ pub const SHADOW_SHARE: f32 = 0.02;
 
 impl Measurement {
     /// The levels of this measurement for linear samples; with a `base` picked from the border,
-    /// that base is black and the measured white point still applies. `None` when a channel has
-    /// no range left between black and white.
+    /// the picture's measured black and white points still apply, black no brighter than that
+    /// base, as when measuring with a known base. `None` when a channel has no range left between
+    /// black and white.
     pub fn analysis(&self, base: Option<[f32; 3]>) -> Option<Analysis> {
-        match base {
-            Some(b) => Analysis::from_scan_values(b, b, self.white, Encoding::Linear),
-            None => Analysis::from_scan_values(self.base, self.black, self.white, Encoding::Linear),
-        }
+        let (base, black) = match base {
+            Some(b) => (b, [0, 1, 2].map(|c| self.black[c].min(b[c]))),
+            None => (self.base, self.black),
+        };
+        Analysis::from_scan_values(base, black, self.white, Encoding::Linear)
     }
 }
 
@@ -638,10 +640,18 @@ mod tests {
         }
         let a = m.analysis(None).unwrap();
         assert!(a.white.iter().zip(a.black).all(|(w, b)| *w > b));
-        // A picked base is black; the measured white point stays.
-        let picked = m.analysis(Some(BASE)).unwrap();
-        assert_eq!(picked.base, BASE);
-        assert_eq!(picked.black, [1.0; 3]);
+    }
+
+    #[test]
+    fn picking_the_film_border_keeps_the_pictures_own_black() {
+        let (w, h) = (300, 200);
+        let m = measure(&framed(w, h), w, h, &MeasureOptions::default()).unwrap();
+        assert!(m.base_from_border && m.black.iter().zip(m.base).all(|(k, b)| *k < b * 0.95), "no black above the base: {m:?}");
+        // The border the measurement already found, picked by hand, prints the same picture.
+        assert_eq!(m.analysis(Some(m.base)), m.analysis(None));
+        // No picture is thinner than the film it is on: a base picked denser than black is black.
+        let dense = m.black.map(|v| v * 0.9);
+        assert_eq!(m.analysis(Some(dense)).unwrap().black, [1.0; 3]);
     }
 
     #[test]
