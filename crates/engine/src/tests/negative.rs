@@ -293,6 +293,41 @@ fn a_film_edge_picked_on_one_frame_sets_the_rolls_base_and_matching_keeps_it() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A click that misses the film edge and lands in the picture stores a base denser than the picture's
+/// own thinnest part, which prints it dark: the pick says so, and so does the conversion until the
+/// base is cleared or picked again.
+#[test]
+fn a_film_base_picked_inside_the_picture_warns_until_it_is_put_right() {
+    let (dir, names) = exposure_roll("badpick");
+    let mut s = Session::new().with_fs();
+    s.execute("library.import", &json!({"paths": [dir.join(names[0]).to_string_lossy(), dir.join(names[2]).to_string_lossy()]})).unwrap();
+    let ids = s.visible_cloned();
+    s.selection = crate::Selection::single(ids[0]);
+    let luma = |s: &mut Session| {
+        let src = s.source_now(ids[0], crate::cmd::negative::SCAN).unwrap();
+        crate::cmd::negative::converted_mean(&src, &s.develop_of(ids[0]).unwrap()).unwrap()[1]
+    };
+    s.execute("develop.negative", &json!({})).unwrap();
+    let edge = s.execute("develop.negativePick", &json!({"x": 0.03, "y": 0.5})).unwrap();
+    assert!(edge["baseWarning"].is_null(), "the film edge is a good pick: {edge}");
+    let good = luma(&mut s);
+
+    let inside = s.execute("develop.negativePick", &json!({"x": 0.5, "y": 0.5})).unwrap();
+    assert!(inside["baseWarning"].is_string(), "{inside}");
+    assert!(luma(&mut s) < good, "what it warns about: the print is darker");
+    let r = s.execute("develop.negative", &json!({"preset": "Portra 400"})).unwrap();
+    assert!(r["baseWarning"].is_string(), "it lasts as long as the pick: {r}");
+    let all: Vec<u64> = ids.iter().map(|i| i.0).collect();
+    let r = s.execute("develop.negativeRoll", &json!({"ids": all})).unwrap();
+    assert!(r["baseWarning"].is_string(), "converting the roll spreads the pick, so it warns too: {r}");
+
+    // a gray point in the picture is where one belongs
+    s.execute("develop.negative", &json!({"clearBase": true})).unwrap();
+    let r = s.execute("develop.negativePick", &json!({"x": 0.5, "y": 0.5, "target": "gray"})).unwrap();
+    assert!(r["baseWarning"].is_null(), "{r}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn a_roll_leaves_no_second_gray_point_without_the_first() {
     let mut s = Session::with_demo();

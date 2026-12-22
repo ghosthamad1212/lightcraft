@@ -1421,8 +1421,15 @@ fn general_interaction(app: &mut LightcraftApp, ui: &mut egui::Ui, resp: &egui::
         {
             // these sample the photo's own pixels too
             let n = map.photo_point(q);
-            if let Err(e) = app.run("develop.negativePick", json!({"x": n.x, "y": n.y, "target": target})) {
-                app.toast(ui.ctx(), e);
+            match app.run("develop.negativePick", json!({"x": n.x, "y": n.y, "target": target})) {
+                // a click that missed the film edge: said where it was made
+                Ok(r) if target == "base" => {
+                    if let Some(w) = r["baseWarning"].as_str() {
+                        app.toast_for(ui.ctx(), crate::i18n::tr(w), 8.0);
+                    }
+                }
+                Ok(_) => {}
+                Err(e) => app.toast(ui.ctx(), e),
             }
             app.ui.tool.clear();
         }

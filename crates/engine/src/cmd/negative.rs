@@ -10,6 +10,13 @@ use serde_json::{Value, json};
 use super::{CommandSpec, always, bad, cmd, f64_req, has_active, has_selection, str_param};
 use crate::{Result, Session, media::SourceLevel};
 
+/// What is wrong with the film base picked for `n`, if anything, for the user to read (an English
+/// key for the panel's translation).
+pub fn base_warning(n: &Negative) -> Option<&'static str> {
+    lightcraft_pipeline::negative::picked_too_dense(n)
+        .then_some("The film base was picked on a spot darker than clear film, so the picture prints too dark. Pick the clear film border instead.")
+}
+
 /// The photo's conversion as the panel and the control channel see it.
 fn state(n: &Negative, c: &str) -> Result<Value> {
     let mut v = serde_json::to_value(n).map_err(|e| bad(c, format!("the conversion could not be described: {e}")))?;
@@ -29,6 +36,9 @@ fn state(n: &Negative, c: &str) -> Result<Value> {
             }
         };
         o.insert("baseFrom".into(), json!(from));
+        if let Some(w) = base_warning(n) {
+            o.insert("baseWarning".into(), json!(w));
+        }
     }
     Ok(v)
 }
@@ -658,7 +668,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Convert Roll",
             [],
             None,
-            "{ids?: photo ids (default the selection), process?: roll|roll_fixed|frame (default roll: one film base and colour for the roll, each frame's own density range; roll_fixed: one measurement for every frame; frame: each alone; frames whose film bases differ in colour are measured as separate films), advanced?: bool, preset?: film preset name, tone?, look?: names (\"\" = the preset's), paper?: glossy|lustre (the paper the `paper` tone prints on: lustre has softer blacks; \"\" = glossy), wb?: name (\"\" = As Shot: presets set none), presat?: 1..5 (null = the preset's), autoBalance?: neutral|warm|cool|average|blend|grey_line|off (grey_line fits a straight grey line in density over the frame, or the roll, and measures again), border?: 0..45 (% of each edge the measurement leaves out, default 15), whiteClip?, blackClip?: 0..5 (% of samples clipped, default 0.3 and 1), clipMethod?: channel|shared (shared keeps the colour balance), baseFromBorder?: bool (take the film base from unexposed film in the border strip when there is some; default true), exposure?: -5..5 (stops: the Exposure slider; on a roll, how light every frame prints), saturation?: -50..50 (the Saturation slider; on a roll, how colourful every frame prints), contrast?, temp?, tint?: -50..50 (the Contrast, Temp and Tint sliders; on a roll, every frame's), stock?: a film stock's name or id (negative.stocks: its saved Exposure, Contrast, Saturation, Temp and Tint and its red, green and blue curves; a slider given in the same call wins; unknown: an error)} — convert the frames of one roll together: the active photo's conversion settings (with these choices) go to every frame, measured as `process` says, in one undo step → {changed, process, frames: [{id, measuredBase, baseFrom, film}]} (baseFrom: picked, border or image: a film base picked on the active photo goes to every frame of its film; film: which film of the selection the frame is on, from 0)",
+            "{ids?: photo ids (default the selection), process?: roll|roll_fixed|frame (default roll: one film base and colour for the roll, each frame's own density range; roll_fixed: one measurement for every frame; frame: each alone; frames whose film bases differ in colour are measured as separate films), advanced?: bool, preset?: film preset name, tone?, look?: names (\"\" = the preset's), paper?: glossy|lustre (the paper the `paper` tone prints on: lustre has softer blacks; \"\" = glossy), wb?: name (\"\" = As Shot: presets set none), presat?: 1..5 (null = the preset's), autoBalance?: neutral|warm|cool|average|blend|grey_line|off (grey_line fits a straight grey line in density over the frame, or the roll, and measures again), border?: 0..45 (% of each edge the measurement leaves out, default 15), whiteClip?, blackClip?: 0..5 (% of samples clipped, default 0.3 and 1), clipMethod?: channel|shared (shared keeps the colour balance), baseFromBorder?: bool (take the film base from unexposed film in the border strip when there is some; default true), exposure?: -5..5 (stops: the Exposure slider; on a roll, how light every frame prints), saturation?: -50..50 (the Saturation slider; on a roll, how colourful every frame prints), contrast?, temp?, tint?: -50..50 (the Contrast, Temp and Tint sliders; on a roll, every frame's), stock?: a film stock's name or id (negative.stocks: its saved Exposure, Contrast, Saturation, Temp and Tint and its red, green and blue curves; a slider given in the same call wins; unknown: an error)} — convert the frames of one roll together: the active photo's conversion settings (with these choices) go to every frame, measured as `process` says, in one undo step → {changed, process, frames: [{id, measuredBase, baseFrom, film}], baseWarning?} (baseWarning: the picked film base is not clear film, see develop.negativePick; baseFrom: picked, border or image: a film base picked on the active photo goes to every frame of its film; film: which film of the selection the frame is on, from 0)",
             has_selection,
             |s, p| {
                 let c = "develop.negativeRoll";
@@ -755,7 +765,11 @@ pub fn specs() -> Vec<CommandSpec> {
                     .collect();
                 let n = ops.len();
                 s.commit(label, Op::Batch { ops })?;
-                Ok(json!({"changed": n, "process": process.name(), "frames": report}))
+                let mut out = json!({"changed": n, "process": process.name(), "frames": report});
+                if let Some(w) = s.develop_of(lead).and_then(|d| base_warning(&d.negative)) {
+                    out["baseWarning"] = json!(w);
+                }
+                Ok(out)
             }
         ),
         cmd!(
@@ -923,7 +937,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Film Base Selector",
             [],
             None,
-            "{x, y: normalized image point (outside 0..1 is the nearest edge), target?: base|gray|gray2 (default base)} — the colour of the scan there is the film base (the unexposed border: it sets the white the conversion takes, and can be picked before converting, since picking it does not switch the conversion on), a gray point, or a second gray point of a different tone (with both grays, the balance makes a light and a dark neutral grey, solving each channel's slope; a gray pick switches the conversion on); every pick switches to Advanced, where picks apply → the conversion, with `baseFrom`: picked|border|image",
+            "{x, y: normalized image point (outside 0..1 is the nearest edge), target?: base|gray|gray2 (default base)} — the colour of the scan there is the film base (the unexposed border: it sets the white the conversion takes, and can be picked before converting, since picking it does not switch the conversion on), a gray point, or a second gray point of a different tone (with both grays, the balance makes a light and a dark neutral grey, solving each channel's slope; a gray pick switches the conversion on); every pick switches to Advanced, where picks apply → the conversion, with `baseFrom`: picked|border|image, and `baseWarning` (text) when the picked film base is denser than the picture's thinnest part, so not clear film: the picture prints too dark until it is picked again or cleared (develop.negative {clearBase: true})",
             has_active,
             |s, p| {
                 let c = "develop.negativePick";

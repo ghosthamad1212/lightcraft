@@ -251,6 +251,20 @@ fn picker_row(app: &mut LightcraftApp, ui: &mut egui::Ui, tool: &str, label: &st
     });
 }
 
+/// Under the border selector, while the picked film base is not clear film: what is wrong, and the
+/// way back to the measured one.
+fn base_pick_warning(app: &mut LightcraftApp, ui: &mut egui::Ui, n: &lightcraft_develop::Negative) {
+    let Some(text) = lightcraft_engine::cmd::base_warning(n) else { return };
+    let t = Tokens::get(ui.ctx());
+    padded(ui, |ui| {
+        let label = ui.add(egui::Label::new(egui::RichText::new(crate::i18n::tr(text)).font(t.font(12.0)).color(t.text_label)).wrap());
+        ui.ctx().accesskit_node_builder(label.id, |node| node.set_live(egui::accesskit::Live::Polite));
+        if flat_button(ui, "negative-dropBase", "Use the Measured Base", 0.0, false, true) {
+            set(app, ui, json!({"clearBase": true, "on": n.enabled}));
+        }
+    });
+}
+
 /// Puts away an armed Film Base or Gray Point selector (its row is gone, or the conversion is off).
 fn put_selector_away(app: &mut LightcraftApp) {
     if matches!(app.ui.tool.as_str(), "negBase" | "negGray") {
@@ -375,7 +389,9 @@ fn convert(app: &mut LightcraftApp, ui: &egui::Ui, frames: usize, p: Value) {
         Ok(r) => {
             let n = r["changed"].as_u64().unwrap_or(0);
             let from_border = r["frames"].as_array().map_or(0, |f| f.iter().filter(|f| f["measuredBase"] == "border").count());
-            let text = if from_border > 0 {
+            let text = if let Some(w) = r["baseWarning"].as_str() {
+                crate::i18n::tr(w).to_string()
+            } else if from_border > 0 {
                 crate::i18n::tr("Converted {n} frames as one roll, the film base taken from the border on {b}")
                     .replace("{n}", &n.to_string())
                     .replace("{b}", &from_border.to_string())
@@ -839,6 +855,7 @@ pub fn show(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) {
             ui.label(egui::RichText::new(crate::i18n::tr("Sample Film Border")).font(t.font(13.0)).color(t.text_label));
         });
     });
+    base_pick_warning(app, ui, &n);
     let r = flat_dropdown(ui, "negative-preset", "Film", preset.name);
     egui::Popup::menu(&r).show(|ui| {
         for p in &PRESETS {

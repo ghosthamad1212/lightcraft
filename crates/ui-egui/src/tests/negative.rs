@@ -78,6 +78,41 @@ fn click(h: &mut Headless, id: &str) {
     h.settle(SETTLE);
 }
 
+/// Clicking the picture instead of the film edge says so where the click was made, and the panel
+/// keeps saying it, with a button that goes back to the measured base.
+#[test]
+fn a_film_base_picked_in_the_picture_is_called_out_and_one_click_takes_it_back() {
+    let mut h = demo();
+    h.request("ui.menu.invoke", json!({"command": "photo.convertNegative"}), T);
+    h.settle(SETTLE);
+    let shown = |h: &Headless| h.app.widgets.iter().any(|(w, _)| w == "button:negative-dropBase");
+    // somewhere the demo picture is dense
+    let (x, y) = (1..10)
+        .flat_map(|i| (1..10).map(move |j| (f64::from(i) / 10.0, f64::from(j) / 10.0)))
+        .find(|(x, y)| {
+            let r = h.app.session.execute("develop.negativePick", &json!({"x": x, "y": y})).unwrap();
+            h.app.session.execute("edit.undo", &json!({})).unwrap();
+            r["baseWarning"].is_string()
+        })
+        .expect("a dense spot");
+    h.settle(SETTLE);
+    assert!(!shown(&h), "no pick, no warning");
+
+    click(&mut h, "icon:negSampleBorder");
+    let r = h.request("ui.clickWidget", json!({"id": "canvas:image", "fx": x, "fy": y}), T);
+    assert_eq!(r["ok"], true, "{r}");
+    h.settle(SETTLE);
+    let n = negative(&h);
+    assert!(n.base.is_some());
+    let warning = lightcraft_engine::cmd::base_warning(&n).expect("a bad pick");
+    assert_eq!(h.app.ui.toast.as_ref().map(|t| t.0.as_str()), Some(warning), "said at the click");
+    assert!(shown(&h), "and kept in the panel");
+
+    click(&mut h, "button:negative-dropBase");
+    assert!(negative(&h).base.is_none(), "back to the measured base");
+    assert!(!shown(&h));
+}
+
 /// The Gray Point selector, as the Film Base one; leaving Advanced or switching the conversion off
 /// puts an armed selector away, and switching modes while off leaves it off.
 #[test]

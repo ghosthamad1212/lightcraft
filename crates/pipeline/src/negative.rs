@@ -189,6 +189,21 @@ pub fn params(n: &Negative) -> (Params, Analysis) {
     (p, analysis)
 }
 
+/// How far below the picture's thinnest part, in any channel, a picked film base may read: light that
+/// falls off towards the scan's edges takes a little off a real film edge.
+const PICK_SLACK: f64 = 0.9;
+
+/// Whether the film base picked for `n` is denser than the thinnest part of the picture. Unexposed
+/// film is the thinnest there is, so the pick landed in the picture or on the holder, and as the
+/// conversion's black it prints everything thinner black: a dark picture. A pick in the picture's
+/// deepest shadows reads as the film edge does, and converts as one. False without a measurement.
+pub fn picked_too_dense(n: &Negative) -> bool {
+    match (n.advanced, n.base, n.measured) {
+        (true, Some(base), Some(m)) => base.iter().zip(m.black).any(|(b, black)| *b < black * PICK_SLACK),
+        _ => false,
+    }
+}
+
 fn measurement_of(m: &NegativeMeasurement) -> Measurement {
     Measurement {
         base: f32x3(m.base),
