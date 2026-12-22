@@ -100,8 +100,8 @@ pub struct Measurement {
     /// ([`crate::Tone::Paper`]) places it at a mid-tone. `None` when not measured.
     pub key: Option<[f32; 3]>,
     /// The key the print's contrast (its paper grade) is chosen for, as a scan value per channel:
-    /// on a roll the roll's key, so every frame prints on one grade and only its exposure follows
-    /// its own key. `None` for a frame measured alone: its own key.
+    /// on a roll one between the roll's key and the frame's own, so the grade varies less than the
+    /// scenes do. `None` for a frame measured alone: its own key.
     pub grade: Option<[f32; 3]>,
     /// The picture's own deep shadows, per channel: the scan value [`SHADOW_SHARE`] of the
     /// picture is thinner than. The print takes them into the paper's black, as a printer sets

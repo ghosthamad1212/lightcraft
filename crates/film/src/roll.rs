@@ -330,17 +330,21 @@ fn measure_scaled(frames: &[Samples], base: [f32; 3], process: Process, o: &Meas
                 // with the grey line, the lab's partial exposure correction; otherwise each frame
                 // keeps its own exposure in full
                 let follow = if o.partial_exposure { follow(&roll, m) } else { [1.0; 2] };
-                let (black, white) = (shift(roll.black, m.black, base, slope, follow), shift(roll.white, m.white, base, slope, follow));
+                let white = shift(roll.white, m.white, base, slope, follow);
                 let mut out = if colour_own {
-                    // the frame's own channel relations, leaning on the roll's where the frame has
-                    // little grey to tell its light by
-                    let own = Measurement { black: own_colour(black, m.black, base), white: own_colour(white, m.white, base), ..roll };
+                    // The frame's own deepest shadow, not the roll's: how far it lies above the film
+                    // base depends on the scene and its exposure. The white keeps the frame's own
+                    // channel relations, leaning on the roll's where the frame has little grey to
+                    // tell its light by.
+                    let own = Measurement { black: m.black, white: own_colour(white, m.white, base), ..roll };
                     let doubt = doubt(greys(&own, &f.inner).map_or(0.0, |g| g.share), POINT_GREYS);
-                    Measurement { black: own.black, white: toward_yellow_blue(own.white, white, WHITE_ROLL_BLUE * doubt, base), ..roll }
+                    Measurement { white: toward_yellow_blue(own.white, white, WHITE_ROLL_BLUE * doubt, base), ..own }
                 } else {
-                    Measurement { black, white, ..roll }
+                    Measurement { black: shift(roll.black, m.black, base, slope, follow), white, ..roll }
                 };
-                (out.key, out.shadow) = (blend_key(f.key, roll.key), m.shadow);
+                out.key = blend_key(f.key, roll.key, KEY_OWN);
+                out.grade = blend_key(f.key, roll.key, GRADE_OWN);
+                out.shadow = m.shadow;
                 // Only a frame with a lamp in it moves: the roll's points leave lamps out, so one
                 // chandelier does not darken the frames without it.
                 out.white = raise_white(out.black, out.white, lamp_room(&f.inner, m));
@@ -454,6 +458,12 @@ fn toward_yellow_blue(point: [f32; 3], to: [f32; 3], share: f32, base: [f32; 3])
 /// printer meters each frame, and a lab evens a roll out only partly.
 const KEY_OWN: f32 = 0.6;
 
+/// How far the paper grade a frame prints on follows its own meter reading rather than the roll's:
+/// one grade for the whole roll prints its thin frames too hard or its dense ones too flat, while a
+/// grade chosen from the frame alone swings with every misread subject. Two uncertain readings
+/// averaged miss by less than either.
+const GRADE_OWN: f32 = 0.5;
+
 /// The roll's key: per channel, the mean density of its frames' keys (on frames already brought
 /// to one scan level).
 fn roll_key(frames: &[Samples]) -> Option<[f32; 3]> {
@@ -465,12 +475,12 @@ fn roll_key(frames: &[Samples]) -> Option<[f32; 3]> {
     Some([0, 1, 2].map(|ch| libm::exp2f(keys.iter().map(|k| libm::log2f(k[ch].max(MIN_TRANSMITTANCE))).sum::<f32>() / n)))
 }
 
-/// A frame's key drawn part of the way ([`KEY_OWN`]) toward the roll's, in density.
-fn blend_key(own: Option<[f32; 3]>, roll: Option<[f32; 3]>) -> Option<[f32; 3]> {
+/// A frame's key drawn part of the way toward the roll's, in density: `share` of it its own.
+fn blend_key(own: Option<[f32; 3]>, roll: Option<[f32; 3]>, share: f32) -> Option<[f32; 3]> {
     match (own, roll) {
         (Some(o), Some(r)) => Some([0, 1, 2].map(|ch| {
             let l = |v: f32| libm::log2f(v.max(MIN_TRANSMITTANCE));
-            libm::exp2f(KEY_OWN * l(o[ch]) + (1.0 - KEY_OWN) * l(r[ch]))
+            libm::exp2f(share * l(o[ch]) + (1.0 - share) * l(r[ch]))
         })),
         (o, r) => o.or(r),
     }
@@ -698,6 +708,22 @@ mod tests {
         let m = measure_roll(&[s.clone(), s.clone()], Process::Adaptive, &MeasureOptions::default()).unwrap()[0];
         let edge = s.ring_base.unwrap();
         assert!((0..3).all(|ch| m.black[ch] > edge[ch] && m.base[ch] >= m.black[ch]), "{:?} {edge:?}", m.black);
+    }
+
+    #[test]
+    fn a_frame_prints_on_a_grade_between_the_rolls_and_its_own_from_its_own_black() {
+        // two ordinary frames and one mostly in deep shade: its key is thinner than the roll's
+        let s: Vec<Samples> = [frame([0.18; 3], 0.0, 0.0), frame([0.18; 3], 0.0, 0.3), frame([0.02; 3], 0.8, 0.0)].iter().map(samples).collect();
+        let roll = measure_roll(&s, Process::Adaptive, &MeasureOptions::default()).unwrap();
+        let alone = measure_roll(&s, Process::Frame, &MeasureOptions::default()).unwrap();
+        let shared = roll_key(&s).unwrap();
+        for c in 0..3 {
+            let (own, grade) = (s[2].key.unwrap()[c], roll[2].grade.unwrap()[c]);
+            assert!(shared[c] < grade && grade < own, "{} < {grade} < {own}", shared[c]);
+            for (r, a) in roll.iter().zip(&alone) {
+                assert!((r.black[c] / a.black[c] - 1.0).abs() < 0.02, "{:?} {:?}", r.black, a.black);
+            }
+        }
     }
 
     #[test]
