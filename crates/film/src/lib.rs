@@ -44,6 +44,7 @@ pub mod print;
 pub mod roll;
 pub mod second;
 pub mod spectral;
+mod surround;
 pub mod tone;
 
 pub use analysis::{Analysis, ValueHistogram};

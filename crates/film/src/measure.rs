@@ -3,7 +3,7 @@
 //! grey. A host stores the result with the photo's settings, so every render of it (a draft, a
 //! zoomed window, a full-size export) converts with the same numbers.
 
-use crate::{Analysis, Converter, Encoding, Params, Tone, ValueHistogram, color};
+use crate::{Analysis, Converter, Encoding, Params, Tone, ValueHistogram, color, surround::Surround};
 
 /// How the black and white points are found.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -155,19 +155,61 @@ pub fn sample(pixels: &[[f32; 3]], w: usize, h: usize, o: &MeasureOptions) -> Re
         return Err("the image is smaller than its size says".into());
     }
     let border = if o.border.is_finite() { o.border.clamp(0.0, 0.45) } else { 0.0 };
+    // A border of none measures the whole scan as it is.
+    let mut around = if border > 0.0 { Surround::find(pixels, w, h) } else { None };
+    let read = |around: Option<&Surround>| read_picture(pixels, (w, h), border, around, o.max_samples);
+    let mut out = read(around.as_ref())?;
+    if o.base_from_border && border > 0.0 {
+        let bright = quantiles(&out.inner, 1.0 - o.base_clip.clamp(0.0, 0.5)).ok_or("empty histogram")?;
+        let film = around.as_ref().map_or([0, w, 0, h], |s| s.film);
+        // The rebate lies at the outer edge: search at most the outer tenth, so a wide buffer
+        // does not bring picture into the search.
+        let edge = border.min(REBATE_DEPTH);
+        let (ex, ey) = (((film[1] - film[0]) as f32 * edge) as usize, ((film[3] - film[2]) as f32 * edge) as usize);
+        // On a wide framing the strip starts at the film, and reaches past the sprocket holes.
+        let clear = around.as_ref().map_or([0, w, 0, h], |s| s.clear);
+        let (rx, ry) = (ex / 3, ey / 3);
+        let inner = [
+            (film[0] + ex).max(clear[0] + rx),
+            film[1].saturating_sub(ex).min(clear[1].saturating_sub(rx)),
+            (film[2] + ey).max(clear[2] + ry),
+            film[3].saturating_sub(ey).min(clear[3].saturating_sub(ry)),
+        ];
+        out.ring_base = rebate_base(pixels, (w, h), film, inner, around.as_ref(), bright);
+        // A wide framing may show the frames beside this one: the bare film between them is no
+        // black of the picture's.
+        if let (Some(base), Some(s)) = (out.ring_base, around.as_mut())
+            && s.leave_out_gaps(base)
+            && let Ok(within) = read(Some(s))
+        {
+            out = Samples { ring_base: out.ring_base, ..within };
+        }
+    }
+    Ok(out)
+}
+
+/// The samples of the picture: inside the border, on the film.
+fn read_picture(pixels: &[[f32; 3]], (w, h): (usize, usize), border: f32, around: Option<&Surround>, max_samples: usize) -> Result<Samples, String> {
     let (bx, by) = ((w as f32 * border) as usize, (h as f32 * border) as usize);
-    let (x0, x1, y0, y1) = (bx, w.saturating_sub(bx), by, h.saturating_sub(by));
+    let film = around.map_or([0, w, 0, h], |s| s.film);
+    let picture = around.map_or([0, w, 0, h], |s| s.picture);
+    let (x0, x1) = (bx.max(picture[0]), w.saturating_sub(bx).min(picture[1]));
+    let (y0, y1) = (by.max(picture[2]), h.saturating_sub(by).min(picture[3]));
     if x1 <= x0 || y1 <= y0 {
         return Err("the border leaves no pixels to measure".into());
     }
     let area = (x1 - x0).saturating_mul(y1 - y0);
-    let step = (libm::ceil(libm::sqrt(area as f64 / o.max_samples.max(1) as f64)) as usize).max(1);
+    let step = (libm::ceil(libm::sqrt(area as f64 / max_samples.max(1) as f64)) as usize).max(1);
     let mut inner = Vec::with_capacity(area / (step * step) + 1);
-    let (cx, cy, sx, sy) = (w as f32 * 0.5, h as f32 * 0.5, w as f32 * 0.3, h as f32 * 0.3);
+    let (cx, cy) = ((film[0] + film[1]) as f32 * 0.5, (film[2] + film[3]) as f32 * 0.5);
+    let (sx, sy) = ((film[1] - film[0]) as f32 * 0.3, (film[3] - film[2]) as f32 * 0.3);
     let (mut wsum, mut lsum) = (0.0f64, [0.0f64; 3]);
     let mut cells = vec![(0.0f32, [0.0f32; 3]); LAYOUT.0 * LAYOUT.1];
     for y in (y0..y1).step_by(step) {
         for x in (x0..x1).step_by(step) {
+            if around.is_some_and(|s| s.off(x, y)) {
+                continue;
+            }
             if let Some(p) = pixels.get(y * w + x) {
                 let p = p.map(|v| if v.is_finite() { v.clamp(0.0, 1.0) } else { 0.0 });
                 let (dx, dy) = ((x as f32 - cx) / sx, (y as f32 - cy) / sy);
@@ -192,22 +234,12 @@ pub fn sample(pixels: &[[f32; 3]], w: usize, h: usize, o: &MeasureOptions) -> Re
     if inner.is_empty() {
         return Err("no pixels to measure".into());
     }
-    let ring_base = if o.base_from_border && border > 0.0 {
-        let bright = quantiles(&inner, 1.0 - o.base_clip.clamp(0.0, 0.5)).ok_or("empty histogram")?;
-        // The rebate lies at the outer edge: search at most the outer tenth, so a wide buffer
-        // does not bring picture into the search.
-        let edge = border.min(REBATE_DEPTH);
-        let (ex, ey) = ((w as f32 * edge) as usize, (h as f32 * edge) as usize);
-        rebate_base(pixels, w, h, (ex, w.saturating_sub(ex), ey, h.saturating_sub(ey)), bright)
-    } else {
-        None
-    };
     // a scan too small to fill the grid has no layout
     let layout = if cells.iter().all(|(n, _)| *n > 0.0) { cells.iter().map(|(n, sum)| sum.map(|d| d / n)).collect() } else { Vec::new() };
-    Ok(Samples { inner, ring_base, key, layout })
+    Ok(Samples { inner, ring_base: None, key, layout })
 }
 
-/// Unexposed film (the rebate) in the strip outside `inner` (x0, x1, y0, y1), looked for block
+/// Unexposed film (the rebate) in the strip of `film` outside `inner` (x0, x1, y0, y1), looked for block
 /// by block and judged against the image right next to it, not against the whole image: a light
 /// table or a lens is brighter in the middle than at the edges, so the rebate can be darker than
 /// the brightest picture pixels in the centre and still be the thinnest film at the edge. A block
@@ -216,12 +248,23 @@ pub fn sample(pixels: &[[f32; 3]], w: usize, h: usize, o: &MeasureOptions) -> Re
 /// every channel as nearly all of the picture beside it. Of those, the brightest cluster (bare
 /// light through unclipped sprocket holes) is dropped. `None` when too few blocks qualify, or the
 /// result is far darker than the picture's brightest (a strip of picture, not film).
-fn rebate_base(pixels: &[[f32; 3]], w: usize, h: usize, inner: (usize, usize, usize, usize), bright: [f32; 3]) -> Option<[f32; 3]> {
-    let (x0, x1, y0, y1) = inner;
-    let strip = x0.min(y0);
-    // blocks sized to the scan, not the strip: a rebate is a few percent of the frame however wide
+fn rebate_base(
+    pixels: &[[f32; 3]],
+    (w, h): (usize, usize),
+    film: [usize; 4],
+    inner: [usize; 4],
+    around: Option<&Surround>,
+    bright: [f32; 3],
+) -> Option<[f32; 3]> {
+    let [x0, x1, y0, y1] = inner;
+    if x1 <= x0 || y1 <= y0 {
+        return None;
+    }
+    let strip = (x0 - film[0]).min(y0 - film[2]);
+    let light = |x: usize, y: usize, size: usize| around.is_some_and(|s| s.light(x + size / 2, y + size / 2));
+    // blocks sized to the film, not the strip: a rebate is a few percent of the frame however wide
     // a strip the buffer leaves out
-    let bs = (w.min(h) / 60).clamp(4, (strip / 3).max(4));
+    let bs = ((film[1] - film[0]).min(film[3] - film[2]) / 60).clamp(4, (strip / 3).max(4));
     if strip < 4 || w < 2 * bs || h < 2 * bs {
         return None;
     }
@@ -270,6 +313,9 @@ fn rebate_base(pixels: &[[f32; 3]], w: usize, h: usize, inner: (usize, usize, us
         let mut sums = Vec::new();
         for y in (wy0..wy1.saturating_sub(cell - 1)).step_by(cell) {
             for x in (wx0..wx1.saturating_sub(cell - 1)).step_by(cell) {
+                if light(x, y, cell) {
+                    continue;
+                }
                 let Some(p) = cell_mean(x, y, cell) else { continue };
                 for ch in 0..3 {
                     v[ch].push(p[ch]);
@@ -288,10 +334,10 @@ fn rebate_base(pixels: &[[f32; 3]], w: usize, h: usize, inner: (usize, usize, us
     let mut blocks: Vec<[f32; 3]> = Vec::new();
     // how much brighter than the thinnest picture beside it each block is
     let mut clear: Vec<(usize, usize, [f32; 3], f32)> = Vec::new();
-    for by in (0..h - bs + 1).step_by(bs) {
-        for bx in (0..w - bs + 1).step_by(bs) {
+    for by in (film[2]..(film[3] + 1).saturating_sub(bs)).step_by(bs) {
+        for bx in (film[0]..(film[1] + 1).saturating_sub(bs)).step_by(bs) {
             let outside = bx + bs <= x0 || bx >= x1 || by + bs <= y0 || by >= y1;
-            if !outside {
+            if !outside || light(bx, by, bs) {
                 continue;
             }
             let Some((mean, cv)) = stats(bx, by, bs) else { continue };
@@ -846,5 +892,88 @@ mod tests {
         assert!(m.base_from_border, "{m:?}");
         // the part of the rebate in the picture's light
         assert!((0..3).all(|ch| (m.base[ch] / BASE[ch] - 1.0).abs() < 0.05), "{:?} vs {:?}", m.base, BASE);
+    }
+
+    /// The scan `px` in the middle of one `margin` wider and higher on every side; `around` gives
+    /// what lies there, by position.
+    fn wide(px: &[[f32; 3]], (w, h): (usize, usize), margin: usize, around: impl Fn(usize, usize) -> [f32; 3]) -> (Vec<[f32; 3]>, usize, usize) {
+        let (fw, fh) = (w + 2 * margin, h + 2 * margin);
+        let inside = |v: usize, n: usize| v.checked_sub(margin).filter(|v| *v < n);
+        let out = (0..fw * fh)
+            .map(|i| match (inside(i % fw, w), inside(i / fw, h)) {
+                (Some(x), Some(y)) => px[y * w + x],
+                _ => around(i % fw, i / fw),
+            })
+            .collect();
+        (out, fw, fh)
+    }
+
+    /// [`framed`] without its own holder and holes: a rebate, and a scene that never reaches it.
+    fn on_film(w: usize, h: usize, base: [f32; 3]) -> Vec<[f32; 3]> {
+        let mut px = Vec::with_capacity(w * h);
+        for y in 0..h {
+            for x in 0..w {
+                let edge = x.min(w - 1 - x).min(y).min(h - 1 - y);
+                let s = (x + y) as f32 / (w + h) as f32;
+                // a texture, as pictures have and bare film does not
+                let grain = if (x / 2 + y / 2) % 2 == 0 { 0.0 } else { 0.4 };
+                let e = if edge < 24 { 1.0 } else { libm::exp2f(0.8 + s * (RANGE_STOPS - 1.2) + grain) };
+                px.push(base.map(|b| film::transmittance(e, b)));
+            }
+        }
+        px
+    }
+
+    fn stops_apart(a: [f32; 3], b: [f32; 3]) -> f32 {
+        (0..3).map(|ch| libm::log2f(a[ch] / b[ch]).abs()).fold(0.0, f32::max)
+    }
+
+    #[test]
+    fn a_wide_framing_measures_like_a_close_one() {
+        const HOLDER: [f32; 3] = [0.002, 0.001, 0.0005];
+        let (w, h, margin) = (600, 400, 160);
+        for (film, base, light) in [("colour", [0.3, 0.17, 0.12], [0.8; 3]), ("grey", [0.15, 0.14, 0.15], [0.3; 3])] {
+            let px = on_film(w, h, base);
+            let o = MeasureOptions::default();
+            let close = measure(&px, w, h, &o).unwrap();
+            // a strip of film right across the scan: the frames beside this one, and sprocket holes
+            // above and below the pictures
+            let row = &px;
+            let strip = |beside: [f32; 3]| {
+                move |x: usize, y: usize| match y {
+                    40..160 | 560..680 if (90..140).contains(&(y % 520)) && x % 48 < 20 => light,
+                    160..560 => row[(y - margin) * w + (x + w - margin) % w],
+                    40..680 => base,
+                    _ => beside,
+                }
+            };
+            let scans = [
+                ("a black holder", wide(&px, (w, h), margin, |_, _| HOLDER)),
+                ("a light table", wide(&px, (w, h), margin, |_, _| light)),
+                ("a strip in a holder", wide(&px, (w, h), margin, strip(HOLDER))),
+                ("a strip on a light table", wide(&px, (w, h), margin, strip(light))),
+                ("a holder on one side", wide(&px, (w, h), margin, |x, _| if x > margin { HOLDER } else { base })),
+            ];
+            for (name, (scan, sw, sh)) in scans {
+                let m = measure(&scan, sw, sh, &o).unwrap();
+                assert!(m.base_from_border, "{film}, {name}: {m:?}");
+                assert!(stops_apart(m.base, base) < 0.03, "{film}, {name}: base {:?}, film {base:?}", m.base);
+                for (a, b) in [(m.black, close.black), (m.white, close.white)] {
+                    assert!(stops_apart(a, b) < 0.35, "{film}, {name}: {m:?} vs {close:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_bright_rebate_beside_a_dense_picture_is_film_not_bare_light() {
+        // nothing lies between the rebate and the picture, as nothing lies between a light and film
+        let (w, h) = (600, 400);
+        for base in [[0.3, 0.17, 0.12], [0.15, 0.14, 0.15]] {
+            let px: Vec<[f32; 3]> =
+                on_film(w, h, base).iter().map(|p| if *p == base.map(|b| film::transmittance(1.0, b)) { *p } else { p.map(|v| v * 0.45) }).collect();
+            let m = measure(&px, w, h, &MeasureOptions::default()).unwrap();
+            assert!(m.base_from_border && stops_apart(m.base, base) < 0.03, "{m:?}");
+        }
     }
 }
