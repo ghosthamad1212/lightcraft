@@ -88,43 +88,109 @@ fn measure_one(samples: &lightcraft_pipeline::negative::film::Samples, n: &Negat
     Ok(lightcraft_pipeline::negative::stored(&m))
 }
 
-/// The geometric mean of each channel of photo `src`'s conversion with `d`, inside the border
-/// buffer `d` leaves out: what a frame looks like overall, for matching another to it.
-pub(crate) fn converted_mean(src: &lightcraft_raster::Rgb32f, d: &DevelopSettings) -> Option<[f64; 3]> {
-    let mut img = framed(src, d);
-    lightcraft_pipeline::negative::apply(&mut img, d);
+/// The pixels of photo `src` inside the crop and border buffer `d` leaves, thinned to about
+/// 250 000: what [`mean_of`] reads. Each pixel converts on its own, so only these need converting.
+fn overall(src: &lightcraft_raster::Rgb32f, d: &DevelopSettings) -> lightcraft_raster::Rgb32f {
+    let img = framed(src, d);
     let (w, h) = (img.width, img.height);
     let b = (d.negative.border / 100.0).clamp(0.0, 0.45);
     let (bx, by) = ((w as f64 * b) as usize, (h as f64 * b) as usize);
     let step = ((w * h) / 250_000).max(1).isqrt().max(1);
-    let (mut n, mut sum) = (0f64, [0f64; 3]);
+    let mut picked = lightcraft_raster::Rgb32f::new(0, 0);
     for y in (by..h.saturating_sub(by)).step_by(step) {
-        for x in (bx..w.saturating_sub(bx)).step_by(step) {
-            let p = img.data.get(y * w + x)?;
-            for ch in 0..3 {
-                sum[ch] += (p[ch] as f64).max(1e-4).ln();
-            }
-            n += 1.0;
+        picked.data.extend((bx..w.saturating_sub(bx)).step_by(step).filter_map(|x| img.data.get(y * w + x)));
+        picked.height += 1;
+    }
+    picked.width = picked.data.len() / picked.height.max(1);
+    picked
+}
+
+/// The geometric mean of each channel of `picked` ([`overall`]) converted with `d`: what a frame
+/// looks like overall, for matching another to it.
+fn mean_of(picked: &lightcraft_raster::Rgb32f, d: &DevelopSettings) -> Option<[f64; 3]> {
+    let mut img = picked.clone();
+    lightcraft_pipeline::negative::apply(&mut img, d);
+    let (n, mut sum) = (img.data.len() as f64, [0f64; 3]);
+    for p in &img.data {
+        for ch in 0..3 {
+            sum[ch] += (p[ch] as f64).max(1e-4).ln();
         }
     }
     (n > 0.0).then(|| sum.map(|v| (v / n).exp()))
 }
 
-/// Exposure, temperature and tint moved so a conversion whose overall colour is `now` comes out
-/// `want`: exposure by the luminance ratio, temperature and tint by solving the white balance
-/// gains (red and blue against each other, green against both) for the colour ratios.
-fn matched(n: &Negative, now: [f64; 3], want: [f64; 3]) -> (f64, f64, f64) {
-    let lum = |c: [f64; 3]| 0.2627 * c[0] + 0.678 * c[1] + 0.0593 * c[2];
-    let exposure = (n.exposure + (lum(want) / lum(now).max(1e-6)).log2()).clamp(-5.0, 5.0);
-    let k = [0, 1, 2].map(|ch| want[ch] / now[ch].max(1e-6));
-    // the gains white_balance makes: red 1 + 0.4 t, green 1 - 0.3 u, blue 1 - 0.4 t (t, u = slider / 50)
-    let (t, u) = (n.temp.clamp(-50.0, 50.0) / 50.0, n.tint.clamp(-50.0, 50.0) / 50.0);
-    let rb = (1.0 + 0.4 * t) / (1.0 - 0.4 * t) * k[0] / k[2];
-    let t_new = ((rb - 1.0) / (0.4 * (rb + 1.0))).clamp(-1.0, 1.0);
-    let (r_new, b_new) = (1.0 + 0.4 * t_new, 1.0 - 0.4 * t_new);
-    let g_rel = (1.0 - 0.3 * u) / ((1.0 + 0.4 * t) * (1.0 - 0.4 * t)).sqrt() * k[1] / (k[0] * k[2]).sqrt();
-    let u_new = ((1.0 - g_rel * (r_new * b_new).sqrt()) / 0.3).clamp(-1.0, 1.0);
-    (exposure, t_new * 50.0, u_new * 50.0)
+/// [`mean_of`] photo `src` as `d` converts it.
+#[cfg(test)]
+pub(crate) fn converted_mean(src: &lightcraft_raster::Rgb32f, d: &DevelopSettings) -> Option<[f64; 3]> {
+    mean_of(&overall(src, d), d)
+}
+
+/// A frame within this many stops of the reference in every channel counts as matched.
+const MATCHED: f64 = 0.05;
+/// The furthest Match moves Temp and Tint from the active frame's. Frames of one scene need less;
+/// a frame that needs more shows other things, and making its average colour equal tints it.
+const MATCH_LEAN: f64 = 15.0;
+
+/// Exposure, Temp and Tint moved until `picked` ([`overall`]) converted with `d` has the overall
+/// colour `want`: the settings that come closest, and the largest channel's remaining difference
+/// in stops. How the picture answers each slider is measured on the frame, since the tone (a
+/// paper print above all) makes the answer steeper than the slider's own gain. `None` when there
+/// is nothing to measure.
+fn solve_match(picked: &lightcraft_raster::Rgb32f, d: &DevelopSettings, want: [f64; 3]) -> Option<(DevelopSettings, f64)> {
+    let start = [d.negative.exposure, d.negative.temp, d.negative.tint];
+    let with = |x: [f64; 3]| {
+        let mut d = d.clone();
+        (d.negative.exposure, d.negative.temp, d.negative.tint) = (x[0], x[1], x[2]);
+        d
+    };
+    // each channel's difference in stops
+    let off = |x: [f64; 3]| mean_of(picked, &with(x)).map(|now| [0, 1, 2].map(|ch| (now[ch] / want[ch].max(1e-6)).log2()));
+    let size = |e: [f64; 3]| e.iter().fold(0.0f64, |m, v| m.max(v.abs()));
+    const NUDGE: [f64; 3] = [0.1, 2.0, 2.0];
+    const ENDS: [f64; 3] = [5.0, 50.0, 50.0];
+    let (mut x, mut e) = (start, off(start)?);
+    for _ in 0..8 {
+        if size(e) < MATCHED / 4.0 {
+            break;
+        }
+        let mut slopes = [[0.0; 3]; 3];
+        for (i, nudge) in NUDGE.into_iter().enumerate() {
+            // away from the slider's end, so the nudge is a real one
+            let nudge = if x[i] > 0.0 { -nudge } else { nudge };
+            let mut there = x;
+            there[i] += nudge;
+            let moved = off(there)?;
+            for ch in 0..3 {
+                slopes[ch][i] = (moved[ch] - e[ch]) / nudge;
+            }
+        }
+        let Some(step) = solve3(slopes, e.map(|v| -v)) else { break };
+        // the whole step, or a part of it when that overshoots
+        let better = [1.0, 0.5, 0.25, 0.125].into_iter().find_map(|part| {
+            let to = [0, 1, 2].map(|i| (x[i] + part * step[i]).clamp(-ENDS[i], ENDS[i]));
+            off(to).filter(|after| size(*after) < size(e)).map(|after| (to, after))
+        });
+        let Some(next) = better else { break };
+        (x, e) = next;
+    }
+    Some((with(x), size(e)))
+}
+
+/// The solution of the 3 × 3 system `m · x = v` (Cramer's rule); `None` when it has no single one.
+fn solve3(m: [[f64; 3]; 3], v: [f64; 3]) -> Option<[f64; 3]> {
+    let det = |m: [[f64; 3]; 3]| {
+        m[0][0] * (m[1][1] * m[2][2] - m[1][2] * m[2][1]) - m[0][1] * (m[1][0] * m[2][2] - m[1][2] * m[2][0])
+            + m[0][2] * (m[1][0] * m[2][1] - m[1][1] * m[2][0])
+    };
+    let whole = det(m);
+    let x = [0, 1, 2].map(|i| {
+        let mut with = m;
+        for (row, v) in with.iter_mut().zip(v) {
+            row[i] = v;
+        }
+        det(with) / whole
+    });
+    (whole.abs() > 1e-12 && x.iter().all(|v| v.is_finite())).then_some(x)
 }
 
 /// A number parameter inside `lo..=hi`: `None` when absent.
@@ -497,7 +563,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Match Frames",
             [],
             None,
-            "{ids?: photo ids (default the selection)} — make the selected frames look like the active one: each takes the active photo's conversion settings, is measured on its own, then its Exposure, Temp and Tint are set so its converted picture (inside the border buffer) has the active one's overall brightness and colour; one undo step → {changed, frames: [{id, exposure, temp, tint, limited}]} (`limited`: a slider hit its end, so the match is partial)",
+            "{ids?: photo ids (default the selection)} — make the selected frames look like the active one: each takes the active photo's conversion settings and keeps its roll measurement (a frame not converted with its roll is measured on its own), then its Exposure, Temp and Tint are set so its converted picture (inside the border buffer) has the active one's overall brightness and colour; one undo step → {changed, frames: [{id, exposure, temp, tint, error, applied} or {id, skipped}]} (`error`: the largest channel's remaining difference in stops; `applied`: false for a frame that cannot be matched, or only by a strong colour change, as another scene needs: it takes the active photo's settings alone, and `exposure`, `temp` and `tint` say what the match would have needed; a frame that cannot be measured is left as it is, with the reason)",
             has_selection,
             |s, p| {
                 let c = "develop.negativeMatch";
@@ -507,7 +573,7 @@ pub fn specs() -> Vec<CommandSpec> {
                     return Err(bad(c, "the active photo is not a converted negative"));
                 }
                 let rsrc = s.source_now(reference, SCAN).map_err(|e| bad(c, e))?;
-                let want = converted_mean(&rsrc, &rd).ok_or_else(|| bad(c, "the active photo has nothing to measure inside its border"))?;
+                let want = mean_of(&overall(&rsrc, &rd), &rd).ok_or_else(|| bad(c, "the active photo has nothing to measure inside its border"))?;
                 let ids: Vec<crate::PhotoId> = s.targets(p).map_err(|e| bad(c, e.to_string()))?.into_iter().filter(|x| *x != reference).collect();
                 if ids.is_empty() {
                     return Err(bad(c, "select the frames to match besides the active one"));
@@ -519,21 +585,38 @@ pub fn specs() -> Vec<CommandSpec> {
                     let Some(d) = s.develop_of(id) else { continue };
                     let mut d = (*d).clone();
                     let src = s.source_now(id, SCAN).map_err(|e| bad(c, e))?;
-                    // a new measurement takes the frame's own scan space, as converting it alone would
-                    let space = scan_space(s, id);
-                    let own = measure_one(&samples_of(&src, &d, &template, space, c)?, &template, c)?;
-                    d.negative = Negative { measured: Some(own), scan_space: space, ..template.clone() };
-                    // twice: the tone curve bends the first estimate
-                    for _ in 0..2 {
-                        let now =
-                            converted_mean(&src, &d).ok_or_else(|| bad(c, format!("photo {} has nothing to measure inside its border", id.0)))?;
-                        let (e, t, u) = matched(&d.negative, now, want);
-                        (d.negative.exposure, d.negative.temp, d.negative.tint) = (e, t, u);
-                    }
-                    let n = &d.negative;
-                    let limited = n.exposure.abs() >= 5.0 || n.temp.abs() >= 50.0 || n.tint.abs() >= 50.0;
-                    report.push(json!({"id": id.0, "exposure": n.exposure, "temp": n.temp, "tint": n.tint, "limited": limited}));
-                    ops.extend(s.develop_op(id, d, label));
+                    // Frames converted with their roll share its film base and colour: measuring one
+                    // again on its own would lose that, and move it away from the active frame.
+                    let rolled = lightcraft_pipeline::negative::enabled(&d)
+                        && !rd.negative.roll.is_empty()
+                        && d.negative.roll == rd.negative.roll
+                        && lightcraft_pipeline::negative::measure_options(&d.negative) == lightcraft_pipeline::negative::measure_options(&template);
+                    let measured = match d.negative.measured.filter(|_| rolled) {
+                        Some(m) => Ok((m, d.negative.scan_space, d.negative.roll.clone())),
+                        None => {
+                            // a new measurement takes the frame's own scan space, as converting it alone would
+                            let space = scan_space(s, id);
+                            samples_of(&src, &d, &template, space, c).and_then(|x| measure_one(&x, &template, c)).map(|m| (m, space, String::new()))
+                        }
+                    };
+                    // a frame that cannot be measured (blank, flat) is left as it is and said so
+                    let (m, scan_space, roll) = match measured {
+                        Ok(m) => m,
+                        Err(e) => {
+                            report.push(json!({"id": id.0, "skipped": e.to_string()}));
+                            continue;
+                        }
+                    };
+                    d.negative = Negative { measured: Some(m), scan_space, roll, ..template.clone() };
+                    let Some((matched, error)) = solve_match(&overall(&src, &d), &d, want) else {
+                        report.push(json!({"id": id.0, "skipped": "nothing to measure inside its border"}));
+                        continue;
+                    };
+                    let (n, from) = (&matched.negative, &template);
+                    let near = (n.temp - from.temp).abs() <= MATCH_LEAN && (n.tint - from.tint).abs() <= MATCH_LEAN;
+                    let applied = error < MATCHED && near;
+                    report.push(json!({"id": id.0, "exposure": n.exposure, "temp": n.temp, "tint": n.tint, "error": error, "applied": applied}));
+                    ops.extend(s.develop_op(id, if applied { matched } else { d }, label));
                 }
                 let n = ops.len();
                 if n > 0 {
