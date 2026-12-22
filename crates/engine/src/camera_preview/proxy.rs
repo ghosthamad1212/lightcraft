@@ -120,12 +120,21 @@ pub(super) fn framed_proxies<'a>(
     profile: ProxyLens<'a>,
 ) -> Option<(Rgb32f, Rgb32f, Vec<bool>, ProxyFrame<'a>)> {
     let edge = (2 * size).max(384) as u32;
-    let decoded = crate::files::decode_raw_preview(
-        bytes,
-        lightcraft_codecs::DecodeOptions { max_size: Some((edge, edge)), max_pixels: FIT_PREVIEW_MAX_PIXELS },
-        None,
-    )?;
     let (a, crop) = (raw.active_area, raw.crop.clipped(raw.active_area.width, raw.active_area.height));
+    // Fixed, bounded proxy: the selected look cannot depend on thumbnail/export resolution.
+    let k = (crop.width.max(crop.height).div_ceil(edge as usize).max(2)).div_ceil(2) * 2;
+    // the camera JPEG and the sensor proxy come from different parts of the file: made at the same time
+    let (decoded, sensor) = rayon::join(
+        || {
+            crate::files::decode_raw_preview(
+                bytes,
+                lightcraft_codecs::DecodeOptions { max_size: Some((edge, edge)), max_pixels: FIT_PREVIEW_MAX_PIXELS },
+                None,
+            )
+        },
+        || sensor_proxy(raw, k, edge as usize),
+    );
+    let decoded = decoded?;
     // a preview below `min_fraction` of the crop's long edge (or under 384 px) is refused; 0 = any
     if min_fraction > 0.0 && (decoded.source_width.max(decoded.source_height) as f64) < (min_fraction * crop.width.max(crop.height) as f64).max(384.0)
     {
@@ -149,9 +158,7 @@ pub(super) fn framed_proxies<'a>(
         }
         reference = reference.into_crop(x, y, w, h);
     }
-    // Fixed, bounded proxy: the selected look cannot depend on thumbnail/export resolution.
-    let k = (crop.width.max(crop.height).div_ceil(edge as usize).max(2)).div_ceil(2) * 2;
-    let mut sensor = sensor_proxy(raw, k, edge as usize)?;
+    let mut sensor = sensor?;
     let mut clipped = clip_mask(&sensor);
     let mut frame = ProxyFrame::new(raw.orientation);
     let embedded = match profile {

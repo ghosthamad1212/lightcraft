@@ -88,9 +88,13 @@ fn median(v: &mut [f32]) -> f32 {
     if v.is_empty() {
         return 0.0;
     }
-    v.sort_by(f32::total_cmp);
     let n = v.len();
-    if n % 2 == 1 { v[n / 2] } else { 0.5 * (v[n / 2 - 1] + v[n / 2]) }
+    let (below, &mut upper, _) = v.select_nth_unstable_by(n / 2, f32::total_cmp);
+    if n % 2 == 1 {
+        return upper;
+    }
+    let lower = below.iter().copied().max_by(f32::total_cmp).unwrap_or(upper);
+    0.5 * (lower + upper)
 }
 
 /// The sample view the passes work on: the u16 mosaic, its width, the active area, the CFA phases.
@@ -111,6 +115,24 @@ impl View<'_> {
     #[inline]
     fn phase(&self, x: usize, y: usize) -> &Phase {
         &self.phases[(y % self.ph) * self.pw + (x % self.pw)]
+    }
+    /// The largest same-colour neighbour of every photosite of row `y` from column `x0`, one per entry of `max`.
+    /// Whole runs of the row are compared at once, one run per column of the CFA pattern.
+    fn row_max(&self, x0: usize, y: usize, max: &mut [u16], run: &mut Vec<u16>) {
+        for px in 0..self.pw {
+            run.clear();
+            run.resize(max.len(), 0);
+            for &(dx, dy) in &self.phase(px, y).same {
+                let start = (y as isize + dy) as usize * self.w + (x0 as isize + dx) as usize;
+                for (m, &d) in run.iter_mut().zip(&self.d[start..start + max.len()]) {
+                    *m = (*m).max(d);
+                }
+            }
+            let first = (px + self.pw - x0 % self.pw) % self.pw;
+            for (m, &r) in max.iter_mut().zip(run.iter()).skip(first).step_by(self.pw) {
+                *m = r;
+            }
+        }
     }
     /// The same-colour neighbours' values around `(x, y)` into `buf`, and their maximum.
     #[inline]
@@ -312,12 +334,13 @@ fn candidates(v: &View<'_>, (x0, x1, y0, y1): (usize, usize, usize, usize), blac
         .flat_map_iter(|y| {
             let mut buf = Vec::with_capacity(8);
             let mut out = Vec::new();
-            for x in x0..x1 {
+            let (mut largest, mut run) = (vec![0u16; x1 - x0], Vec::new());
+            v.row_max(x0, y, &mut largest, &mut run);
+            let row = &v.d[y * v.w + x0..y * v.w + x1];
+            // only the photosites above every same-colour neighbour are looked at one by one
+            for (x, _) in (x0..x1).zip(row.iter().zip(&largest)).filter(|(_, (s, m))| s > m) {
                 let s = v.at(x as isize, y as isize);
                 let max = v.neighbours(x, y, &mut buf);
-                if s <= max {
-                    continue;
-                }
                 // σ rises with level and the median is at least the dimmest neighbour, so σ there bounds the
                 // threshold from below: most photosites fail it without sorting their neighbours
                 let min = buf.iter().copied().fold(f32::MAX, f32::min);
