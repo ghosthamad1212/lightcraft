@@ -107,6 +107,10 @@ pub struct Measurement {
     /// picture is thinner than. The print takes them into the paper's black, as a printer sets
     /// the exposure time so the darkest detail prints black. `None` when not measured.
     pub shadow: Option<[f32; 3]>,
+    /// The scan value, per channel, that prints as bright as the key is meant to: on a roll, the
+    /// key moved by how much denser or thinner the frame is than the frames showing the same
+    /// scene, so near-identical pictures print alike however each was exposed. `None`: the key.
+    pub placed: Option<[f32; 3]>,
 }
 
 /// The share of the picture the print takes into the paper's black.
@@ -134,7 +138,14 @@ pub struct Samples {
     /// height around the middle), as a scan value per channel: what a printer's meter reads, the
     /// subject more than the corners.
     pub key: Option<[f32; 3]>,
+    /// The picture in miniature: the mean density (log2, per channel) of each cell of a [`LAYOUT`]
+    /// grid, row by row. Frames of one scene have alike layouts however they were
+    /// exposed. Empty when not measured.
+    pub layout: Vec<[f32; 3]>,
 }
+
+/// Columns and rows of [`Samples::layout`].
+pub const LAYOUT: (usize, usize) = (12, 8);
 
 /// Reads the samples of a `w × h` scan of linear samples (row-major, 0..1 per channel).
 pub fn sample(pixels: &[[f32; 3]], w: usize, h: usize, o: &MeasureOptions) -> Result<Samples, String> {
@@ -152,6 +163,7 @@ pub fn sample(pixels: &[[f32; 3]], w: usize, h: usize, o: &MeasureOptions) -> Re
     let mut inner = Vec::with_capacity(area / (step * step) + 1);
     let (cx, cy, sx, sy) = (w as f32 * 0.5, h as f32 * 0.5, w as f32 * 0.3, h as f32 * 0.3);
     let (mut wsum, mut lsum) = (0.0f64, [0.0f64; 3]);
+    let mut cells = vec![(0.0f32, [0.0f32; 3]); LAYOUT.0 * LAYOUT.1];
     for y in (y0..y1).step_by(step) {
         for x in (x0..x1).step_by(step) {
             if let Some(p) = pixels.get(y * w + x) {
@@ -159,8 +171,16 @@ pub fn sample(pixels: &[[f32; 3]], w: usize, h: usize, o: &MeasureOptions) -> Re
                 let (dx, dy) = ((x as f32 - cx) / sx, (y as f32 - cy) / sy);
                 let wt = f64::from(libm::expf(-(dx * dx + dy * dy)));
                 wsum += wt;
-                for (acc, v) in lsum.iter_mut().zip(p) {
-                    *acc += wt * f64::from(libm::log2f(v.max(crate::film::MIN_TRANSMITTANCE)));
+                let density = p.map(|v| -libm::log2f(v.max(crate::film::MIN_TRANSMITTANCE)));
+                for (acc, d) in lsum.iter_mut().zip(density) {
+                    *acc -= wt * f64::from(d);
+                }
+                let cell = (y - y0) * LAYOUT.1 / (y1 - y0) * LAYOUT.0 + (x - x0) * LAYOUT.0 / (x1 - x0);
+                if let Some((n, sum)) = cells.get_mut(cell) {
+                    *n += 1.0;
+                    for (acc, d) in sum.iter_mut().zip(density) {
+                        *acc += d;
+                    }
                 }
                 inner.push(p);
             }
@@ -180,7 +200,9 @@ pub fn sample(pixels: &[[f32; 3]], w: usize, h: usize, o: &MeasureOptions) -> Re
     } else {
         None
     };
-    Ok(Samples { inner, ring_base, key })
+    // a scan too small to fill the grid has no layout
+    let layout = if cells.iter().all(|(n, _)| *n > 0.0) { cells.iter().map(|(n, sum)| sum.map(|d| d / n)).collect() } else { Vec::new() };
+    Ok(Samples { inner, ring_base, key, layout })
 }
 
 /// Unexposed film (the rebate) in the strip outside `inner` (x0, x1, y0, y1), looked for block
@@ -355,7 +377,7 @@ const LAMP_FROM: f32 = 0.3;
 const LAMP_MOST: f32 = 1.0;
 /// How far the white point moves toward a lamp, per stop of density counted. Tuned like the
 /// print's constants ([`crate::print`]).
-const LAMP_ROOM: f32 = 0.4;
+const LAMP_ROOM: f32 = 0.5;
 
 /// How much denser (stops, mean of the channels) the white point of the frame `px`, measured alone
 /// as `own`, should lie to leave room for a small lamp in the picture; 0 without one. A chandelier
@@ -433,6 +455,7 @@ pub fn measure_samples(s: &Samples, base: Option<[f32; 3]>, o: &MeasureOptions) 
         key: s.key,
         grade: None,
         shadow: quantiles(px, 1.0 - SHADOW_SHARE),
+        placed: None,
     };
     for ch in 0..3 {
         if m.white[ch] >= m.black[ch] {

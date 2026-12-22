@@ -426,6 +426,7 @@ impl Default for NegativeMeasurement {
             key: None,
             grade: None,
             shadow: None,
+            placed: None,
         }
     }
 }
@@ -490,6 +491,7 @@ impl Negative {
             key: m.key.map(unit),
             grade: m.grade.map(unit),
             shadow: m.shadow.map(unit),
+            placed: m.placed.map(unit),
         });
         n
     }
@@ -521,6 +523,11 @@ pub struct NegativeMeasurement {
     /// The picture's own deep shadows, which the print takes into the paper's black.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub shadow: Option<[f64; 3]>,
+    /// The scan value that prints as the key does: the key itself moved by how much denser or
+    /// thinner this frame is than the frames of its roll that show the same scene, so they all
+    /// print equally bright. Absent for a frame with no such company.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub placed: Option<[f64; 3]>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
