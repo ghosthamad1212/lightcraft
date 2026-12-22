@@ -339,20 +339,98 @@ fn matching_gives_frames_the_active_frames_brightness_and_colour() {
     let before: Vec<f64> = others.iter().map(|id| off(look(&mut s, crate::PhotoId(*id)), want)).collect();
     let r = s.execute("develop.negativeMatch", &json!({"ids": ids.iter().map(|i| i.0).collect::<Vec<_>>()})).unwrap();
     assert_eq!(r["changed"].as_u64(), Some(2), "{r}");
-    // (the demo's photos are positives read as negatives, so their casts are far apart: a slider
-    // can run out, which the result says)
+    // the demo's photos are different scenes: one the match cannot reach without a strong colour
+    // change takes the active frame's settings alone, and the result says so
     for ((id, before), frame) in others.iter().zip(before).zip(r["frames"].as_array().unwrap()) {
         let after = off(look(&mut s, crate::PhotoId(*id)), want);
-        std::eprintln!("frame {id}: {before:.3} -> {after:.3} (largest channel log ratio to the active frame), {frame}");
-        // a frame whose sliders ran out (`limited`) can only get closer; one with room matches closely
-        assert!(after < before, "frame {id}: {before} -> {after}: {r}");
-        if frame["limited"] == false {
-            assert!(after < 0.1, "frame {id} within the sliders should match closely: {after}: {r}");
+        if frame["applied"] == true {
+            assert!(after < before && after < 0.1, "frame {id}: {before} -> {after}: {r}");
+        } else {
+            let (n, active) = (s.develop_of(crate::PhotoId(*id)).unwrap().negative.clone(), &negative(&s));
+            assert_eq!((n.exposure, n.temp, n.tint), (active.exposure, active.temp, active.tint), "frame {id}: {r}");
         }
     }
     s.execute("edit.undo", &json!({})).unwrap();
     assert!(s.develop_of(crate::PhotoId(others[0])).unwrap().negative.roll.is_empty(), "one undo step takes the match back");
     assert!(s.execute("develop.negativeMatch", &json!({"ids": [reference.0]})).is_err(), "nothing to match");
+}
+
+/// A roll of negatives of one scene shot at different exposures, plus a blank frame: what Match
+/// meets on a real roll. Written as PNGs, since Match reads files.
+fn exposure_roll(tag: &str) -> (std::path::PathBuf, Vec<&'static str>) {
+    let dir = std::env::temp_dir().join(format!("lc-match-{tag}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let scene = lightcraft_scenes::demo_library()[2].render(240, 160);
+    let (w, h) = (scene.width, scene.height);
+    // an orange mask, a frame border of bare film, density rising with exposure
+    let base = [0.85f32, 0.5, 0.28];
+    // each shot under a slightly different light, which Match is there to even out
+    let frames = [
+        ("a_normal.png", 0.0f32, [1.0f32, 1.0, 1.0]),
+        ("b_under.png", -1.0, [1.15, 1.0, 0.85]),
+        ("c_over.png", 1.0, [0.9, 1.0, 1.12]),
+        ("d_over2.png", 2.0, [1.0, 0.9, 1.0]),
+    ];
+    let mut names = Vec::new();
+    for (name, stops, light) in frames.iter().copied().chain([("e_blank.png", f32::NAN, [1.0; 3])]) {
+        let data: Vec<[u8; 4]> = (0..w * h)
+            .map(|i| {
+                let (x, y) = (i % w, i / w);
+                let edge = x < w / 12 || x >= w - w / 12 || y < h / 12 || y >= h - h / 12;
+                let t = |ch: usize| {
+                    if edge || stops.is_nan() {
+                        base[ch]
+                    } else {
+                        let e = (scene.data[i][ch].max(1e-3) * light[ch] * 2f32.powf(stops) / 0.002).max(1.0);
+                        base[ch] * e.powf(-0.6)
+                    }
+                };
+                let e = |v: f32| (lightcraft_color::transfer::linear_to_srgb(v.clamp(0.0, 1.0)) * 255.0).round() as u8;
+                [e(t(0)), e(t(1)), e(t(2)), 255]
+            })
+            .collect();
+        let png = lightcraft_codecs::encode_png(
+            &lightcraft_codecs::EncodeImage::rgba8(&lightcraft_raster::Rgba8 { width: w, height: h, data }),
+            &Default::default(),
+        )
+        .unwrap();
+        std::fs::write(dir.join(name), png).unwrap();
+        names.push(name);
+    }
+    (dir, names)
+}
+
+#[test]
+fn match_evens_out_a_roll_without_tinting_it_or_losing_its_roll_measurement() {
+    let (dir, names) = exposure_roll("roll");
+    let mut s = Session::new().with_fs();
+    let r = s.execute("library.import", &json!({"paths": [dir.to_string_lossy()]})).unwrap();
+    let mut ids: Vec<crate::PhotoId> = r["imported"].as_array().unwrap().iter().filter_map(|v| v.as_u64()).map(crate::PhotoId).collect();
+    ids.sort_by_key(|id| s.catalog.photo(*id).unwrap().file_name.clone());
+    assert_eq!(ids.len(), names.len(), "{r}");
+    let (blank, scene) = (ids[4], &ids[..4]);
+    let look = |s: &mut Session, id: crate::PhotoId| {
+        let src = s.source_now(id, crate::cmd::negative::SCAN).unwrap();
+        crate::cmd::negative::converted_mean(&src, &s.develop_of(id).unwrap()).unwrap()
+    };
+    let off = |a: [f64; 3], b: [f64; 3]| (0..3).map(|ch| (a[ch] / b[ch]).log2().abs()).fold(0.0, f64::max);
+    s.selection = crate::Selection::single(ids[0]);
+    s.execute("develop.negativeRoll", &json!({"ids": scene.iter().map(|i| i.0).collect::<Vec<_>>()})).unwrap();
+    let want = look(&mut s, ids[0]);
+    let rolled: Vec<_> = scene.iter().map(|id| s.develop_of(*id).unwrap().negative.clone()).collect();
+    let r = s.execute("develop.negativeMatch", &json!({"ids": ids.iter().map(|i| i.0).collect::<Vec<_>>()})).unwrap();
+    let frames = r["frames"].as_array().unwrap();
+    let of = |id: crate::PhotoId| frames.iter().find(|f| f["id"] == id.0).unwrap();
+    assert!(of(blank)["skipped"].is_string(), "a blank frame is skipped with a reason, not an error for all: {r}");
+    assert!(!s.develop_of(blank).unwrap().negative.enabled, "and left as it is");
+    for (id, was) in scene.iter().zip(&rolled).skip(1) {
+        let (now, after) = (s.develop_of(*id).unwrap().negative.clone(), off(look(&mut s, *id), want));
+        assert_eq!((now.measured, &now.roll), (was.measured, &was.roll), "frame {} keeps its roll measurement", id.0);
+        assert!((after - of(*id)["error"].as_f64().unwrap()).abs() < 0.01 || of(*id)["applied"] == false, "the reported error is the real one: {r}");
+        assert!(of(*id)["applied"] == true && after < 0.06, "one scene under nearly one light matches: {after}: {r}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
