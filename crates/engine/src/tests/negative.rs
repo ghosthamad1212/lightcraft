@@ -760,3 +760,99 @@ fn sync_and_paste_leave_a_converted_frame_its_own_measurement() {
     }
     let _ = std::fs::remove_dir_all(dir);
 }
+
+/// A roll of negatives of different scenes, in PNGs, imported and converted together.
+fn scene_roll(tag: &str) -> (std::path::PathBuf, Session, Vec<crate::PhotoId>) {
+    let dir = std::env::temp_dir().join(format!("lc-refs-{tag}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let base = [0.85f32, 0.5, 0.28];
+    for (n, scene) in lightcraft_scenes::demo_library().iter().take(4).enumerate() {
+        let scene = scene.render(240, 160);
+        let (w, h) = (scene.width, scene.height);
+        let data = (0..w * h)
+            .map(|i| {
+                let (x, y) = (i % w, i / w);
+                let edge = x < w / 20 || x >= w - w / 20 || y < h / 20 || y >= h - h / 20;
+                let e = |ch: usize| {
+                    let v = if edge { base[ch] } else { base[ch] * (scene.data[i][ch].max(1e-3) / 0.002).max(1.0).powf(-0.6) };
+                    (lightcraft_color::transfer::linear_to_srgb(v.clamp(0.0, 1.0)) * 255.0).round() as u8
+                };
+                [e(0), e(1), e(2), 255]
+            })
+            .collect();
+        save_png(&dir.join(format!("frame{n}.png")), &lightcraft_raster::Rgba8 { width: w, height: h, data });
+    }
+    let mut s = Session::new().with_fs();
+    let r = s.execute("library.import", &json!({"paths": [dir.to_string_lossy()]})).unwrap();
+    let mut ids: Vec<crate::PhotoId> = r["imported"].as_array().unwrap().iter().filter_map(|v| v.as_u64()).map(crate::PhotoId).collect();
+    ids.sort_by_key(|id| s.catalog.photo(*id).unwrap().file_name.clone());
+    s.selection = crate::Selection::single(ids[0]);
+    s.execute("develop.negativeRoll", &json!({"ids": ids.iter().map(|i| i.0).collect::<Vec<_>>()})).unwrap();
+    (dir, s, ids)
+}
+
+fn save_png(path: &std::path::Path, img: &lightcraft_raster::Rgba8) {
+    let png = lightcraft_codecs::encode_png(&lightcraft_codecs::EncodeImage::rgba8(img), &Default::default()).unwrap();
+    std::fs::write(path, png).unwrap();
+}
+
+/// Frame `id` printed with the sliders given, as a lab would hand it over: without its rim.
+fn print_of(s: &mut Session, id: crate::PhotoId, sliders: &[(&str, f64)]) -> lightcraft_raster::Rgba8 {
+    let src = s.source_now(id, crate::cmd::negative::SCAN).unwrap();
+    let mut d = (*s.develop_of(id).unwrap()).clone();
+    for (k, v) in sliders {
+        assert!(lightcraft_develop::controls::set(&mut d, k, *v));
+    }
+    let img = lightcraft_pipeline::render(&src, &s.source_info(id), &d, &lightcraft_pipeline::RenderRequest::fit(480, 480)).image;
+    let (w, h) = (img.width, img.height);
+    img.crop(w / 12, h / 12, w - w / 6, h - h / 6)
+}
+
+#[test]
+fn reference_pictures_set_every_frames_sliders_from_the_frames_they_show() {
+    let (dir, mut s, ids) = scene_roll("set");
+    let hand = [("negative.exposure", -0.3), ("negative.saturation", -20.0)];
+    // cropped, and one turned on its side: found by their shapes, whatever their names and colours
+    let first = print_of(&mut s, ids[2], &hand);
+    save_png(&dir.join("a.out"), &first);
+    let second = print_of(&mut s, ids[1], &hand).into_oriented(lightcraft_geom::Orientation::from_exif(6));
+    save_png(&dir.join("b.out"), &second);
+    let paths: Vec<_> = ["a.out", "b.out"].iter().map(|n| dir.join(n).to_string_lossy().into_owned()).collect();
+    let all: Vec<u64> = ids.iter().map(|i| i.0).collect();
+    let r = s.execute("develop.negativeReferences", &json!({"paths": paths, "ids": all})).unwrap();
+    let refs = r["references"].as_array().unwrap();
+    assert_eq!((refs[0]["id"].as_u64(), refs[1]["id"].as_u64()), (Some(ids[2].0), Some(ids[1].0)), "{r}");
+    for f in refs {
+        assert!(f["after"].as_f64().unwrap() < f["before"].as_f64().unwrap(), "closer to the reference: {r}");
+    }
+    // toward the hand's settings, on every frame, a frame with no reference too
+    for id in &ids {
+        let n = s.develop_of(*id).unwrap().negative.clone();
+        assert!(n.exposure < -0.1 && n.saturation < -5.0, "{n:?}");
+    }
+    s.execute("edit.undo", &json!({})).unwrap();
+    assert!(ids.iter().all(|id| s.develop_of(*id).unwrap().negative.saturation == 0.0), "one undo step");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_reference_that_shows_no_frame_is_left_out_and_alone_changes_nothing() {
+    let (dir, mut s, ids) = scene_roll("none");
+    let other = lightcraft_scenes::demo_library()[6].render(240, 160);
+    let data = other
+        .data
+        .iter()
+        .map(|p| [0, 1, 2].map(|c| (lightcraft_color::transfer::linear_to_srgb(p[c].clamp(0.0, 1.0)) * 255.0) as u8))
+        .map(|p| [p[0], p[1], p[2], 255])
+        .collect();
+    save_png(&dir.join("other.out"), &lightcraft_raster::Rgba8 { width: other.width, height: other.height, data });
+    let other = dir.join("other.out").to_string_lossy().into_owned();
+    let all: Vec<u64> = ids.iter().map(|i| i.0).collect();
+    let before = s.develop_of(ids[0]).unwrap();
+    for paths in [json!([other]), json!([dir.join("missing.png").to_string_lossy()]), json!([])] {
+        assert!(s.execute("develop.negativeReferences", &json!({"paths": paths, "ids": all})).is_err(), "{paths}");
+    }
+    assert_eq!(*s.develop_of(ids[0]).unwrap(), *before);
+    let _ = std::fs::remove_dir_all(&dir);
+}

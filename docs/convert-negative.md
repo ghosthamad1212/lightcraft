@@ -48,6 +48,16 @@ Stocks** group that stores only those five sliders and the red, green and blue p
 Tint cannot take out, a cast that changes with brightness: whites that print pink while the shadows
 lean green. The master curve is not stored.
 
+**References**: with a few finished pictures of frames on a converted roll (a lab's scans, prints, an
+earlier edit), **Set Sliders from References…** sets Exposure, Contrast, Saturation, Temp and Tint on
+the selected frames. Each picture is found among the frames by its shapes, so it may be cropped (to
+about 60 % of the width) or turned, and its file name need not say which frame it is; a picture that
+shows none of them is left out and said so. The same five values go to every frame: what best brings
+the referenced frames to their pictures, held gently toward 0, since each frame was also printed for
+itself. Sliders set before do not count, nothing else changes, and one Undo takes it back. Two or
+three pictures from different scenes of the roll are a good number; one says little about the roll.
+Save the result as a film stock to use it on the next roll.
+
 ### Sliders
 
 | Control | Range | Default | Panel |
@@ -95,6 +105,8 @@ are their makers' trademarks and only say which stock a recipe takes after.
 | `develop.negativePick` | `{x, y, target?}`: the film base (`target: "base"`, the default) or the gray point (`"gray"`) from the scan at a normalized point (outside 0 … 1: the nearest edge). Switches the conversion on and to Advanced, and measures it first if it has no measurement. |
 | `develop.negativeRoll` | `{ids?, process?, …}` plus the `develop.negative` choices: converts every selected frame (or `ids`) in one undo step with the active photo's conversion settings. `process` is `roll` (the default: one film base and colour for the roll, each frame's own density range), `roll_fixed` (one measurement for every frame) or `frame` (each frame measured alone). A film base picked on the active photo goes to every frame on the same film; picked gray points are cleared on every frame, because they belong to one scene. `exposure`, `saturation`, `contrast`, `temp` and `tint` set those sliders on every frame of the roll, and `stock` sets them from a saved film stock (a slider given in the same call wins). Returns `{changed, process, frames: [{id, measuredBase, baseFrom, film}]}`. |
 | `develop.negativeMatch` | `{ids?}`: Match Frames. Each selected frame takes the active photo's conversion settings and keeps its roll measurement (a frame not converted with its roll is measured on its own), then gets the Exposure, Temp and Tint that give it the active photo's overall brightness and colour, in one undo step. Returns `{changed, frames: [{id, exposure, temp, tint, error, applied}]}`; `applied: false` means no match without a strong colour change, so the frame took the settings alone. A frame that cannot be measured is left as it is: `{id, skipped}` with the reason. |
+| `develop.negativeReferences` | `{paths, ids?}`: Set Sliders from References, with 1 to 10 picture files. Returns `{changed, values: {exposure, contrast, saturation, temp, tint}, references: [{path, id, match, before, after} or {path, skipped}]}`: `match` is how alike the shapes are (1 at best), `before` and `after` the mean CIEDE2000 difference of the frame to its reference. No usable reference: an error, and nothing changes. |
+| `negative.chooseReferences` | `{paths?, ids?}`: the panel's button: `develop.negativeReferences`, asking for the pictures when `paths` is not given. |
 | `negative.saveStock` | `{name}`: saves the active converted negative's Exposure, Contrast, Saturation, Temp and Tint and its red, green and blue curves as a film stock, a user preset in the **Film Stocks** group that stores only those. Saving a name again replaces that stock's values. Returns `{id, name, values, curves}`. Not a converted negative: an error. |
 | `negative.stocks` | Lists the saved film stocks: `[{id, name, values: {exposure, contrast, saturation, temp, tint}, curves?: {red, green, blue}}]`. |
 | `negative.clearStock` | `{stock, ids?}`: takes a film stock off the selected photos (or `ids`) in one undo step: its sliders go back to 0 and, when the stock stores them, the red, green and blue curves to none. Returns `{changed}`. |
