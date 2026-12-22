@@ -234,7 +234,13 @@ fn measure_one_film(frames: &[Samples], process: Process, o: &MeasureOptions) ->
         ..m
     };
     let in_roll = measure_scaled(&scaled, base, process, o)?;
-    Ok(in_roll.into_iter().zip(&gain).map(|(m, k)| back(m, k)).collect())
+    // the second print mixes the scan's channels before it reads them, so its ends are taken on the
+    // scan as it is; a roll with fixed points keeps the paper print alone
+    let ends = match process {
+        Process::Adaptive => crate::second::ends(&frames.iter().map(|f| f.inner.as_slice()).collect::<Vec<_>>()),
+        _ => vec![None; frames.len()],
+    };
+    Ok(in_roll.into_iter().zip(&gain).zip(ends).map(|((m, k), ends)| Measurement { ends, ..back(m, k) }).collect())
 }
 
 /// [`measure_roll`] on frames already brought to one scan level, whose film edges read `base`.
@@ -267,6 +273,7 @@ fn measure_scaled(frames: &[Samples], base: [f32; 3], process: Process, o: &Meas
         key: roll_key(frames),
         grade: None,
         shadow: None,
+        ends: None,
     };
     roll.grade = roll.key;
     if roll.white.iter().zip(roll.black).any(|(w, b)| *w >= b) {

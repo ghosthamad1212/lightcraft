@@ -426,6 +426,7 @@ impl Default for NegativeMeasurement {
             key: None,
             grade: None,
             shadow: None,
+            ends: None,
         }
     }
 }
@@ -490,6 +491,7 @@ impl Negative {
             key: m.key.map(unit),
             grade: m.grade.map(unit),
             shadow: m.shadow.map(unit),
+            ends: m.ends.map(|e| e.map(unit)),
         });
         n
     }
@@ -521,6 +523,11 @@ pub struct NegativeMeasurement {
     /// The picture's own deep shadows, which the print takes into the paper's black.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub shadow: Option<[f64; 3]>,
+    /// The frame's thin and dense ends for the second print mixed into a roll's paper print
+    /// (transmittances of its own channels, not scan values). Absent in older settings and for a
+    /// frame measured alone, which print on the paper alone.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ends: Option<[[f64; 3]; 2]>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

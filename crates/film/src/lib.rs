@@ -42,6 +42,7 @@ pub mod measure;
 pub mod preset;
 pub mod print;
 pub mod roll;
+pub mod second;
 pub mod spectral;
 pub mod tone;
 
@@ -148,6 +149,9 @@ pub struct Params {
     /// The picture's own deep shadows ([`Measurement::shadow`]), which [`Tone::Paper`] takes into
     /// the paper's black. `None` takes the black point there.
     pub shadow: Option<[f32; 3]>,
+    /// The frame's ends for the second print ([`Measurement::ends`]) that [`Tone::Paper`] mixes in.
+    /// `None` prints on the paper alone.
+    pub ends: Option<second::Ends>,
     /// The paper [`Tone::Paper`] prints on: how deep its black goes.
     pub surface: print::Surface,
 }
@@ -191,6 +195,7 @@ impl Default for Params {
             key: None,
             grade: None,
             shadow: None,
+            ends: None,
             surface: print::Surface::Glossy,
         }
     }
@@ -233,6 +238,8 @@ pub struct Converter {
     /// The per-channel gammas are the automatic balance on a paper print (not a picked neutral), so
     /// [`SHADOW_WARMTH`] applies.
     auto_balance: bool,
+    /// The second print mixed into the paper print, with its exposure gain and brightness gamma.
+    second: Option<(second::Second, f32, f32)>,
 }
 
 impl Converter {
@@ -327,6 +334,12 @@ impl Converter {
             print,
             toning: look::Toning::new(p),
             auto_balance: p.tone == Tone::Paper && neutral.is_none() && !p.monochrome,
+            // a picked neutral has to come out grey, which the paper print alone sees to
+            second: p
+                .ends
+                .filter(|_| p.tone == Tone::Paper && neutral.is_none() && !p.monochrome)
+                .and_then(second::Second::new)
+                .map(|s| (s, gain, brightness / p.tone.gamma())),
         }
     }
 
@@ -363,6 +376,7 @@ impl Converter {
         c.knee = gamma.map(color::encode_pow_knee);
         c.post_gain = gain;
         c.auto_balance = false;
+        c.second = None;
         c
     }
 
@@ -419,7 +433,7 @@ impl Converter {
     /// A levelled positive (after the points, unclipped) printed: brightness and balance, the
     /// paper, then the tone curve, the toning and the host's encoding. The paper mixes the
     /// channels (tone and colour apart), so it has no per-channel table.
-    fn printed(&self, print: &print::Print, p: [f32; 3]) -> [f32; 3] {
+    fn printed(&self, print: &print::Print, p: [f32; 3], neg: [f32; 3]) -> [f32; 3] {
         let mut q = [0, 1, 2].map(|ch| libm::powf(p[ch].max(0.0), self.gamma[ch]));
         if self.auto_balance {
             // Below the key, part of the balance's correction of a warm light is taken back: the
@@ -432,7 +446,17 @@ impl Converter {
                 q = [0, 1, 2].map(|ch| libm::powf(p[ch].max(0.0), g0 * libm::expf(d[ch] - ease[ch])));
             }
         }
-        let y = print.apply(q);
+        let mut y = print.apply(q);
+        if let Some((second, gain, brightness)) = &self.second {
+            // the exposure, colour, points and brightness of the first print, on the second
+            let scan = match self.enc {
+                Encoding::Srgb => neg.map(color::srgb_decode),
+                Encoding::Linear => neg,
+            };
+            let s = self.graded(second.apply(scan).map(|v| v * gain));
+            let s = if *brightness == 1.0 { s } else { s.map(|v| libm::powf(v, *brightness)) };
+            y = second::mixed(y, s);
+        }
         self.finished(y.map(|v| self.curve.apply(color::srgb_encode(v))))
     }
 
@@ -456,7 +480,7 @@ impl Converter {
     pub fn convert(&self, neg: [f32; 3]) -> [f32; 3] {
         let p = self.positive(neg);
         if let Some(print) = &self.print {
-            return self.printed(print, p);
+            return self.printed(print, p, neg);
         }
         if self.enc == Encoding::Linear && self.curve.is_identity() && self.toning.is_identity {
             // Encoding and decoding again would cancel: a gamma on the linear value.
@@ -534,7 +558,7 @@ impl Converter {
         }
         p = self.graded(p);
         if let Some(print) = &self.print {
-            return self.printed(print, p);
+            return self.printed(print, p, neg);
         }
         let mut out = [0.0f32; 3];
         for (ch, (o, (table, v))) in out.iter_mut().zip(t.output.iter().zip(p)).enumerate() {

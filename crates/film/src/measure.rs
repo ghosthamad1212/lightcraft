@@ -107,6 +107,8 @@ pub struct Measurement {
     /// picture is thinner than. The print takes them into the paper's black, as a printer sets
     /// the exposure time so the darkest detail prints black. `None` when not measured.
     pub shadow: Option<[f32; 3]>,
+    /// The frame's thin and dense ends for the second print ([`crate::second`]), on a roll only.
+    pub ends: Option<crate::second::Ends>,
 }
 
 /// The share of the picture the print takes into the paper's black.
@@ -433,6 +435,7 @@ pub fn measure_samples(s: &Samples, base: Option<[f32; 3]>, o: &MeasureOptions) 
         key: s.key,
         grade: None,
         shadow: quantiles(px, 1.0 - SHADOW_SHARE),
+        ends: None,
     };
     for ch in 0..3 {
         if m.white[ch] >= m.black[ch] {
