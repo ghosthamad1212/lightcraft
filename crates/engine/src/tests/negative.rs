@@ -434,6 +434,29 @@ fn match_evens_out_a_roll_without_tinting_it_or_losing_its_roll_measurement() {
 }
 
 #[test]
+fn recomposing_a_frame_that_shows_its_film_edge_keeps_its_measurement() {
+    let (dir, names) = exposure_roll("crop");
+    let mut s = Session::new().with_fs();
+    s.execute("library.import", &json!({"paths": [dir.join(names[0]).to_string_lossy()]})).unwrap();
+    let again = |s: &mut Session, rect: [f64; 4]| {
+        s.execute("crop.set", &json!({"rect": rect})).unwrap();
+        s.execute("develop.negative", &json!({"measure": true})).unwrap();
+        negative(s).measured.unwrap()
+    };
+    s.selection = crate::Selection::single(s.visible_cloned()[0]);
+    let r = s.execute("develop.negative", &json!({})).unwrap();
+    assert_eq!(r["measured"]["base_from_border"], true, "the film's edge is found: {r}");
+    let whole = negative(&s).measured.unwrap();
+    assert_eq!(again(&mut s, [0.3, 0.2, 0.9, 0.8]), whole, "a crop inside the picture leaves its colours alone");
+    assert_ne!(again(&mut s, [0.1, 0.1, 0.5, 0.9]), whole, "one frame of a strip is measured on its own");
+    // without the film's edge to go by, the crop says where the picture is
+    s.execute("develop.negative", &json!({"baseFromBorder": false})).unwrap();
+    let (full, inside) = (again(&mut s, [0.0, 0.0, 1.0, 1.0]), again(&mut s, [0.3, 0.2, 0.9, 0.8]));
+    assert_ne!(full, inside);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn choosing_the_grey_line_measures_again_and_leaving_it_does_too() {
     let mut s = Session::with_demo();
     s.execute("develop.negative", &json!({})).unwrap();

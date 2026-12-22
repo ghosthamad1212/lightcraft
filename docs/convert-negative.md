@@ -73,8 +73,11 @@ conversion all read the same scan values, and the automatic adjustments (Auto, a
 its selector, the B&W mix) see the positive. GPU renders run that stage on the CPU while a negative is
 converted.
 
-The measurement and the selectors read the preview-size copy of the scan. The measurement uses the
-crop's box; a straighten angle is not taken into account, so measure before straightening, or crop
+The measurement and the selectors read the preview-size copy of the scan. When the
+uncropped scan shows the film's own edge, a crop that keeps more than half of each side is taken as
+composition: the whole frame is measured, so recomposing and measuring again leaves the colours alone.
+Otherwise (no film edge, or one frame cropped out of a strip) the measurement uses the crop's box. A
+straighten angle is not taken into account, so measure before straightening, or crop
 inside the frame.
 
 The film presets are starting points built from the stocks' published characteristics; the film names

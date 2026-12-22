@@ -52,6 +52,13 @@ fn framed(src: &lightcraft_raster::Rgb32f, d: &DevelopSettings) -> lightcraft_ra
     if x1 > x0 && y1 > y0 { o.crop(x0, y0, x1 - x0, y1 - y0) } else { o }
 }
 
+/// Whether `d` crops the scan, but keeps more than half of each side.
+fn recomposes(d: &DevelopSettings) -> bool {
+    let r = d.crop.geometry.rect;
+    let (w, h) = (r.x1 - r.x0, r.y1 - r.y0);
+    w > 0.5 && h > 0.5 && (w < 1.0 || h < 1.0)
+}
+
 /// The scan space photo `id` converts in ([`lightcraft_develop::Negative::scan_space`]): the
 /// camera's own channels for a raw file with a colour matrix. Read after its source is loaded.
 fn scan_space(s: &Session, id: crate::PhotoId) -> Option<[[f64; 3]; 3]> {
@@ -78,7 +85,17 @@ fn samples_of(
     c: &str,
 ) -> Result<lightcraft_pipeline::negative::film::Samples> {
     let o = lightcraft_pipeline::negative::measure_options(n);
-    lightcraft_pipeline::negative::samples_in(&framed(src, d), &o, space).map_err(|e| bad(c, e))
+    let read = |img: &lightcraft_raster::Rgb32f| lightcraft_pipeline::negative::samples_in(img, &o, space);
+    // Where the uncropped scan shows the film's own edge, it frames the picture already and a crop
+    // is composition: measuring only what it leaves would move the colours of what stays. A crop
+    // to half a side or less may pick one frame of a strip, so it is measured alone.
+    if recomposes(d)
+        && let Ok(whole) = read(&src.oriented(d.orientation))
+        && whole.ring_base.is_some()
+    {
+        return Ok(whole);
+    }
+    read(&framed(src, d)).map_err(|e| bad(c, e))
 }
 
 /// Measures one scan alone with the options `n` stores.
