@@ -171,6 +171,7 @@ pub fn params(n: &Negative) -> (Params, Analysis) {
     p.grade = n.measured.and_then(|m| m.grade).map(f32x3);
     p.shadow = n.measured.and_then(|m| m.shadow).map(f32x3);
     p.placed = n.measured.and_then(|m| m.placed).map(f32x3);
+    p.ends = n.measured.and_then(|m| m.ends).map(|e| e.map(f32x3));
     let measured = n.measured.and_then(|m| {
         let m = measurement_of(&m);
         Some((m.analysis(picked)?, auto.balance(m.balance, m.balance_mean)))
@@ -200,6 +201,7 @@ fn measurement_of(m: &NegativeMeasurement) -> Measurement {
         grade: m.grade.map(f32x3),
         shadow: m.shadow.map(f32x3),
         placed: m.placed.map(f32x3),
+        ends: m.ends.map(|e| e.map(f32x3)),
     }
 }
 
@@ -353,6 +355,7 @@ pub fn stored(m: &Measurement) -> NegativeMeasurement {
         grade: m.grade.map(d),
         shadow: m.shadow.map(d),
         placed: m.placed.map(d),
+        ends: m.ends.map(|e| e.map(d)),
     }
 }
 
@@ -717,6 +720,7 @@ mod tests {
                 grade: Some([1e300, f64::NAN, -1.0]),
                 shadow: Some([-1.0, 1e300, f64::NAN]),
                 placed: Some([1e300, -1.0, f64::NAN]),
+                ends: Some([[f64::NAN, -1.0, 1e300], [f64::NEG_INFINITY, 0.0, 1.0]]),
             }),
             presat: Some(f64::NAN),
             auto_balance: "blend".into(),

@@ -111,6 +111,8 @@ pub struct Measurement {
     /// key moved by how much denser or thinner the frame is than the frames showing the same
     /// scene, so near-identical pictures print alike however each was exposed. `None`: the key.
     pub placed: Option<[f32; 3]>,
+    /// The frame's thin and dense ends for the second print ([`crate::second`]), on a roll only.
+    pub ends: Option<crate::second::Ends>,
 }
 
 /// The share of the picture the print takes into the paper's black.
@@ -456,6 +458,7 @@ pub fn measure_samples(s: &Samples, base: Option<[f32; 3]>, o: &MeasureOptions) 
         grade: None,
         shadow: quantiles(px, 1.0 - SHADOW_SHARE),
         placed: None,
+        ends: None,
     };
     for ch in 0..3 {
         if m.white[ch] >= m.black[ch] {

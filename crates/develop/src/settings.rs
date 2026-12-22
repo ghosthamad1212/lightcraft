@@ -427,6 +427,7 @@ impl Default for NegativeMeasurement {
             grade: None,
             shadow: None,
             placed: None,
+            ends: None,
         }
     }
 }
@@ -492,6 +493,7 @@ impl Negative {
             grade: m.grade.map(unit),
             shadow: m.shadow.map(unit),
             placed: m.placed.map(unit),
+            ends: m.ends.map(|e| e.map(unit)),
         });
         n
     }
@@ -528,6 +530,11 @@ pub struct NegativeMeasurement {
     /// print equally bright. Absent for a frame with no such company.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub placed: Option<[f64; 3]>,
+    /// The frame's thin and dense ends for the second print mixed into a roll's paper print
+    /// (transmittances of its own channels, not scan values). Absent in older settings and for a
+    /// frame measured alone, which print on the paper alone.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ends: Option<[[f64; 3]; 2]>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
