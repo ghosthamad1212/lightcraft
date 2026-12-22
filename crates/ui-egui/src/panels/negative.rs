@@ -9,7 +9,7 @@
 //!   film stock (its print sliders), the edge margin, and one button for the frame or the selected roll (`develop.negative`,
 //!   `develop.negativeRoll`); once converted, the button shows the negative again;
 //! - Basic: tone profile, exposure, brightness, contrast, the tone sliders, temperature and tint;
-//! - a bar of Copy, Paste, Sync (the roll), Match (exposure) and Reset;
+//! - a bar of Copy, Paste, Sync (the roll), Match (brightness and colour) and Reset;
 //! - More, closed at first: the switch, the Simple / Advanced mode, measuring again or frame by
 //!   frame, film base and gray point, white balance, the remaining sliders and colour balance;
 //! - Export and Done.
@@ -730,10 +730,13 @@ fn action_bar(app: &mut LightcraftApp, ui: &mut egui::Ui, n: &lightcraft_develop
             let tip = "Match the other selected frames' brightness and colour to this frame";
             if button(ui, "negative-match", "Match", tip, others > 0 && n.enabled) {
                 match app.run("develop.negativeMatch", json!({})) {
-                    Ok(r) if r["frames"].as_array().is_some_and(|f| f.iter().any(|f| f["limited"] == true)) => {
-                        app.toast(ui.ctx(), crate::i18n::tr("Matched, but some frames reached the end of a slider and only came closer"))
+                    Ok(r) => {
+                        let left = r["frames"].as_array().map_or(0, |f| f.iter().filter(|f| f["applied"] != true).count());
+                        if left > 0 {
+                            let text = "{n} frames could not be matched: too different from this one, or nothing to measure";
+                            app.toast(ui.ctx(), crate::i18n::tr(text).replace("{n}", &left.to_string()));
+                        }
                     }
-                    Ok(_) => {}
                     Err(e) => app.toast(ui.ctx(), e),
                 }
             }
