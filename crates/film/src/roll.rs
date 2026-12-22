@@ -12,7 +12,9 @@
 use crate::{
     MeasureOptions, Measurement, Samples, ValueHistogram,
     film::MIN_TRANSMITTANCE,
-    measure::{grey_balance, greys, histogram, lamp_room, measure_binned, measure_samples, neutral_balance, quantiles, raise_white, typical},
+    measure::{
+        grey_balance, greys, histogram, lamp_room, measure_binned, measure_samples, neutral_balance, quantiles, raise_white, red_green_cast, typical,
+    },
 };
 
 /// How a roll's measurement reaches each frame.
@@ -383,6 +385,7 @@ fn measure_scaled(frames: &[Samples], base: [f32; 3], process: Process, o: &Meas
     let (mut out, grey_shares): (Vec<Measurement>, Vec<f32>) = out.into_iter().unzip();
     if colour_own {
         out = place_blue(frames, &bins, &grey_shares, &out, base);
+        level_red_green(frames, &mut out);
     }
     steady_scenes(frames, &mut out);
     Ok(out)
@@ -524,6 +527,30 @@ fn place_blue(frames: &[Samples], bins: &[ValueHistogram], grey_shares: &[f32], 
         }
         m
     })
+}
+
+/// How far a frame's red-green departure from its roll is taken out ([`level_red_green`]). Tuned like
+/// the print's constants ([`crate::print`]).
+const RED_GREEN_OUT: f32 = 0.85;
+/// The most (natural log of a channel's gamma against the other's) [`level_red_green`] moves a balance.
+const MOST_RED_GREEN: f32 = 0.3;
+
+/// Takes out most of what is left of each frame's green or magenta cast against its roll. The
+/// light in a scene goes from yellow to blue and a print keeps some of that, but between the frames
+/// of one roll the picture as a whole hardly turns green or magenta by itself: when it does, it is the
+/// light (a fluorescent tube, light through leaves) or the few near-grey samples the frame was
+/// balanced on. Against the median of the roll's frames, so the roll's own colour, and a frame
+/// converted alone, stay as they are.
+fn level_red_green(frames: &[Samples], ms: &mut [Measurement]) {
+    let casts = each(ms, |i, m| red_green_cast(m, &frames[i].inner));
+    let Some(roll) = median(casts.iter().flatten().copied().collect()) else { return };
+    for (m, cast) in ms.iter_mut().zip(casts) {
+        let Some(cast) = cast else { continue };
+        let by = (RED_GREEN_OUT * (cast - roll)).clamp(-MOST_RED_GREEN, MOST_RED_GREEN);
+        m.balance[0] *= libm::expf(by / 2.0);
+        m.balance[1] *= libm::expf(-by / 2.0);
+        m.balance_mean = m.balance;
+    }
 }
 
 /// How alike (the correlation of their [`Samples::layout`]) two frames must be to begin to count as
@@ -790,6 +817,35 @@ mod tests {
             let v: Vec<f32> = roll.iter().map(|m| yellow_blue(point(m), m.base)).collect();
             assert!(v[1] - v[0] > 0.02 && v[2] - v[1] > 0.02, "the bluer the light, the bluer the point: {v:?}");
         }
+    }
+
+    #[test]
+    fn a_green_light_on_one_frame_is_taken_out_against_its_roll() {
+        // one room without greys under four lights, all balanced alike to begin with
+        let room = |green: f32| {
+            let px: Vec<[f32; 3]> = (0..12_000)
+                .map(|i| {
+                    let g = 0.03 + 0.5 * (i % 120) as f32 / 120.0;
+                    let scene = if i / 120 < 50 { [g * 1.3, g * green, g * 0.8] } else { [g * 1.1, g * 0.9 * green, g * 0.6] };
+                    [0, 1, 2].map(|ch| film::transmittance_at((scene[ch] * 50.0).max(1.0), BASE[ch], crate::NEGATIVE_GAMMA))
+                })
+                .collect();
+            Samples { inner: px, ..Samples::default() }
+        };
+        let frames = [room(0.95), room(1.0), room(1.05), room(1.3)];
+        let shared = measure_samples(&frames[1], Some(BASE), &MeasureOptions::default()).unwrap();
+        let casts = |ms: &[Measurement]| -> Vec<f32> { ms.iter().zip(&frames).map(|(m, f)| red_green_cast(m, &f.inner).unwrap()).collect() };
+        let mut ms = [shared; 4];
+        let before = casts(&ms);
+        level_red_green(&frames, &mut ms);
+        let after = casts(&ms);
+        assert!(before[3] < before[1] - 0.05, "the last frame starts out green: {before:?}");
+        assert!((after[3] - after[1]).abs() < (before[3] - before[1]).abs() / 2.0, "{before:?} then {after:?}");
+        assert!(ms.iter().all(|m| m.balance[2] == shared.balance[2]), "yellow against blue is left alone");
+
+        let mut alone = [shared];
+        level_red_green(&frames[3..], &mut alone);
+        assert_eq!(alone[0].balance, shared.balance, "a frame with no roll to compare with stays");
     }
 
     #[test]

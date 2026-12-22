@@ -692,6 +692,39 @@ struct Run {
     len: usize,
 }
 
+/// How far (natural log) a channel may sit from the mean of the three before a sample of
+/// [`red_green_cast`] counts 1/e: wide enough for the dull colours most scenes are made of, while a
+/// red cloth or a lawn does not count as the light.
+const DULL: f32 = 0.6;
+
+/// The red-green cast of a whole picture as `m` balances it: the natural log of the red gamma
+/// against the green one that would make the mean density of its dull mid-tones even in the two;
+/// positive when the picture is red. `None` when hardly any sample counts.
+pub(crate) fn red_green_cast(m: &Measurement, px: &[[f32; 3]]) -> Option<f32> {
+    let a = m.analysis(None)?;
+    let c = Converter::new(&a, &Params { tone: Tone::Linear, balance: m.balance, ..Params::default() }, Encoding::Linear, None);
+    let step = (px.len() / 200_000).max(1);
+    let (mut sum, mut weight) = ([0.0f64; 2], 0.0f64);
+    for p in px.iter().step_by(step) {
+        let o = c.convert(*p);
+        if !(0.03..0.9).contains(&((o[0] + o[1] + o[2]) / 3.0)) {
+            continue;
+        }
+        let l = o.map(|v| libm::logf(v.max(1e-4)));
+        let g = (l[0] + l[1] + l[2]) / 3.0;
+        let off = l.iter().map(|v| (v - g).abs()).fold(0.0, f32::max) / DULL;
+        let w = f64::from(libm::expf(-off * off));
+        sum[0] += w * f64::from(l[0]);
+        sum[1] += w * f64::from(l[1]);
+        weight += w;
+    }
+    if weight * 50.0 < px.len().div_ceil(step) as f64 {
+        return None;
+    }
+    let cast = libm::log((sum[1] / weight).min(-0.02) / (sum[0] / weight).min(-0.02)) as f32;
+    cast.is_finite().then_some(cast)
+}
+
 /// Per-channel gammas that bring each channel's `typical` positive (a median or mean scan value)
 /// to the geometric mean of the three: the scene averages grey, black and white stay put.
 pub(crate) fn neutral_balance(m: &Measurement, typical: [f32; 3]) -> [f32; 3] {
