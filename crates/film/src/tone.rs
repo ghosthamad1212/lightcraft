@@ -127,11 +127,14 @@ impl Curve {
     pub fn new(p: &Params) -> Self {
         let prof = p.tone.profile();
         let contrast = finite(p.contrast, 0.0).clamp(-50.0, 50.0) / 50.0 * CONTRAST_STEEPNESS;
+        // A logistic's slope grows with the square of its steepness, so on a straight profile the first
+        // steps of added contrast would do nothing: there the slider moves the slope evenly instead.
+        let steeper = |k: f32| if k == 0.0 && contrast > 0.0 { even_steepness(contrast) } else { k + contrast };
         let fade = finite(p.fade, 0.0).clamp(-100.0, 100.0) / 100.0;
         let glow = finite(p.glow, 0.0).clamp(-100.0, 100.0) / 100.0;
         Self {
-            k_lo: (prof.k_lo + contrast).clamp(-MAX_STEEPNESS, MAX_STEEPNESS),
-            k_hi: (prof.k_hi + contrast).clamp(-MAX_STEEPNESS, MAX_STEEPNESS),
+            k_lo: steeper(prof.k_lo).clamp(-MAX_STEEPNESS, MAX_STEEPNESS),
+            k_hi: steeper(prof.k_hi).clamp(-MAX_STEEPNESS, MAX_STEEPNESS),
             lights: finite(p.lights, 0.0).clamp(-50.0, 50.0) / 100.0,
             darks: finite(p.darks, 0.0).clamp(-50.0, 50.0) / 100.0,
             lift: prof.lift + fade.max(0.0) * 0.2,
@@ -218,6 +221,24 @@ impl Curve {
         }
         y.clamp(0.0, 1.0)
     }
+}
+
+/// The steepness whose [`s_curve`] has a mid-tone slope `contrast` / [`CONTRAST_STEEPNESS`] of the
+/// way from a straight line's to that of [`CONTRAST_STEEPNESS`] (both ends stay where they are).
+fn even_steepness(contrast: f32) -> f32 {
+    // the slope of the normalised logistic at its middle
+    let slope = |k: f32| k / 4.0 / libm::tanhf(k / 4.0);
+    let want = 1.0 + (slope(CONTRAST_STEEPNESS) - 1.0) * contrast / CONTRAST_STEEPNESS;
+    let (mut lo, mut hi) = (1e-3, CONTRAST_STEEPNESS);
+    for _ in 0..24 {
+        let mid = 0.5 * (lo + hi);
+        if slope(mid) < want {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    0.5 * (lo + hi)
 }
 
 fn sigmoid(x: f32) -> f32 {
@@ -345,6 +366,15 @@ mod tests {
         assert!(more < standard, "{more} {standard}");
         assert!(less > 0.25, "negative contrast on a straight line flattens: {less}");
         assert!(curve(Params { contrast: -50.0, ..linear() }).apply(0.0) > 0.0);
+    }
+
+    #[test]
+    fn a_little_contrast_shows_on_a_straight_profile_about_as_much_as_a_little_less() {
+        for tone in [Tone::Linear, Tone::Paper] {
+            let moved = |contrast: f32| (curve(Params { tone, contrast, ..Params::default() }).apply(0.25) - 0.25).abs();
+            assert!(moved(5.0) > 0.2 * moved(-5.0), "{tone:?}: {} against {}", moved(5.0), moved(-5.0));
+            assert!((1..=10).all(|i| moved(i as f32 * 5.0) > moved((i - 1) as f32 * 5.0)), "{tone:?}: every step adds");
+        }
     }
 
     #[test]

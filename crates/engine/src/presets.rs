@@ -198,7 +198,8 @@ impl Session {
         // the photo's source is read only for a preset that needs it (one white balance number):
         // the panel asks for every visible row on every frame
         let info = if crate::cmd::wb_partial_names_one_field(&preset.settings) { self.source_info(id) } else { Default::default() };
-        Some(apply_preset_to_photo(preset, &current, original.as_ref(), amount, &info))
+        let applied = apply_preset_to_photo(preset, &current, original.as_ref(), amount, &info);
+        Some(crate::cmd::negative::keeping_measurement(&current, applied))
     }
 
     /// Add imported presets. Identical presets (same name, group and settings) already present are

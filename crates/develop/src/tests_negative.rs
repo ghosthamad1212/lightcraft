@@ -113,3 +113,16 @@ fn a_copy_states_the_conversion_even_when_it_is_off_or_has_no_picks() {
     // stored JSON stays compact
     assert!(DevelopSettings::default().to_json().get("negative").is_none());
 }
+
+#[test]
+fn a_copied_conversion_leaves_nothing_of_the_one_it_replaces() {
+    let mut old = on();
+    old.negative.gray2 = Some([0.2; 3]);
+    old.negative.presat = Some(4.0);
+    old.negative.scan_space = Some([[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 2.0]]);
+    old.negative.measured =
+        old.negative.measured.map(|m| NegativeMeasurement { grade: Some([0.3; 3]), placed: Some([0.4; 3]), ends: Some([[0.1; 3]; 2]), ..m });
+    let new = on();
+    let copied = extract_groups(&new, &[SettingsGroup::Negative]);
+    assert_eq!(presets::apply_partial(&old, &copied, 1.0).negative, new.negative);
+}

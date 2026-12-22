@@ -237,3 +237,87 @@ fn a_film_stock_is_saved_and_picked_from_the_panel() {
     let n = negative(&h);
     assert_eq!((n.exposure, n.temp, n.tint), (saved.exposure, saved.temp, saved.tint), "the stock's sliders are back");
 }
+
+/// The film stock menu says what the frame has: a stock whose sliders moved since is no longer
+/// shown, and None takes the stock's sliders off again.
+#[test]
+fn the_film_stock_shown_is_the_one_the_frame_has_and_none_takes_it_off() {
+    let mut h = demo();
+    h.view.ctx.clone().enable_accesskit();
+    h.request("ui.menu.invoke", json!({"command": "photo.convertNegative"}), T);
+    h.settle(SETTLE);
+    let run = |h: &mut Headless, command: &str, params: serde_json::Value| {
+        let r = h.request("engine.execute", json!({"command": command, "params": params}), T);
+        assert_eq!(r["ok"], true, "{r}");
+        h.settle(SETTLE);
+    };
+    let shown = |h: &Headless, name: &str| {
+        let tree = h.view.accesskit.as_ref().expect("accessibility tree");
+        tree.nodes.iter().any(|(_, node)| node.label() == Some(&format!("Film stock: {name}")))
+    };
+    run(&mut h, "develop.negative", json!({"exposure": 0.6, "temp": 12}));
+    run(&mut h, "negative.saveStock", json!({"name": "Roll Stock"}));
+    assert!(shown(&h, "Roll Stock"));
+    run(&mut h, "develop.set", json!({"control": "negative.temp", "value": 3}));
+    assert!(!shown(&h, "Roll Stock"), "the frame no longer prints as the stock");
+    run(&mut h, "develop.set", json!({"control": "negative.temp", "value": 12}));
+    click(&mut h, "button:negative-stock");
+    click(&mut h, "negative-stock:none");
+    let n = negative(&h);
+    assert_eq!((n.exposure, n.temp), (0.0, 0.0), "None takes the stock's sliders off");
+}
+
+/// Reset is for the photo being edited, also with its roll selected; and a frame that showed its
+/// negative goes back as it was, leaving the roll's other frames alone.
+#[test]
+fn reset_and_showing_the_negative_touch_only_the_frame_being_edited() {
+    let mut h = demo();
+    let ids: Vec<u64> = h.app.session.visible().iter().take(3).map(|x| x.0).collect();
+    h.request("engine.execute", json!({"command": "library.select", "params": {"ids": ids, "active": ids[0]}}), T);
+    h.request("ui.menu.invoke", json!({"command": "panel.negative"}), T);
+    h.settle(SETTLE);
+    click(&mut h, "button:negative-convert");
+    let of = |h: &Headless, id: u64| h.app.session.develop_of(lightcraft_catalog::PhotoId(id)).unwrap().negative.clone();
+    h.request("engine.execute", json!({"command": "develop.set", "params": {"control": "negative.exposure", "value": 0.8, "ids": [ids[1]]}}), T);
+    h.settle(SETTLE);
+    let before: Vec<_> = ids.iter().map(|id| of(&h, *id)).collect();
+    click(&mut h, "button:negative-revert");
+    assert!(!of(&h, ids[0]).enabled);
+    click(&mut h, "button:negative-showPositive");
+    assert_eq!(ids.iter().map(|id| of(&h, *id)).collect::<Vec<_>>(), before);
+    click(&mut h, "button:negative-reset");
+    assert!(!of(&h, ids[0]).enabled);
+    assert_eq!((of(&h, ids[1]), of(&h, ids[2])), (before[1].clone(), before[2].clone()), "the other frames keep their edits");
+}
+
+/// The edge margin belongs to the photo: a converted frame shows the margin it was measured with,
+/// and moving the slider measures it again.
+#[test]
+fn the_edge_margin_is_the_photos_own_and_moving_it_measures_again() {
+    let mut h = demo();
+    h.request("ui.menu.invoke", json!({"command": "photo.convertNegative"}), T);
+    h.request("engine.execute", json!({"command": "develop.negative", "params": {"border": 30}}), T);
+    h.settle(SETTLE);
+    let before = negative(&h);
+    let track = h.app.widgets.iter().find(|(w, _)| w == "slider:negative.border").map(|(_, r)| *r).expect("the margin slider is on screen");
+    // from where the handle stands for 30 of 45 %
+    let (x, y) = (track.left() + track.width() * 30.0 / 45.0, track.center().y);
+    let r = h.request("ui.drag", json!({"x": x, "y": y, "toX": x - track.width() / 3.0, "toY": y, "steps": 6}), T);
+    assert_eq!(r["ok"], true, "{r}");
+    h.settle(SETTLE);
+    let n = negative(&h);
+    assert!(n.border > 5.0 && n.border < 25.0, "moved from the photo's own 30: {}", n.border);
+    assert_ne!(n.measured, before.measured);
+}
+
+/// Choosing the film of a scan still to convert does not convert it.
+#[test]
+fn choosing_a_film_first_leaves_the_scan_a_negative() {
+    let mut h = demo();
+    h.request("ui.menu.invoke", json!({"command": "panel.negative"}), T);
+    h.settle(SETTLE);
+    click(&mut h, "button:negative-preset");
+    click(&mut h, "negative-preset:Gold 200");
+    let n = negative(&h);
+    assert_eq!((n.preset.as_str(), n.enabled), ("Gold 200", false));
+}

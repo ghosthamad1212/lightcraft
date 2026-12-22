@@ -699,3 +699,40 @@ fn an_unknown_film_stock_is_an_error_and_changes_nothing() {
     }
     assert_eq!(s.presets.len(), presets);
 }
+
+/// Sync and paste carry the look to frames that are converted already, not the active frame's
+/// exposure: each keeps the measurement of its own scan. A frame not measured yet takes it.
+#[test]
+fn sync_and_paste_leave_a_converted_frame_its_own_measurement() {
+    let (dir, names) = exposure_roll("sync");
+    let mut s = Session::new().with_fs();
+    let ids: Vec<crate::PhotoId> = names[..3]
+        .iter()
+        .map(|n| {
+            let r = s.execute("library.import", &json!({"paths": [dir.join(n).to_string_lossy()]})).unwrap();
+            crate::PhotoId(r["imported"][0].as_u64().unwrap())
+        })
+        .collect();
+    let of = |s: &Session, i: usize| s.develop_of(ids[i]).unwrap().negative.clone();
+    s.selection = crate::Selection::single(ids[0]);
+    s.selection.ids = ids[..2].to_vec();
+    s.execute("develop.negativeRoll", &json!({})).unwrap();
+    let own = of(&s, 1);
+    assert_ne!(own.measured, of(&s, 0).measured, "the frames were exposed differently");
+    s.execute("develop.set", &json!({"control": "negative.temp", "value": 12})).unwrap();
+    s.selection.ids = ids.clone();
+    for paste in [false, true] {
+        if paste {
+            s.execute("develop.copy", &json!({})).unwrap();
+            s.execute("develop.paste", &json!({})).unwrap();
+        } else {
+            s.execute("develop.sync", &json!({})).unwrap();
+        }
+        let n = of(&s, 1);
+        assert_eq!(n.temp, 12.0);
+        assert_eq!((n.measured, n.scan_space, &n.roll), (own.measured, own.scan_space, &own.roll), "paste: {paste}");
+        assert_eq!(of(&s, 2).measured, of(&s, 0).measured, "a frame never measured takes the active one's");
+        s.execute("edit.undo", &json!({})).unwrap();
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}
