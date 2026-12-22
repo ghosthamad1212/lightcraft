@@ -409,7 +409,7 @@ pub(crate) fn raise_white(black: [f32; 3], white: [f32; 3], room: f32) -> [f32; 
 
 /// Per-channel quantile `q` of linear samples (binned on their sRGB encoding, which spreads the
 /// dense end over many more bins than a linear scale would).
-fn quantiles(samples: &[[f32; 3]], q: f32) -> Option<[f32; 3]> {
+pub(crate) fn quantiles(samples: &[[f32; 3]], q: f32) -> Option<[f32; 3]> {
     let mut hist = ValueHistogram::new();
     for p in samples {
         hist.push(Encoding::Srgb.encode3(*p));
