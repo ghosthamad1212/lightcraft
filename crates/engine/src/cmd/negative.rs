@@ -122,6 +122,32 @@ fn samples_of(
     Ok(smp)
 }
 
+/// `partial` (another photo's settings: a paste, a sync) on `d`. A frame that is measured already
+/// keeps its own measurement when both were measured with the same options: the film base and
+/// levels say how this scan was exposed, and another frame's would print it lighter or darker.
+/// Picked colours that come along are read in the frame's own scan space.
+pub(crate) fn pasted(d: &DevelopSettings, partial: &Value) -> DevelopSettings {
+    keeping_measurement(d, lightcraft_develop::apply_partial(d, partial, 1.0))
+}
+
+/// `out`, another photo's settings applied to `d`, with `d`'s own measurement ([`pasted`]).
+pub(crate) fn keeping_measurement(d: &DevelopSettings, mut out: DevelopSettings) -> DevelopSettings {
+    use lightcraft_pipeline::negative::{measure_options, recoloured};
+    let (own, n) = (&d.negative, &mut out.negative);
+    if own.measured.is_none() || n.measured.is_none() || n.measured == own.measured || measure_options(own) != measure_options(n) {
+        return out;
+    }
+    if n.scan_space != own.scan_space {
+        for c in [&mut n.base, &mut n.gray, &mut n.gray2] {
+            *c = c.map(|c| recoloured(c, n.scan_space, own.scan_space));
+        }
+    }
+    n.measured = own.measured;
+    n.scan_space = own.scan_space;
+    n.roll.clone_from(&own.roll);
+    out
+}
+
 /// A scan's first conversion: the capture sharpening a raw file starts with sharpens the camera's
 /// noise, which inverting a dense negative lifts (most in the blue layer, under the orange mask),
 /// so the converted picture shows a crisp digital speckle over the film's grain. Turns that default
@@ -268,7 +294,7 @@ fn number(p: &Value, key: &str, lo: f64, hi: f64, c: &str) -> Result<Option<f64>
 pub const FILM_STOCKS: &str = "Film Stocks";
 
 /// The print sliders a film stock stores: the `develop.negative` parameter and the control.
-const STOCK_SLIDERS: [(&str, &str); 5] = [
+pub const STOCK_SLIDERS: [(&str, &str); 5] = [
     ("exposure", "negative.exposure"),
     ("contrast", "negative.contrast"),
     ("saturation", "negative.saturation"),

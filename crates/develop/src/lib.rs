@@ -60,11 +60,17 @@ impl DevelopSettings {
         }
         // (Convert Negative is omitted while it is off at its defaults, and its picks and
         // measurement while unset: state them, so a copy from a photo that isn't a negative switches
-        // the conversion off, and one without picks clears the photo's own)
+        // the conversion off, and one without picks clears the photo's own. The same goes for what a
+        // measurement leaves out: merged onto a frame that has it, the two would mix)
         if let (Some(o), Ok(mut n)) = (v.as_object_mut(), serde_json::to_value(&self.negative)) {
             if let Some(n) = n.as_object_mut() {
-                for k in ["base", "gray", "measured"] {
+                for k in ["base", "gray", "gray2", "measured", "scan_space", "presat"] {
                     n.entry(k).or_insert(Value::Null);
+                }
+                if let Some(m) = n.get_mut("measured").and_then(Value::as_object_mut) {
+                    for k in ["key", "grade", "shadow", "placed", "ends"] {
+                        m.entry(k).or_insert(Value::Null);
+                    }
                 }
             }
             o.insert("negative".into(), n);

@@ -19,7 +19,7 @@
 
 use egui::{Color32, Sense, vec2};
 use lightcraft_catalog::PhotoId;
-use lightcraft_engine::cmd::FILM_STOCKS;
+use lightcraft_engine::cmd::{FILM_STOCKS, STOCK_SLIDERS};
 use lightcraft_pipeline::negative::film::PRESETS;
 use serde_json::{Value, json};
 
@@ -265,8 +265,7 @@ fn done_button(app: &mut LightcraftApp, ui: &mut egui::Ui) {
     }
 }
 
-/// The edge margin the next measurement leaves out (% of each edge), kept for the panel's
-/// lifetime: `develop.negative {border}` takes it, the settings don't store it.
+/// The edge margin a measurement leaves out (% of each edge): `develop.negative {border}` takes it.
 const BORDER: ControlSpec = ControlSpec {
     id: "negative.border",
     label: "Edge Margin",
@@ -279,16 +278,42 @@ const BORDER: ControlSpec = ControlSpec {
     track: lightcraft_develop::Track::Plain,
 };
 
-fn border_of(ui: &egui::Ui) -> f64 {
-    ui.ctx().data(|d| d.get_temp::<f64>(egui::Id::unique("negative-border"))).unwrap_or(BORDER.default)
+/// Where a margin set but not measured with yet is kept: one for the scans still to convert, and
+/// one per photo measured already.
+fn border_key(id: PhotoId, n: &lightcraft_develop::Negative) -> egui::Id {
+    if n.measured.is_some() { egui::Id::unique(("negative-border", id.0)) } else { egui::Id::unique("negative-border") }
 }
 
-/// The edge margin slider: kept here until Convert or Measure Again uses it.
-fn border_slider(ui: &mut egui::Ui) {
-    let v = border_of(ui);
-    let out = slider_salted(ui, &BORDER, v, true, None, egui::Id::unique("negative-border-row"));
+/// The margin to show and measure with: the one just set, else the one the photo was measured with.
+fn border_of(ui: &egui::Ui, id: PhotoId, n: &lightcraft_develop::Negative) -> f64 {
+    let own = if n.measured.is_some() { n.border } else { BORDER.default };
+    ui.ctx().data(|d| d.get_temp::<f64>(border_key(id, n))).unwrap_or(own)
+}
+
+/// Forgets the margin set for photo `id`, which a measurement has used.
+fn border_used(ui: &egui::Ui, id: PhotoId, n: &lightcraft_develop::Negative) {
+    if n.measured.is_some() {
+        ui.ctx().data_mut(|d| d.remove_temp::<f64>(border_key(id, n)));
+    }
+}
+
+/// The edge margin slider. A converted frame measured on its own is measured again when the slider
+/// is let go; otherwise (a scan still to convert, a frame of a roll, which measuring alone would
+/// take out of its roll) the margin waits for Convert or Measure Again.
+fn border_slider(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId, n: &lightcraft_develop::Negative) {
+    let v = border_of(ui, id, n);
+    let out = slider_salted(ui, &BORDER, v, true, None, egui::Id::unique(("negative-border-row", id.0)));
     if let Some(nv) = out.value {
-        ui.ctx().data_mut(|d| d.insert_temp(egui::Id::unique("negative-border"), BORDER.clamp(nv)));
+        ui.ctx().data_mut(|d| d.insert_temp(border_key(id, n), BORDER.clamp(nv)));
+    }
+    if out.cancelled {
+        border_used(ui, id, n);
+    } else if out.drag_stopped && n.enabled && n.measured.is_some() && n.roll.is_empty() {
+        let border = border_of(ui, id, n);
+        border_used(ui, id, n);
+        if border != n.border {
+            set(app, ui, json!({"border": border}));
+        }
     }
 }
 
@@ -374,10 +399,23 @@ fn stock_draft_key() -> egui::Id {
     egui::Id::unique("negative-stock-draft")
 }
 
-/// The picked film stock, `None` when there is none or it is no longer saved.
-fn stock_of(app: &LightcraftApp, ui: &egui::Ui) -> Option<String> {
-    let name = ui.ctx().data(|d| d.get_temp::<String>(stock_key()))?;
-    app.session.presets.iter().any(|p| p.group == FILM_STOCKS && p.name == name).then_some(name)
+/// The film stock to show and convert with: one whose sliders the photo has (the picked one first),
+/// or, on a scan still to convert with its sliders untouched, the picked one. `None` when there is
+/// none or it is no longer saved.
+fn stock_of(app: &LightcraftApp, ui: &egui::Ui, n: &lightcraft_develop::Negative) -> Option<String> {
+    let picked = ui.ctx().data(|d| d.get_temp::<String>(stock_key()));
+    let sliders = [n.exposure, n.contrast, n.saturation, n.temp, n.tint];
+    let untouched = !n.enabled && sliders == [0.0; 5];
+    let has = |p: &lightcraft_develop::Preset| {
+        untouched
+            || STOCK_SLIDERS.iter().zip(sliders).all(|((_, id), v)| {
+                let stored = id.split_once('.').and_then(|(section, field)| p.settings.get(section)?.get(field)?.as_f64());
+                stored.is_none_or(|s| (s - v).abs() < 1e-6)
+            })
+    };
+    let mut fits = app.session.presets.iter().filter(|p| p.group == FILM_STOCKS && has(p)).map(|p| &p.name);
+    let named = fits.clone().find(|name| Some(*name) == picked.as_ref());
+    named.or_else(|| fits.next().filter(|_| !untouched)).cloned()
 }
 
 /// The film stock row: a dropdown of None and the saved film stocks (picking one sets the selected
@@ -386,7 +424,7 @@ fn stock_of(app: &LightcraftApp, ui: &egui::Ui) -> Option<String> {
 fn stock_row(app: &mut LightcraftApp, ui: &mut egui::Ui, n: &lightcraft_develop::Negative, frames: usize) {
     let stocks: Vec<(String, String)> =
         app.session.presets.iter().filter(|p| p.group == FILM_STOCKS).map(|p| (p.id.clone(), p.name.clone())).collect();
-    let current = stock_of(app, ui);
+    let current = stock_of(app, ui, n);
     let at = current.as_ref().and_then(|c| stocks.iter().position(|(_, name)| name == c)).map_or(0, |i| i + 1);
     let mut items: Vec<(usize, &str, &str)> = vec![(0, "None", "none")];
     items.extend(stocks.iter().enumerate().map(|(i, (id, name))| (i + 1, name.as_str(), id.as_str())));
@@ -418,6 +456,13 @@ fn stock_row(app: &mut LightcraftApp, ui: &mut egui::Ui, n: &lightcraft_develop:
                 ),
                 Ok(_) => {}
                 Err(e) => app.toast(ui.ctx(), e),
+            }
+        } else if current.is_some() {
+            // None: the stock's sliders go back to where they start, on the frames it was applied to
+            let values: serde_json::Map<String, Value> = STOCK_SLIDERS.iter().map(|(_, id)| (id.to_string(), json!(0.0))).collect();
+            let ids: Vec<u64> = app.session.selected().iter().map(|x| x.0).collect();
+            if let Err(e) = app.run("develop.set", json!({"values": values, "ids": ids})) {
+                app.toast(ui.ctx(), e);
             }
         }
     }
@@ -745,7 +790,7 @@ fn action_bar(app: &mut LightcraftApp, ui: &mut egui::Ui, n: &lightcraft_develop
                 }
             }
             if button(ui, "negative-reset", "Reset", "Reset this photo's edits (Undo brings them back)", true)
-                && let Err(e) = app.run("develop.reset", json!({}))
+                && let Err(e) = app.run("develop.reset", json!({"ids": [roll[0].0]}))
             {
                 app.toast(ui.ctx(), e);
             }
@@ -759,7 +804,7 @@ pub fn show(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) {
     let t = Tokens::get(ui.ctx());
     let roll = frames(app, id);
     let preset = lightcraft_pipeline::negative::preset_of(&n);
-    let border = border_of(ui);
+    let border = border_of(ui, id, &n);
     negative_thumb(app, ui, id, &d, border);
     ui.add_space(10.0);
     let tab_key = egui::Id::unique("negative-tab");
@@ -804,8 +849,11 @@ pub fn show(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) {
     let r = flat_dropdown(ui, "negative-preset", "Film", preset.name);
     egui::Popup::menu(&r).show(|ui| {
         for p in &PRESETS {
-            if ui.selectable_label(p.name == preset.name, p.name).clicked() {
-                set(app, ui, json!({"preset": p.name}));
+            let item = ui.selectable_label(p.name == preset.name, p.name);
+            register(ui, format!("negative-preset:{}", p.name), item.rect);
+            if item.clicked() {
+                // (choosing the film of a scan still to convert does not convert it)
+                set(app, ui, json!({"preset": p.name, "on": n.enabled}));
             }
         }
     });
@@ -813,10 +861,19 @@ pub fn show(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) {
         look_picker(app, ui, &n, preset.look.name());
     }
     stock_row(app, ui, &n, roll.len());
-    border_slider(ui);
+    border_slider(app, ui, id, &n);
     ui.add_space(6.0);
     let pending = roll.iter().any(|x| app.session.develop_of(*x).is_none_or(|d| !d.negative.enabled || d.negative.measured.is_none()));
     padded(ui, |ui| {
+        // a frame of a converted roll showing its negative goes back as it was converted: converting
+        // the roll again would give every frame this one's sliders
+        let converted = |x: &PhotoId| app.session.develop_of(*x).is_some_and(|d| d.negative.enabled);
+        if !n.enabled && n.measured.is_some() && roll.iter().any(converted) {
+            if step_button(ui, "negative-showPositive", "Show the Positive", false, true) {
+                set(app, ui, json!({"on": true}));
+            }
+            ui.add_space(4.0);
+        }
         if pending {
             let label = if roll.len() == 1 {
                 crate::i18n::tr("Convert").to_string()
@@ -825,10 +882,11 @@ pub fn show(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) {
             };
             if step_button(ui, "negative-convert", &label, false, true) {
                 let mut p = json!({"on": true, "advanced": true, "border": border});
-                if let Some(stock) = stock_of(app, ui) {
+                if let Some(stock) = stock_of(app, ui, &n) {
                     p["stock"] = json!(stock);
                 }
                 convert(app, ui, roll.len(), p);
+                border_used(ui, id, &n);
             }
         } else if step_button(ui, "negative-revert", "Show the Negative", false, true) {
             put_selector_away(app);
@@ -930,10 +988,12 @@ fn advanced(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &lightcraft_develop::
     padded(ui, |ui| {
         ui.horizontal(|ui| {
             if flat_button(ui, "negative-measure", "Measure Again", 0.0, false, true) {
-                set(app, ui, json!({"measure": true, "border": border_of(ui)}));
+                set(app, ui, json!({"measure": true, "border": border_of(ui, roll[0], &n)}));
+                border_used(ui, roll[0], &n);
             }
             if others > 0 && flat_button(ui, "negative-measureRoll", "Measure Each Frame", 0.0, false, true) {
-                convert(app, ui, roll.len(), json!({"process": "frame", "border": border_of(ui)}));
+                convert(app, ui, roll.len(), json!({"process": "frame", "border": border_of(ui, roll[0], &n)}));
+                border_used(ui, roll[0], &n);
             }
         });
     });
@@ -947,12 +1007,16 @@ fn advanced(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &lightcraft_develop::
         picker_row(app, ui, "negGray", "Gray Point", n.gray, "None");
         let wb = if n.wb.is_empty() { "as_is" } else { n.wb.as_str() };
         choice(app, ui, "wb", "White Balance", wb, &WBS, None);
+        // the paper print places its tones by the meter, whatever the range between the points
+        let paper = lightcraft_pipeline::negative::converter(&n).prints();
         for c in TONE_ADVANCED.iter().filter(|c| !BASIC_ADVANCED.contains(c)) {
-            control(app, ui, d, c, true);
+            control(app, ui, d, c, !(paper && *c == "negative.range"));
         }
     }
+    // a black-and-white film has no colour to saturate
+    let mono = lightcraft_pipeline::negative::preset_of(&n).monochrome;
     for c in MORE_SLIDERS {
-        control(app, ui, d, c, true);
+        control(app, ui, d, c, !(mono && c == "negative.saturation"));
     }
     divider(ui);
     note(ui, "Scan Detail");
