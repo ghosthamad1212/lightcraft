@@ -12,7 +12,7 @@
 use crate::{
     MeasureOptions, Measurement, Samples,
     film::MIN_TRANSMITTANCE,
-    measure::{grey_balance, greys, lamp_room, measure_samples, neutral_balance, raise_white, typical},
+    measure::{grey_balance, greys, lamp_room, measure_samples, neutral_balance, quantiles, raise_white, typical},
 };
 
 /// How a roll's measurement reaches each frame.
@@ -331,10 +331,12 @@ fn measure_scaled(frames: &[Samples], base: [f32; 3], process: Process, o: &Meas
     // A frame too flat to measure alone takes the roll's points.
     let slope = slopes(&roll);
     let colour_own = o.neutral && !o.grey_line;
+    let mut grey_shares = vec![0.0f32; frames.len()];
     let mut out: Vec<Measurement> = own
         .iter()
         .zip(frames)
-        .map(|(m, f)| match m {
+        .zip(&mut grey_shares)
+        .map(|((m, f), grey_share)| match m {
             Some(m) => {
                 // with the grey line, the lab's partial exposure correction; otherwise each frame
                 // keeps its own exposure in full
@@ -361,14 +363,18 @@ fn measure_scaled(frames: &[Samples], base: [f32; 3], process: Process, o: &Meas
                 // frames unlike the roll's middle red or green. The film's part (base, the channels'
                 // slopes and points) stays shared; each frame's near-grey colours set its own
                 // balance, the roll's when the frame has too few of them.
-                if colour_own && let Some(b) = grey_balance(&out, &f.inner) {
-                    (out.balance, out.balance_mean) = (b, b);
+                if colour_own && let Some(g) = greys(&out, &f.inner) {
+                    (out.balance, out.balance_mean) = (g.balance, g.balance);
+                    *grey_share = g.share;
                 }
                 out
             }
             None => roll,
         })
         .collect();
+    if colour_own {
+        place_blue(frames, &grey_shares, &mut out, base);
+    }
     steady_scenes(frames, &mut out);
     Ok(out)
 }
@@ -430,6 +436,83 @@ fn blend_key(own: Option<[f32; 3]>, roll: Option<[f32; 3]>, share: f32) -> Optio
             libm::exp2f(share * l(o[ch]) + (1.0 - share) * l(r[ch]))
         })),
         (o, r) => o.or(r),
+    }
+}
+
+/// The shares of a frame's samples, from the thinnest, at which [`place_blue`] reads how blue the
+/// bulk of the picture is: its shadows and its upper mid-tones, short of the lamps.
+const BULK: [f32; 2] = [0.1, 0.65];
+/// How far a frame's black and white points follow each [`BULK`] reading's departure from the
+/// roll's, in yellow-blue density. Tuned like the print's constants ([`crate::print`]).
+const BULK_BLUE: f32 = 0.15;
+/// How far those points give up their own yellow-blue departure from the roll's.
+const POINT_BLUE: f32 = 0.15;
+/// The furthest (stops of yellow-blue density) [`place_blue`] moves a point.
+const MOST_BLUE: f32 = 0.15;
+/// How far the bulk's yellow-blue place (its two readings together, stops) may lie from the roll's
+/// and still count in full as the frame's light, and from where it does not count: a picture
+/// further off is filled with one strong colour (a red cloth, a blue wall), which says nothing about
+/// the light.
+const LIGHT_APART: (f32, f32) = (1.0, 2.0);
+/// The share of near-grey samples at which a frame's greys decide half of its balance after
+/// [`place_blue`].
+const BLUE_GREYS: f32 = 0.1;
+
+/// The yellow-blue place of a scan value: the blue layer's density over `base` against the mean of
+/// the red and green layers'. Higher prints bluer.
+fn yellow_blue(p: [f32; 3], base: [f32; 3]) -> f32 {
+    let d = [0, 1, 2].map(|ch| libm::log2f(base[ch].max(MIN_TRANSMITTANCE) / p[ch].max(MIN_TRANSMITTANCE)));
+    d[2] - (d[0] + d[1]) / 2.0
+}
+
+/// The median, the mean of the middle two for an even count; `None` when empty.
+fn median(mut v: Vec<f32>) -> Option<f32> {
+    v.sort_by(f32::total_cmp);
+    let mid = v.len() / 2;
+    let upper = *v.get(mid)?;
+    Some(if v.len() % 2 == 1 { upper } else { (upper + v.get(mid.checked_sub(1)?)?) / 2.0 })
+}
+
+/// Moves the yellow-blue place of each frame's black and white points toward what the bulk of its
+/// picture says of its light. The points themselves are read at the ends of the picture, where a
+/// chandelier, a lit wall or one dark cloth decides them; a frame whose shadows and mid-tones are
+/// bluer or yellower than its roll's was shot in that light, whatever stands at its ends. Without
+/// this a room lit by warm lamps prints with purple shadows. Everything is against the median of
+/// the roll's frames, so the roll's own colour, and a frame converted alone, stay as they are.
+///
+/// Greys are better evidence of the light than either: a frame with plenty of them (`grey_shares`,
+/// the share of its samples) is balanced on them again after the move, so they stay grey.
+fn place_blue(frames: &[Samples], grey_shares: &[f32], ms: &mut [Measurement], base: [f32; 3]) {
+    let bulk = |f: &Samples| -> Option<f32> {
+        let [low, high] = BULK.map(|share| quantiles(&f.inner, 1.0 - share).map(|p| yellow_blue(p, base)));
+        Some(low? + high?)
+    };
+    let bulks: Vec<Option<f32>> = frames.iter().map(bulk).collect();
+    let of_roll = |v: Vec<f32>| median(v).unwrap_or(0.0);
+    let roll_bulk = of_roll(bulks.iter().flatten().copied().collect());
+    let roll_black = of_roll(ms.iter().map(|m| yellow_blue(m.black, base)).collect());
+    let roll_white = of_roll(ms.iter().map(|m| yellow_blue(m.white, base)).collect());
+    for (((m, bulk), f), share) in ms.iter_mut().zip(bulks).zip(frames).zip(grey_shares) {
+        let Some(bulk) = bulk else { continue };
+        let apart = bulk - roll_bulk;
+        let light = 1.0 - ((apart.abs() - LIGHT_APART.0) / (LIGHT_APART.1 - LIGHT_APART.0)).clamp(0.0, 1.0);
+        let moved = |point: [f32; 3], roll: f32| {
+            let by = BULK_BLUE * apart - POINT_BLUE * (yellow_blue(point, base) - roll);
+            let by = by.clamp(-MOST_BLUE, MOST_BLUE) * light;
+            let step = [-by / 3.0, -by / 3.0, 2.0 * by / 3.0];
+            [0, 1, 2].map(|ch| (point[ch] * libm::exp2f(-step[ch])).min(base[ch]))
+        };
+        let (black, white) = (moved(m.black, roll_black), moved(m.white, roll_white));
+        // a frame with hardly any range keeps its points
+        if !(0..3).all(|ch| white[ch] < black[ch]) {
+            continue;
+        }
+        (m.black, m.white) = (black, white);
+        if let Some(b) = grey_balance(m, &f.inner) {
+            let keep = doubt(*share, BLUE_GREYS);
+            m.balance = [0, 1, 2].map(|ch| b[ch] * libm::powf(m.balance[ch] / b[ch], keep));
+            m.balance_mean = m.balance;
+        }
     }
 }
 
@@ -666,6 +749,37 @@ mod tests {
             assert!(r < 0.2 && r <= a + 0.05, "grey {g}: roll {r}, alone {a}");
         }
         assert!(roll.iter().all(|m| m.base == roll[0].base), "one film base for the roll");
+    }
+
+    #[test]
+    fn the_light_on_the_bulk_of_a_frame_moves_its_points_when_its_ends_do_not_show_it() {
+        // one scene under three lights, with a black cloth and a white lamp that look the same in
+        // all of them: read at the ends alone, the frames would be told no light apart
+        let room = |blue: f32| {
+            let (w, h) = (200usize, 120usize);
+            let px: Vec<[f32; 3]> = (0..w * h)
+                .map(|i| {
+                    let (x, y) = (i % w, i / w);
+                    if x < 12 || x >= w - 12 || y < 12 || y >= h - 12 {
+                        return BASE;
+                    }
+                    // red walls, so nothing in the room is grey
+                    let g = 0.05 + 0.4 * (y as f32 / h as f32);
+                    let scene = match x {
+                        30..=45 => [0.02; 3],
+                        155..=170 => [0.95; 3],
+                        _ => [g * 1.6, g * 0.8, g * 0.8 * blue],
+                    };
+                    [0, 1, 2].map(|ch| film::transmittance_at((scene[ch] * 50.0).max(1.0), BASE[ch], crate::NEGATIVE_GAMMA))
+                })
+                .collect();
+            samples(&(px, w, h))
+        };
+        let roll = measure_roll(&[room(0.8), room(1.0), room(1.25)], Process::Adaptive, &MeasureOptions::default()).unwrap();
+        for point in [|m: &Measurement| m.black, |m: &Measurement| m.white] {
+            let v: Vec<f32> = roll.iter().map(|m| yellow_blue(point(m), m.base)).collect();
+            assert!(v[1] - v[0] > 0.02 && v[2] - v[1] > 0.02, "the bluer the light, the bluer the point: {v:?}");
+        }
     }
 
     #[test]
