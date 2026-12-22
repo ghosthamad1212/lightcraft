@@ -103,16 +103,17 @@ const SHOULDER: f32 = 1.6;
 /// so it prints lighter than mid-grey instead of turning the whites grey.
 const HIGH_KEY: f32 = 0.55;
 /// How much darker than mid-grey a key thinner than [`LOW_KEY`] prints, per unit it falls short:
-/// night frames stay night.
+/// night frames stay night. On a roll the limit itself is where a dark scene is placed: its frames'
+/// points already follow their own exposure, and a further step apart prints them unevenly.
 const DARK_SCENE: f32 = 0.3;
 /// On a roll, paper exposure (log10) by which a frame prints lighter per unit its metered key lies
 /// above [`LOW_KEY`]: a lab's meter evens a roll's scenes out only in part, so a light scene (white
 /// walls, a bright hall) still prints somewhat lighter than an ordinary one. Below the dark-scene
 /// limit the frame is left to [`DARK_SCENE`].
-const KEY_FOLLOW: f32 = 0.25;
+const KEY_FOLLOW: f32 = 0.3;
 /// On a roll, the thinnest key that is not a dark scene is at most this many times the roll's
 /// key ([`LOW_KEY`] otherwise).
-const ROLL_NIGHT: f32 = 1.4;
+const ROLL_NIGHT: f32 = 1.6;
 /// Share of the colour gain lost between the key and the white point: highlights desaturate on
 /// their way to paper white.
 const HIGHLIGHT_COLOUR: f32 = 0.8;
@@ -235,8 +236,9 @@ impl Print {
         };
         // A key denser than HIGH_KEY is a light scene: it is placed no further down than HIGH_KEY, so
         // it prints lighter than mid-grey.
-        let guard = |k: f32| if k < low { low + DARK_SCENE * (low - k) } else { k.min(HIGH_KEY) };
         let grade_given = matches!(grade, Some(g) if g.is_finite());
+        let dark = if grade_given { 0.0 } else { DARK_SCENE };
+        let guard = |k: f32| if k < low { low + dark * (low - k) } else { k.min(HIGH_KEY) };
         let lift = match grade {
             Some(g) if g.is_finite() && key.is_finite() => KEY_FOLLOW * (key.clamp(0.05, 0.95).max(low) - LOW_KEY),
             _ => 0.0,
@@ -267,6 +269,12 @@ impl Print {
             lift,
             tint: if grade_given { 1.0 } else { 0.0 },
         }
+    }
+
+    /// The same print for a frame `denser` (levelled density, negative for a thinner one) than its
+    /// scene is on the roll: the tones that print at the key's brightness lie that much denser.
+    pub fn placed(self, denser: f32) -> Self {
+        Self { key: if denser.is_finite() { (self.key + denser).clamp(0.05, 0.95) } else { self.key }, ..self }
     }
 
     /// The same print for a frame whose light has warmth `cast`: the red gamma minus the blue
