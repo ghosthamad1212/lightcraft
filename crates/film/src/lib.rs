@@ -707,21 +707,9 @@ const SHADOW_WARMTH: f32 = 0.55;
 /// applies when no neutral was picked: the owner's exports keep most of a tungsten light's warmth.
 const PRINT_BALANCE: f32 = 0.6;
 
-/// How much of the green–magenta part of the cast the print's balance takes out. Light off the
-/// daylight–tungsten line (green fluorescent, sodium lamps) is adapted to less than warm light,
-/// so a printer leaves more of it in the print than of a warm cast.
-const PRINT_BALANCE_GREEN: f32 = 0.4;
-
-/// `balance` (per-channel gammas) taken `strength` of the way to neutral, except its green–magenta
-/// part, which is taken [`PRINT_BALANCE_GREEN`] of the way.
+/// `balance` (per-channel gammas) taken `strength` of the way to neutral.
 fn partial_balance(balance: [f32; 3], strength: f32) -> [f32; 3] {
-    if strength >= 1.0 || !balance.iter().all(|b| b.is_finite() && *b > 0.0) {
-        return balance.map(|b| if b.is_finite() && b > 0.0 { libm::powf(b, strength) } else { b });
-    }
-    let l = balance.map(libm::logf);
-    let g = (2.0 * l[1] - l[0] - l[2]) / 6.0;
-    let green = [-g, 2.0 * g, -g];
-    [0, 1, 2].map(|ch| libm::expf(strength * (l[ch] - green[ch]) + PRINT_BALANCE_GREEN * green[ch]))
+    balance.map(|b| if b.is_finite() && b > 0.0 { libm::powf(b, strength) } else { b })
 }
 
 /// The print's key, in levelled density, when the frame was not metered: a little below the
@@ -790,19 +778,6 @@ pub(crate) fn finite(v: f32, fallback: f32) -> f32 {
 
 #[cfg(test)]
 mod tests {
-    #[test]
-    fn a_print_leaves_more_of_a_green_cast_than_of_a_warm_one() {
-        let taken = |b: [f32; 3]| {
-            let r = partial_balance(b, PRINT_BALANCE);
-            // how much of the correction's log is applied
-            libm::logf(r[1]).abs().max(libm::logf(r[0]).abs()) / libm::logf(b[1]).abs().max(libm::logf(b[0]).abs())
-        };
-        // a green cast (needs less green) and a warm cast (needs less red, more blue), equal in size
-        let green = taken([1.1, 0.8, 1.1]);
-        let warm = taken([0.8, 1.0, 1.25]);
-        assert!(green < warm, "{green} {warm}");
-    }
-
     use super::*;
 
     const BASE: [f32; 3] = [0.6, 0.35, 0.15];
