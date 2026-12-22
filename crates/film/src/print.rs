@@ -109,7 +109,7 @@ const DARK_SCENE: f32 = 0.3;
 /// above [`LOW_KEY`]: a lab's meter evens a roll's scenes out only in part, so a light scene (white
 /// walls, a bright hall) still prints somewhat lighter than an ordinary one. Below the dark-scene
 /// limit the frame is left to [`DARK_SCENE`].
-const KEY_FOLLOW: f32 = 0.2;
+const KEY_FOLLOW: f32 = 0.25;
 /// On a roll, the thinnest key that is not a dark scene is at most this many times the roll's
 /// key ([`LOW_KEY`] otherwise).
 const ROLL_NIGHT: f32 = 1.4;
@@ -220,8 +220,8 @@ impl Print {
     /// mid-tone. `stops` is the levels' display range. The contrast is the least that takes the black point into the
     /// paper's black and the white point into paper white, within bounds.
     ///
-    /// `grade` is the key the contrast is chosen for: on a roll the roll's, so every frame prints
-    /// on one paper grade and only its exposure follows its own `key`; `None` for a single frame.
+    /// `grade` is the key the contrast is chosen for: on a roll one between the roll's and the
+    /// frame's own, so the paper grade varies less than the scenes do; `None` for a single frame.
     pub fn new(key: f32, grade: Option<f32>, shadow: f32, stops: f32, surface: Surface) -> Self {
         let dmax = surface.dmax();
         let stops = if stops.is_finite() { stops.clamp(1.0, 10.0) } else { crate::DISPLAY_STOPS };
