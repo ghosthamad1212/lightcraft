@@ -383,7 +383,7 @@ pub(crate) fn raise_white(black: [f32; 3], white: [f32; 3], room: f32) -> [f32; 
 
 /// Per-channel quantile `q` of linear samples (binned on their sRGB encoding, which spreads the
 /// dense end over many more bins than a linear scale would).
-fn quantiles(samples: &[[f32; 3]], q: f32) -> Option<[f32; 3]> {
+pub(crate) fn quantiles(samples: &[[f32; 3]], q: f32) -> Option<[f32; 3]> {
     let mut hist = ValueHistogram::new();
     for p in samples {
         hist.push(Encoding::Srgb.encode3(*p));
@@ -512,6 +512,21 @@ const GREY_TOLERANCE: f32 = 0.15;
 /// On the spectral model this keeps the chart's greys within 2 ΔE of grey on average where half
 /// the frame is one colour, against 25 for the median (`report_grey_pixel_balance`).
 pub(crate) fn grey_balance(m: &Measurement, px: &[[f32; 3]]) -> Option<[f32; 3]> {
+    greys(m, px).map(|g| g.balance)
+}
+
+/// The near-grey samples [`grey_balance`] balances on.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Greys {
+    pub balance: [f32; 3],
+    /// Their mean density, as a scan value per channel.
+    pub at: [f32; 3],
+    /// Their share of all the samples.
+    pub share: f32,
+}
+
+/// [`grey_balance`], with the samples it rests on.
+pub(crate) fn greys(m: &Measurement, px: &[[f32; 3]]) -> Option<Greys> {
     let a = m.analysis(None)?;
     let step = (px.len() / 200_000).max(1);
     let total = px.len().div_ceil(step);
@@ -538,8 +553,9 @@ pub(crate) fn grey_balance(m: &Measurement, px: &[[f32; 3]]) -> Option<[f32; 3]>
         if n * 50 < total {
             break;
         }
-        b = neutral_balance(m, log_sum.map(|v| libm::exp2f((v / n as f64) as f32)));
-        balance = Some(b);
+        let at = log_sum.map(|v| libm::exp2f((v / n as f64) as f32));
+        b = neutral_balance(m, at);
+        balance = Some(Greys { balance: b, at, share: n as f32 / total as f32 });
     }
     balance
 }

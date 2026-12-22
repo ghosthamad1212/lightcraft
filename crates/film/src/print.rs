@@ -132,7 +132,7 @@ const SHADOW_COLOUR_FLOOR: f32 = 0.06;
 /// warm, so the last stretch toward paper white leans toward green-yellow instead. Roll
 /// conversions only (where it was measured), like [`KEY_FOLLOW`]: a single frame keeps neutral
 /// whites.
-const HIGHLIGHT_TINT: (f32, f32) = (0.025, 0.02);
+const HIGHLIGHT_TINT: (f32, f32) = (0.03, 0.025);
 /// Gain on the yellow–blue difference (the blue layer against the other two) relative to the
 /// red–green one: a colour negative's blue layer spans more density than the others, so leaving
 /// both at one gain over-saturates yellows and blues.

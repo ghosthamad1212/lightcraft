@@ -12,7 +12,7 @@
 use crate::{
     MeasureOptions, Measurement, Samples,
     film::MIN_TRANSMITTANCE,
-    measure::{grey_balance, lamp_room, measure_samples, neutral_balance, raise_white, typical},
+    measure::{Greys, grey_balance, greys, lamp_room, measure_samples, neutral_balance, quantiles, raise_white, typical},
 };
 
 /// How a roll's measurement reaches each frame.
@@ -321,7 +321,8 @@ fn measure_scaled(frames: &[Samples], base: [f32; 3], process: Process, o: &Meas
     // A frame too flat to measure alone takes the roll's points.
     let slope = slopes(&roll);
     let colour_own = o.neutral && !o.grey_line;
-    Ok(own
+    // Each frame's measurement, and the balance of its own near-grey colours when it has enough.
+    let mut out: Vec<(Measurement, Option<Greys>)> = own
         .iter()
         .zip(frames)
         .map(|(m, f)| match m {
@@ -329,37 +330,124 @@ fn measure_scaled(frames: &[Samples], base: [f32; 3], process: Process, o: &Meas
                 // with the grey line, the lab's partial exposure correction; otherwise each frame
                 // keeps its own exposure in full
                 let follow = if o.partial_exposure { follow(&roll, m) } else { [1.0; 2] };
-                let mut out = Measurement {
-                    black: if colour_own {
-                        own_colour(shift(roll.black, m.black, base, slope, follow), m.black, base)
-                    } else {
-                        shift(roll.black, m.black, base, slope, follow)
-                    },
-                    white: if colour_own {
-                        own_colour(shift(roll.white, m.white, base, slope, follow), m.white, base)
-                    } else {
-                        shift(roll.white, m.white, base, slope, follow)
-                    },
-                    key: blend_key(f.key, roll.key),
-                    shadow: m.shadow,
-                    ..roll
+                let (black, white) = (shift(roll.black, m.black, base, slope, follow), shift(roll.white, m.white, base, slope, follow));
+                let mut out = if colour_own {
+                    // the frame's own channel relations, leaning on the roll's where the frame has
+                    // little grey to tell its light by
+                    let own = Measurement { black: own_colour(black, m.black, base), white: own_colour(white, m.white, base), ..roll };
+                    let doubt = doubt(greys(&own, &f.inner).map_or(0.0, |g| g.share), POINT_GREYS);
+                    Measurement { black: own.black, white: toward_yellow_blue(own.white, white, WHITE_ROLL_BLUE * doubt, base), ..roll }
+                } else {
+                    Measurement { black, white, ..roll }
                 };
+                (out.key, out.shadow) = (blend_key(f.key, roll.key), m.shadow);
                 // Only a frame with a lamp in it moves: the roll's points leave lamps out, so one
                 // chandelier does not darken the frames without it.
                 out.white = raise_white(out.black, out.white, lamp_room(&f.inner, m));
-                // The light is the frame's own: a roll shot under tungsten indoors and sodium lamps
-                // outside needs a different balance per frame, and one shared balance turns the
-                // frames unlike the roll's middle red or green. The film's part (base, the channels'
-                // slopes and points) stays shared; each frame's near-grey colours set its own
-                // balance, the roll's when the frame has too few of them.
-                if colour_own && let Some(b) = grey_balance(&out, &f.inner) {
-                    (out.balance, out.balance_mean) = (b, b);
+                if colour_own {
+                    let up = thin_shadows(&f.inner, base, o.black_clip);
+                    out.base = out.base.map(|v| v * up);
+                    out.black = out.black.map(|v| v * up);
                 }
-                out
+                let grey = if colour_own { greys(&out, &f.inner) } else { None };
+                (out, grey)
             }
-            None => roll,
+            None => (roll, None),
         })
-        .collect())
+        .collect();
+    // The light is the frame's own: a roll shot under tungsten indoors and sodium lamps outside
+    // needs a different balance per frame, and one shared balance turns the frames unlike the roll's
+    // middle red or green. The film's part (base, the channels' slopes and points) stays shared;
+    // each frame's near-grey colours set its balance, drawn toward the roll's grey line the fewer
+    // of them there are.
+    let known: Vec<Greys> = out.iter().filter_map(|(_, g)| *g).collect();
+    if let Some(line) = grey_line(&known, base) {
+        let evidence = |g: &Greys| 1.0 - doubt(g.share, BALANCE_GREYS);
+        let all: f32 = known.iter().map(evidence).sum();
+        for ((m, own), f) in out.iter_mut().zip(frames) {
+            // a frame with no greys is balanced on the line at its middle tone
+            let (at, d) = match (own, typical(f)) {
+                (Some(g), _) => {
+                    // the line is only as good as the other frames it comes from
+                    let others = all - evidence(g);
+                    (g.at, doubt(g.share, BALANCE_GREYS) * others / (others + LINE_FRAMES))
+                }
+                (None, Some((middle, _))) => (middle, 1.0),
+                (None, None) => continue,
+            };
+            let own = densities(at, base);
+            let level = (own[0] + own[1] + own[2]) / 3.0;
+            let grey = [0, 1, 2].map(|ch| base[ch] * libm::exp2f(-((1.0 - d) * own[ch] + d * line[ch] * level)));
+            m.balance = neutral_balance(m, grey);
+            m.balance_mean = m.balance;
+        }
+    }
+    Ok(out.into_iter().map(|(m, _)| m).collect())
+}
+
+/// A scan value's density above the film base, in stops, per channel.
+fn densities(v: [f32; 3], base: [f32; 3]) -> [f32; 3] {
+    [0, 1, 2].map(|ch| libm::log2f(base[ch].max(MIN_TRANSMITTANCE) / v[ch].max(MIN_TRANSMITTANCE)))
+}
+
+/// Where a roll's greys lie: each channel's density over the mean of the three, from every frame's
+/// near-grey samples, those of frames with more grey counting more. On one film a grey's channel
+/// densities grow together from the base, so the ratios hold at every exposure.
+fn grey_line(greys: &[Greys], base: [f32; 3]) -> Option<[f32; 3]> {
+    let mut sum = [0.0f32; 3];
+    for g in greys {
+        let d = densities(g.at, base);
+        for (s, d) in sum.iter_mut().zip(d) {
+            *s += (1.0 - doubt(g.share, BALANCE_GREYS)) * d;
+        }
+    }
+    let mean = (sum[0] + sum[1] + sum[2]) / 3.0;
+    (mean > 1e-3).then(|| sum.map(|s| s / mean))
+}
+
+/// How little a frame's near-grey samples say about its light, 1 (none) to 0 (all of it grey), when
+/// `share` of its samples are near grey; at a share of `half` the doubt is one half. What looks
+/// grey in a frame with little grey is often the scene (cream walls, wood under lamps).
+fn doubt(share: f32, half: f32) -> f32 {
+    let r = share.max(0.0) / half;
+    1.0 / (1.0 + r * r)
+}
+
+/// The share of near-grey samples at which a frame's balance is half its own, half the roll's.
+const BALANCE_GREYS: f32 = 0.1;
+/// How many other frames with grey of their own it takes for the roll's grey line to be trusted half.
+const LINE_FRAMES: f32 = 5.0;
+/// The share at which the yellow-blue place of its white point is half in doubt.
+const POINT_GREYS: f32 = 0.15;
+
+/// How far, in full doubt, the yellow-blue place of a frame's white point goes from its own reading
+/// to the roll's. A room lit by warm lamps has nothing blue in its brightest tones; taking its own
+/// blue range in full stretches the blue layer until the lamplight is gone and the shadows turn
+/// purple.
+const WHITE_ROLL_BLUE: f32 = 0.6;
+
+/// How much of the picture's shadows reading thinner than the film edge the base moves by.
+const THIN_SHADOWS: f32 = 0.5;
+
+/// The factor a frame's base and black point rise by when its shadows (the `clip` share of
+/// samples) read thinner than the film edge beside them, as they do where the edge gets less light
+/// than the picture. Without it those shadows all lie below black, and what is left of a thin
+/// frame's range starts too late. The same for the three channels, so the film's colour stays.
+fn thin_shadows(inner: &[[f32; 3]], base: [f32; 3], clip: f32) -> f32 {
+    let Some(q) = quantiles(inner, 1.0 - clip.clamp(0.0, 0.5)) else { return 1.0 };
+    let l = |v: f32| libm::log2f(v.max(MIN_TRANSMITTANCE));
+    let thin = [0, 1, 2].map(|ch| (l(q[ch]) - l(base[ch])).max(0.0));
+    libm::exp2f(THIN_SHADOWS * (thin[0] + thin[1] + thin[2]) / 3.0)
+}
+
+/// `point` with `share` of the way from its yellow-blue balance (blue density against the mean of
+/// red's and green's) to that of `to`; its red-green balance and mean density stay. Never brighter
+/// than the base.
+fn toward_yellow_blue(point: [f32; 3], to: [f32; 3], share: f32, base: [f32; 3]) -> [f32; 3] {
+    let d = [0, 1, 2].map(|ch| libm::log2f(to[ch].max(MIN_TRANSMITTANCE) / point[ch].max(MIN_TRANSMITTANCE)));
+    let yb = share * ((d[0] + d[1]) / 2.0 - d[2]);
+    let step = [yb / 3.0, yb / 3.0, -2.0 * yb / 3.0];
+    [0, 1, 2].map(|ch| (point[ch] * libm::exp2f(step[ch])).min(base[ch]))
 }
 
 /// How far a frame's print exposure follows its own meter reading rather than the roll's: a
@@ -572,6 +660,44 @@ mod tests {
         assert!(fixed.windows(2).all(|w| w[0] == w[1]));
         assert!(measure_roll(&[], Process::Adaptive, &MeasureOptions::default()).is_err());
         assert_eq!(Process::parse("roll"), Some(Process::Adaptive));
+    }
+
+    #[test]
+    fn a_lamp_lit_wall_with_no_grey_beside_it_stays_warm_on_a_roll() {
+        // one frame holds only a wall under a warm lamp and deep shadow; the roll's other frames
+        // say what grey is
+        let wall = [0.6, 0.4, 0.2];
+        let shot = |subject, share| {
+            let mut f = frame(subject, share, 0.0);
+            // a band of deep shadow across the middle of the scene
+            f.0[60 * f.1..66 * f.1].fill(BASE);
+            samples(&f)
+        };
+        let s: Vec<Samples> = std::iter::once(shot(wall, 1.1)).chain((0..7).map(|_| shot([0.0; 3], 0.0))).collect();
+        let m = measure_roll(&s, Process::Adaptive, &MeasureOptions::default()).unwrap()[0];
+        let p = Params { tone: Tone::Linear, range: RANGE_STOPS, balance: m.balance, ..Params::default() };
+        let neg = [0, 1, 2].map(|ch| film::transmittance(wall[ch] * 50.0, BASE[ch]));
+        let out = Converter::new(&m.analysis(None).unwrap(), &p, Encoding::Linear, None).convert(neg);
+        // the frame's own blue range alone stretches the wall to white
+        assert!(out[2] < 0.9 * out[0], "{out:?}");
+    }
+
+    #[test]
+    fn shadows_thinner_than_the_film_edge_still_print_apart_from_black() {
+        // the film edge gets a tenth of a stop less light than the picture beside it
+        let mut f = frame([0.0; 3], 0.0, 0.0);
+        for (i, p) in f.0.iter_mut().enumerate() {
+            let (x, y) = (i % f.1, i / f.1);
+            if !(12..f.1 - 12).contains(&x) || !(12..f.2 - 12).contains(&y) {
+                *p = p.map(|v| v * libm::exp2f(-0.1));
+            } else if y < 24 {
+                *p = BASE;
+            }
+        }
+        let s = samples(&f);
+        let m = measure_roll(&[s.clone(), s.clone()], Process::Adaptive, &MeasureOptions::default()).unwrap()[0];
+        let edge = s.ring_base.unwrap();
+        assert!((0..3).all(|ch| m.black[ch] > edge[ch] && m.base[ch] >= m.black[ch]), "{:?} {edge:?}", m.black);
     }
 
     #[test]
