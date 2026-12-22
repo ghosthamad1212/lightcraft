@@ -331,6 +331,8 @@ fn measure_scaled(frames: &[Samples], base: [f32; 3], process: Process, o: &Meas
     // A frame too flat to measure alone takes the roll's points.
     let slope = slopes(&roll);
     let colour_own = o.neutral && !o.grey_line;
+    // How far the thinnest frame's shadows lift the roll's one base: no black point is above it.
+    let mut edge = 1.0f32;
     // Each frame's measurement, and the balance of its own near-grey colours when it has enough.
     let mut out: Vec<(Measurement, Option<Greys>)> = own
         .iter()
@@ -360,6 +362,7 @@ fn measure_scaled(frames: &[Samples], base: [f32; 3], process: Process, o: &Meas
                 out.white = raise_white(out.black, out.white, lamp_room(&f.inner, m));
                 if colour_own {
                     let up = thin_shadows(&f.inner, base, o.black_clip);
+                    edge = edge.max(up);
                     out.base = out.base.map(|v| v * up);
                     out.black = out.black.map(|v| v * up);
                 }
@@ -369,6 +372,9 @@ fn measure_scaled(frames: &[Samples], base: [f32; 3], process: Process, o: &Meas
             None => (roll, None),
         })
         .collect();
+    for (m, _) in &mut out {
+        m.base = base.map(|v| v * edge);
+    }
     // The light is the frame's own: a roll shot under tungsten indoors and sodium lamps outside
     // needs a different balance per frame, and one shared balance turns the frames unlike the roll's
     // middle red or green. The film's part (base, the channels' slopes and points) stays shared;
@@ -442,10 +448,10 @@ const POINT_GREYS: f32 = 0.15;
 /// purple.
 const WHITE_ROLL_BLUE: f32 = 0.6;
 
-/// How much of the picture's shadows reading thinner than the film edge the base moves by.
+/// How much of the picture's shadows reading thinner than the film edge the black point moves by.
 const THIN_SHADOWS: f32 = 0.5;
 
-/// The factor a frame's base and black point rise by when its shadows (the `clip` share of
+/// The factor a frame's black point rises by when its shadows (the `clip` share of
 /// samples) read thinner than the film edge beside them, as they do where the edge gets less light
 /// than the picture. Without it those shadows all lie below black, and what is left of a thin
 /// frame's range starts too late. The same for the three channels, so the film's colour stays.
