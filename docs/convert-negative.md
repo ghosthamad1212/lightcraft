@@ -17,8 +17,8 @@ saved in a preset and undone, and previews and exports convert with the same num
    Brightness, Contrast, Temp, Tint and Saturation.
 3. **Advanced** adds:
    - **Film Base**: click the selector, then click the unexposed border of the film on the photo. The
-     picked colour is the film base (black) over the measured one; the measured white point still
-     applies. **Clear** goes back to the measurement.
+     picked colour is the film base over the measured one; the picture's measured black and white
+     points still apply. **Clear** goes back to the measurement.
    - **Gray Point**: the same selector for something in the scene that should come out grey.
    - **Tone** (Lab, Linear and Cinematic profiles) and **Color** (Neutral, Lab Warm, Lab Cool, Print,
      Clean); "From Preset" uses the film preset's own. **White Balance** (As Shot, Warm, Cool, Tungsten

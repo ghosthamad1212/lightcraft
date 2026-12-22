@@ -302,7 +302,7 @@ pub struct Negative {
     /// Stops of scene brightness between black and white (1..10).
     pub range: f64,
     /// Advanced: the film base picked from the unexposed border (linear sRGB, 0..1). Over the
-    /// measured base; the measured white point still applies.
+    /// measured base; the measured black and white points still apply.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub base: Option<[f64; 3]>,
     /// Advanced: a scan colour that should come out grey (linear sRGB, 0..1).
