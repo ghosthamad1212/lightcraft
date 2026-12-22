@@ -12,7 +12,7 @@
 use crate::{
     MeasureOptions, Measurement, Samples,
     film::MIN_TRANSMITTANCE,
-    measure::{grey_balance, measure_samples, neutral_balance, typical},
+    measure::{grey_balance, greys, lamp_room, measure_samples, neutral_balance, raise_white, typical},
 };
 
 /// How a roll's measurement reaches each frame.
@@ -65,6 +65,141 @@ pub fn measure_roll(frames: &[Samples], process: Process, o: &MeasureOptions) ->
     if process == Process::Frame {
         return frames.iter().map(|f| measure_samples(f, None, o)).collect();
     }
+    let groups = films(frames);
+    let count = groups.iter().copied().max().map_or(1, |g| g + 1);
+    if count > 1 {
+        // more than one film in the selection: each is measured as its own roll
+        let mut out: Vec<Option<Measurement>> = vec![None; frames.len()];
+        for g in 0..count {
+            let idx: Vec<usize> = (0..frames.len()).filter(|i| groups[*i] == g).collect();
+            let sub: Vec<Samples> = idx.iter().map(|i| frames[*i].clone()).collect();
+            for (i, m) in idx.into_iter().zip(measure_one_film(&sub, process, o)?) {
+                out[i] = Some(m);
+            }
+        }
+        return out.into_iter().map(|m| m.ok_or_else(|| "a frame was left unmeasured".to_string())).collect();
+    }
+    measure_one_film(frames, process, o)
+}
+
+/// How far apart (log2 of a ratio) two film bases' colours, red and blue each relative to green,
+/// may be and still be one film. Frames of one film read their base within about 1 % of each
+/// other; two stocks differ by 10 % or more (the 2000-01-10 roll's films: red/green 0.92 and 1.07).
+const FILM_SPLIT: f32 = 0.06;
+
+/// The widest spread (log2 of a ratio) of base colours one film's frames may have. Frames digitised
+/// at very different camera exposures read the film's mask in a colour that drifts with the scan's
+/// brightness, by less than [`FILM_SPLIT`] from frame to frame on a long roll, so the two ends of
+/// the drift chain into one film although they need measuring apart (a CineStill 800T roll scanned
+/// over two stops: red/green 0.26 apart). The frames of an evenly scanned roll spread 0.07 to 0.14.
+const FILM_SPREAD: f32 = 0.2;
+
+/// Splits each film whose base colours spread wider than [`FILM_SPREAD`] at the widest gap between
+/// neighbouring frames that leaves at least two on each side, until none is wider or none can be
+/// split. Returns the number of films.
+fn split_chains(points: &[Option<[f32; 2]>], group: &mut [Option<usize>], mut count: usize) -> usize {
+    let mut g = 0;
+    while g < count {
+        let along = |axis: usize| {
+            let mut v: Vec<f32> = points.iter().zip(&*group).filter(|(_, h)| **h == Some(g)).filter_map(|(p, _)| p.map(|p| p[axis])).collect();
+            v.sort_by(f32::total_cmp);
+            let spread = v.last().zip(v.first()).map_or(0.0, |(a, b)| a - b);
+            (spread, v)
+        };
+        let (rg, bg) = (along(0), along(1));
+        let (axis, (spread, v)) = if rg.0 >= bg.0 { (0, rg) } else { (1, bg) };
+        let gaps = v.windows(2).enumerate().filter(|(i, _)| *i >= 1 && i + 3 < v.len());
+        let widest = gaps.filter_map(|(_, w)| Some((w.last()? - w.first()?, *w.last()?))).filter(|w| w.0 > 0.0).max_by(|a, b| a.0.total_cmp(&b.0));
+        match widest {
+            Some((_, from)) if spread > FILM_SPREAD => {
+                for (p, h) in points.iter().zip(group.iter_mut()) {
+                    if *h == Some(g) && p.is_some_and(|p| p[axis] >= from) {
+                        *h = Some(count);
+                    }
+                }
+                count += 1;
+            }
+            _ => g += 1,
+        }
+    }
+    count
+}
+
+/// Which film each frame is on, numbered from 0 in the order the films first appear: frames
+/// whose film edges have the same base colour (red and blue relative to green) are one film, so a
+/// selection that holds two films (two stocks scanned into one folder) is measured as two rolls,
+/// not mixed into one base and one colour. So is one film whose scans differ so much in brightness
+/// that its edge changes colour ([`FILM_SPREAD`]). Frames with no film edge in view go with the first
+/// film. Base brightness does not count: it follows the scan's exposure, not the film.
+pub fn films(frames: &[Samples]) -> Vec<usize> {
+    let chroma = |b: [f32; 3]| {
+        let l = |v: f32| libm::log2f(v.max(MIN_TRANSMITTANCE));
+        [l(b[0]) - l(b[1]), l(b[2]) - l(b[1])]
+    };
+    let points: Vec<Option<[f32; 2]>> = frames.iter().map(|f| f.ring_base.map(chroma)).collect();
+    // single linkage: a frame joins a film when it is within the split of any frame already on it
+    let mut group: Vec<Option<usize>> = vec![None; frames.len()];
+    let mut next = 0;
+    for start in 0..frames.len() {
+        if group[start].is_some() || points[start].is_none() {
+            continue;
+        }
+        group[start] = Some(next);
+        let mut stack = vec![start];
+        while let Some(i) = stack.pop() {
+            let Some(pi) = points[i] else { continue };
+            for j in 0..frames.len() {
+                if group[j].is_none()
+                    && let Some(pj) = points[j]
+                    && (pi[0] - pj[0]).abs() <= FILM_SPLIT
+                    && (pi[1] - pj[1]).abs() <= FILM_SPLIT
+                {
+                    group[j] = Some(next);
+                    stack.push(j);
+                }
+            }
+        }
+        next += 1;
+    }
+    let next = split_chains(&points, &mut group, next);
+    // a film needs at least two frames to be told from a frame with a stray edge reading (a light
+    // leak, a fogged edge): a lone frame joins the film nearest in colour
+    let sizes = |group: &[Option<usize>]| (0..next).map(|g| group.iter().filter(|x| **x == Some(g)).count()).collect::<Vec<_>>();
+    let size = sizes(&group);
+    if size.iter().filter(|n| **n >= 2).count() <= 1 {
+        return vec![0; frames.len()];
+    }
+    for i in 0..frames.len() {
+        let (Some(g), Some(pi)) = (group[i], points[i]) else { continue };
+        if size[g] >= 2 {
+            continue;
+        }
+        let nearest = (0..frames.len())
+            .filter(|j| group[*j].is_some_and(|h| size[h] >= 2))
+            .filter_map(|j| points[j].map(|pj| ((pi[0] - pj[0]).abs() + (pi[1] - pj[1]).abs(), j)))
+            .min_by(|a, b| a.0.total_cmp(&b.0));
+        group[i] = nearest.and_then(|(_, j)| group[j]);
+    }
+    // renumber in order of first appearance; frames without an edge go with the first film
+    let mut order: Vec<usize> = Vec::new();
+    let mut out = Vec::with_capacity(frames.len());
+    for g in &group {
+        out.push(match g {
+            Some(g) => match order.iter().position(|x| x == g) {
+                Some(k) => k,
+                None => {
+                    order.push(*g);
+                    order.len() - 1
+                }
+            },
+            None => 0,
+        });
+    }
+    out
+}
+
+/// [`measure_roll`] on frames of one film.
+fn measure_one_film(frames: &[Samples], process: Process, o: &MeasureOptions) -> Result<Vec<Measurement>, String> {
     let base = roll_base(frames, o)?;
     // Frames digitised at different camera exposures, or under a light that drifted, read the
     // same film brighter or darker: each frame's own film edge says by how much, per channel.
@@ -83,16 +218,31 @@ pub fn measure_roll(frames: &[Samples], process: Process, o: &MeasureOptions) ->
     let scaled: Vec<Samples> = frames
         .iter()
         .zip(&gain)
-        .map(|(f, k)| Samples { inner: f.inner.iter().map(|p| [0, 1, 2].map(|ch| p[ch] * k[ch])).collect(), ring_base: f.ring_base.map(|_| base) })
+        .map(|(f, k)| Samples {
+            inner: f.inner.iter().map(|p| [0, 1, 2].map(|ch| p[ch] * k[ch])).collect(),
+            ring_base: f.ring_base.map(|_| base),
+            key: f.key.map(|v| [0, 1, 2].map(|ch| v[ch] * k[ch])),
+            layout: f.layout.clone(),
+        })
         .collect();
     let back = |m: Measurement, k: &[f32; 3]| Measurement {
         base: [0, 1, 2].map(|ch| m.base[ch] / k[ch]),
         black: [0, 1, 2].map(|ch| m.black[ch] / k[ch]),
         white: [0, 1, 2].map(|ch| m.white[ch] / k[ch]),
+        key: m.key.map(|v| [0, 1, 2].map(|ch| v[ch] / k[ch])),
+        grade: m.grade.map(|v| [0, 1, 2].map(|ch| v[ch] / k[ch])),
+        shadow: m.shadow.map(|v| [0, 1, 2].map(|ch| v[ch] / k[ch])),
+        placed: m.placed.map(|v| [0, 1, 2].map(|ch| v[ch] / k[ch])),
         ..m
     };
     let in_roll = measure_scaled(&scaled, base, process, o)?;
-    Ok(in_roll.into_iter().zip(&gain).map(|(m, k)| back(m, k)).collect())
+    // the second print mixes the scan's channels before it reads them, so its ends are taken on the
+    // scan as it is; a roll with fixed points keeps the paper print alone
+    let ends = match process {
+        Process::Adaptive => crate::second::ends(&frames.iter().map(|f| f.inner.as_slice()).collect::<Vec<_>>()),
+        _ => vec![None; frames.len()],
+    };
+    Ok(in_roll.into_iter().zip(&gain).zip(ends).map(|((m, k), ends)| Measurement { ends, ..back(m, k) }).collect())
 }
 
 /// [`measure_roll`] on frames already brought to one scan level, whose film edges read `base`.
@@ -122,7 +272,13 @@ fn measure_scaled(frames: &[Samples], base: [f32; 3], process: Process, o: &Meas
         balance: [1.0; 3],
         balance_mean: [1.0; 3],
         base_from_border: frames.iter().any(|f| f.ring_base.is_some()),
+        key: roll_key(frames),
+        grade: None,
+        shadow: None,
+        placed: None,
+        ends: None,
     };
+    roll.grade = roll.key;
     if roll.white.iter().zip(roll.black).any(|(w, b)| *w >= b) {
         return Err("the roll has no tonal range between black and white".into());
     }
@@ -175,7 +331,7 @@ fn measure_scaled(frames: &[Samples], base: [f32; 3], process: Process, o: &Meas
     // A frame too flat to measure alone takes the roll's points.
     let slope = slopes(&roll);
     let colour_own = o.neutral && !o.grey_line;
-    Ok(own
+    let mut out: Vec<Measurement> = own
         .iter()
         .zip(frames)
         .map(|(m, f)| match m {
@@ -183,19 +339,23 @@ fn measure_scaled(frames: &[Samples], base: [f32; 3], process: Process, o: &Meas
                 // with the grey line, the lab's partial exposure correction; otherwise each frame
                 // keeps its own exposure in full
                 let follow = if o.partial_exposure { follow(&roll, m) } else { [1.0; 2] };
-                let mut out = Measurement {
-                    black: if colour_own {
-                        own_colour(shift(roll.black, m.black, base, slope, follow), m.black, base)
-                    } else {
-                        shift(roll.black, m.black, base, slope, follow)
-                    },
-                    white: if colour_own {
-                        own_colour(shift(roll.white, m.white, base, slope, follow), m.white, base)
-                    } else {
-                        shift(roll.white, m.white, base, slope, follow)
-                    },
-                    ..roll
+                let black = shift(roll.black, m.black, base, slope, follow);
+                let white = shift(roll.white, m.white, base, slope, follow);
+                let mut out = if colour_own {
+                    // The points keep the frame's own channel relations, the white leaning on the
+                    // roll's where the frame has little grey to tell its light by.
+                    let own = Measurement { black: own_colour(black, m.black, base), white: own_colour(white, m.white, base), ..roll };
+                    let doubt = doubt(greys(&own, &f.inner).map_or(0.0, |g| g.share), POINT_GREYS);
+                    Measurement { white: toward_yellow_blue(own.white, white, WHITE_ROLL_BLUE * doubt, base), ..own }
+                } else {
+                    Measurement { black, white, ..roll }
                 };
+                out.key = blend_key(f.key, roll.key, KEY_OWN);
+                out.grade = blend_key(f.key, roll.key, GRADE_OWN);
+                out.shadow = m.shadow;
+                // Only a frame with a lamp in it moves: the roll's points leave lamps out, so one
+                // chandelier does not darken the frames without it.
+                out.white = raise_white(out.black, out.white, lamp_room(&f.inner, m));
                 // The light is the frame's own: a roll shot under tungsten indoors and sodium lamps
                 // outside needs a different balance per frame, and one shared balance turns the
                 // frames unlike the roll's middle red or green. The film's part (base, the channels'
@@ -208,7 +368,138 @@ fn measure_scaled(frames: &[Samples], base: [f32; 3], process: Process, o: &Meas
             }
             None => roll,
         })
-        .collect())
+        .collect();
+    steady_scenes(frames, &mut out);
+    Ok(out)
+}
+
+/// How little a frame's near-grey samples say about its light, 1 (none) to 0 (all of it grey), when
+/// `share` of its samples are near grey; at a share of `half` the doubt is one half. What looks
+/// grey in a frame with little grey is often the scene (cream walls, wood under lamps).
+fn doubt(share: f32, half: f32) -> f32 {
+    let r = share.max(0.0) / half;
+    1.0 / (1.0 + r * r)
+}
+
+/// The share of near-grey samples at which the yellow-blue place of a frame's white point is half
+/// in doubt.
+const POINT_GREYS: f32 = 0.15;
+
+/// How far, in full doubt, the yellow-blue place of a frame's white point goes from its own reading
+/// to the roll's. A room lit by warm lamps has nothing blue in its brightest tones; taking its own
+/// blue range in full stretches the blue layer until the lamplight is gone and the shadows turn
+/// purple.
+const WHITE_ROLL_BLUE: f32 = 0.6;
+
+/// `point` with `share` of the way from its yellow-blue balance (blue density against the mean of
+/// red's and green's) to that of `to`; its red-green balance and mean density stay. Never brighter
+/// than the base.
+fn toward_yellow_blue(point: [f32; 3], to: [f32; 3], share: f32, base: [f32; 3]) -> [f32; 3] {
+    let d = [0, 1, 2].map(|ch| libm::log2f(to[ch].max(MIN_TRANSMITTANCE) / point[ch].max(MIN_TRANSMITTANCE)));
+    let yb = share * ((d[0] + d[1]) / 2.0 - d[2]);
+    let step = [yb / 3.0, yb / 3.0, -2.0 * yb / 3.0];
+    [0, 1, 2].map(|ch| (point[ch] * libm::exp2f(step[ch])).min(base[ch]))
+}
+
+/// How far a frame's print exposure follows its own meter reading rather than the roll's: a
+/// printer meters each frame, and a lab evens a roll out only partly.
+const KEY_OWN: f32 = 0.5;
+
+/// How far a frame's `grade` follows its own meter reading rather than the roll's. Most of what this
+/// does is in [`crate::print::Print::new`]'s dark-scene limit: a thin frame is judged a dark scene
+/// partly against its own reading, so fewer of them are held down as night. The paper's contrast
+/// follows the same value, which matters less.
+const GRADE_OWN: f32 = 0.25;
+
+/// The roll's key: per channel, the mean density of its frames' keys (on frames already brought
+/// to one scan level).
+fn roll_key(frames: &[Samples]) -> Option<[f32; 3]> {
+    let keys: Vec<[f32; 3]> = frames.iter().filter_map(|f| f.key).collect();
+    if keys.is_empty() {
+        return None;
+    }
+    let n = keys.len() as f32;
+    Some([0, 1, 2].map(|ch| libm::exp2f(keys.iter().map(|k| libm::log2f(k[ch].max(MIN_TRANSMITTANCE))).sum::<f32>() / n)))
+}
+
+/// A frame's key drawn part of the way toward the roll's, in density: `share` of it its own.
+fn blend_key(own: Option<[f32; 3]>, roll: Option<[f32; 3]>, share: f32) -> Option<[f32; 3]> {
+    match (own, roll) {
+        (Some(o), Some(r)) => Some([0, 1, 2].map(|ch| {
+            let l = |v: f32| libm::log2f(v.max(MIN_TRANSMITTANCE));
+            libm::exp2f(share * l(o[ch]) + (1.0 - share) * l(r[ch]))
+        })),
+        (o, r) => o.or(r),
+    }
+}
+
+/// How alike (the correlation of their [`Samples::layout`]) two frames must be to begin to count as
+/// the same scene, and to count fully.
+const ALIKE: (f32, f32) = (0.65, 0.8);
+
+/// Gives the frames of a roll that show the same scene one print brightness. Frames shot one after
+/// the other of one scene differ in exposure (a slightly longer shutter, a hand in front of the
+/// meter); placed each by its own reading's distance from the roll's, near-identical pictures print
+/// up to a stop apart, most of all on a thin roll, whose frames all lie near the dark-scene limit.
+/// So each frame's key becomes the mean of its scene's, and [`Measurement::placed`] says how much
+/// denser or thinner than its scene the frame itself is. Both are read between the frame's black and
+/// white points, which follow a frame's exposure part of the way already.
+fn steady_scenes(frames: &[Samples], ms: &mut [Measurement]) {
+    let l = |v: f32| libm::log2f(v.max(MIN_TRANSMITTANCE));
+    let span = |m: &Measurement| [0, 1, 2].map(|c| (l(m.black[c]) - l(m.white[c])).max(1e-3));
+    // where `k` lies from the black point (0) to the white point (1), mean of the channels
+    let position = |m: &Measurement, k: [f32; 3]| {
+        let s = span(m);
+        [0, 1, 2].map(|c| (l(m.black[c]) - l(k[c])) / s[c]).iter().sum::<f32>() / 3.0
+    };
+    // each frame's own reading and its key
+    let at: Vec<Option<(f32, f32)>> = frames.iter().zip(&*ms).map(|(f, m)| Some((position(m, f.key?), position(m, m.key?)))).collect();
+    let (from, full) = ALIKE;
+    for (i, (f, m)) in frames.iter().zip(ms).enumerate() {
+        let (Some((own, key)), Some(k)) = (at[i], m.key) else { continue };
+        let (mut n, mut owns, mut keys) = (1.0f32, own, key);
+        for (j, g) in frames.iter().enumerate() {
+            let Some((o, k)) = at[j].filter(|_| j != i) else { continue };
+            let weight = ((likeness(&f.layout, &g.layout) - from) / (full - from)).clamp(0.0, 1.0);
+            n += weight;
+            owns += weight * o;
+            keys += weight * k;
+        }
+        if n > 1.0 {
+            let s = span(m);
+            let moved = |k: [f32; 3], by: f32| [0, 1, 2].map(|c| k[c] * libm::exp2f(-by * s[c]));
+            let scene = moved(k, keys / n - key);
+            m.key = Some(scene);
+            m.placed = Some(moved(scene, own - owns / n));
+        }
+    }
+}
+
+/// How much a cell's colour counts against its lightness in [`likeness`].
+const LIKE_COLOUR: f32 = 2.0;
+
+/// The correlation of two layouts, -1..1, in lightness and in colour: 1 for the same picture at any
+/// exposure and under any even cast; 0 when either is missing or even.
+fn likeness(a: &[[f32; 3]], b: &[[f32; 3]]) -> f32 {
+    if a.is_empty() || a.len() != b.len() {
+        return 0.0;
+    }
+    // each cell's density against the picture's mean, split into the channels' mean and the
+    // channels' differences from it
+    let parts = |v: &[[f32; 3]]| -> Vec<[f32; 4]> {
+        let mean = [0, 1, 2].map(|ch| v.iter().map(|c| c[ch]).sum::<f32>() / v.len() as f32);
+        v.iter()
+            .map(|c| {
+                let d = [0, 1, 2].map(|ch| c[ch] - mean[ch]);
+                let m = (d[0] + d[1] + d[2]) / 3.0;
+                [m, LIKE_COLOUR * (d[0] - m), LIKE_COLOUR * (d[1] - m), LIKE_COLOUR * (d[2] - m)]
+            })
+            .collect()
+    };
+    let dot = |a: &[[f32; 4]], b: &[[f32; 4]]| a.iter().flatten().zip(b.iter().flatten()).map(|(x, y)| x * y).sum::<f32>();
+    let (a, b) = (parts(a), parts(b));
+    let r = dot(&a, &b) / libm::sqrtf(dot(&a, &a) * dot(&b, &b));
+    if r.is_finite() { r } else { 0.0 }
 }
 
 /// A roll point `shared` (at the level the roll gives the frame) with the frame's own point's
@@ -239,16 +530,16 @@ fn slopes(roll: &Measurement) -> [f32; 3] {
 }
 
 /// How far a frame's points follow its own exposure away from the roll's (the rest stays at the
-/// roll's): most of the way for a frame denser than the roll (over-exposed), less for a thinner
-/// one, and half for a low-key scene (its own green range under 40 % of the roll's), so a night
+/// roll's): all the way for a frame denser than the roll (over-exposed), most of it for a
+/// thinner one, and half for a low-key scene (its own green range under 40 % of the roll's), so a night
 /// frame stays dark rather than being lifted to the roll's mid-grey, as a printer's automatic
-/// exposure and its operator do. Starting values, not measured ones.
+/// exposure and its operator do. Tuned like the print's constants ([`crate::print`]).
 fn follow(roll: &Measurement, own: &Measurement) -> [f32; 2] {
     let d = |v: f32| libm::log2f(roll.base[1].max(MIN_TRANSMITTANCE) / v.max(MIN_TRANSMITTANCE));
     let span = |m: &Measurement| d(m.white[1]) - d(m.black[1]);
     let low_key = span(own) < 0.4 * span(roll);
     // [thinner, denser]
-    if low_key { [0.5, 0.5] } else { [0.7, 0.85] }
+    if low_key { [0.5, 0.5] } else { [0.9, 1.0] }
 }
 
 /// The roll's points `shared` moved to frame `own`'s exposure: one offset for the frame, in
@@ -395,6 +686,165 @@ mod tests {
         assert!(fixed.windows(2).all(|w| w[0] == w[1]));
         assert!(measure_roll(&[], Process::Adaptive, &MeasureOptions::default()).is_err());
         assert_eq!(Process::parse("roll"), Some(Process::Adaptive));
+    }
+
+    /// A hall lit by small lamps: film base in its corners and lamps on the ceiling whatever the
+    /// exposure, the walls and the floor `stops` over. `flip` turns the picture upside down: another
+    /// scene of the same tones.
+    fn hall(stops: f32, flip: bool) -> Samples {
+        let (w, h) = (240usize, 160usize);
+        let px: Vec<[f32; 3]> = (0..w * h)
+            .map(|i| {
+                let (x, y) = (i % w, i / w);
+                if x < 14 || x >= w - 14 || y < 10 || y >= h - 10 {
+                    return BASE;
+                }
+                let v = y as f32 / h as f32;
+                let v = if flip { 1.0 - v } else { v };
+                let corner = x < 50 && v > 0.7;
+                let lamp = v < 0.25 && x % 40 < 6 && y % 16 < 6;
+                let scene = 0.02 + 0.1 * (1.0 - v) + 0.04 * ((x / 30) % 2) as f32;
+                let light = if lamp {
+                    400.0
+                } else if corner {
+                    1.0
+                } else {
+                    scene * libm::exp2f(stops) * 50.0
+                };
+                [0, 1, 2].map(|ch| film::transmittance_at(light.max(1.0), BASE[ch], crate::NEGATIVE_GAMMA))
+            })
+            .collect();
+        sample(&px, w, h, &MeasureOptions { border: 0.1, ..MeasureOptions::default() }).unwrap()
+    }
+
+    #[test]
+    fn frames_of_one_scene_print_alike_however_each_was_exposed() {
+        // the same hall three times over a stop, and another scene
+        let stops = [0.0, 0.5, 1.0];
+        let s = [hall(stops[0], false), hall(stops[1], false), hall(stops[2], false), hall(0.5, true)];
+        let print = |s: &[Samples]| -> Vec<f32> {
+            let ms = measure_roll(s, Process::Adaptive, &MeasureOptions::default()).unwrap();
+            assert!(ms[3].placed.is_none(), "the other scene keeps its own brightness");
+            ms.iter()
+                .zip(stops)
+                .map(|(m, st)| {
+                    let p = Params {
+                        tone: Tone::Paper,
+                        balance: m.balance,
+                        key: m.key,
+                        grade: m.grade,
+                        shadow: m.shadow,
+                        placed: m.placed,
+                        ..Params::default()
+                    };
+                    let wall = [0, 1, 2].map(|ch| film::transmittance_at(0.08 * libm::exp2f(st) * 50.0, BASE[ch], crate::NEGATIVE_GAMMA));
+                    libm::log2f(Converter::new(&m.analysis(None).unwrap(), &p, Encoding::Linear, None).convert(wall)[1])
+                })
+                .collect()
+        };
+        let steady = print(&s);
+        // the same frames with nothing to tell that they show one scene
+        let apart = print(&s.clone().map(|f| Samples { layout: Vec::new(), ..f }));
+        let spread = |v: &[f32]| (v[2] - v[0]).abs();
+        std::eprintln!("one wall over a stop of exposure, in print stops: {steady:?}, metered apart {apart:?}");
+        assert!(spread(&steady) < 0.5 * spread(&apart), "{steady:?} {apart:?}");
+    }
+
+    #[test]
+    fn a_lamp_lit_wall_with_no_grey_beside_it_stays_warm_on_a_roll() {
+        // one frame holds only a wall under a warm lamp and deep shadow; the roll's other frames
+        // say what grey is
+        let wall = [0.6, 0.4, 0.2];
+        let shot = |subject, share| {
+            let mut f = frame(subject, share, 0.0);
+            // a band of deep shadow across the middle of the scene
+            f.0[60 * f.1..66 * f.1].fill(BASE);
+            samples(&f)
+        };
+        let s: Vec<Samples> = std::iter::once(shot(wall, 1.1)).chain((0..7).map(|_| shot([0.0; 3], 0.0))).collect();
+        let m = measure_roll(&s, Process::Adaptive, &MeasureOptions::default()).unwrap()[0];
+        let p = Params { tone: Tone::Linear, range: RANGE_STOPS, balance: m.balance, ..Params::default() };
+        let neg = [0, 1, 2].map(|ch| film::transmittance(wall[ch] * 50.0, BASE[ch]));
+        let out = Converter::new(&m.analysis(None).unwrap(), &p, Encoding::Linear, None).convert(neg);
+        // the frame's own blue range alone stretches the wall to white
+        assert!(out[2] < 0.9 * out[0], "{out:?}");
+    }
+
+    #[test]
+    fn a_frame_prints_on_a_grade_between_the_rolls_and_its_own() {
+        // two ordinary frames and one mostly in deep shade: its key is thinner than the roll's
+        let s: Vec<Samples> = [frame([0.18; 3], 0.0, 0.0), frame([0.18; 3], 0.0, 0.3), frame([0.02; 3], 0.8, 0.0)].iter().map(samples).collect();
+        let roll = measure_roll(&s, Process::Adaptive, &MeasureOptions::default()).unwrap();
+        let shared = roll_key(&s).unwrap();
+        for c in 0..3 {
+            let (own, grade) = (s[2].key.unwrap()[c], roll[2].grade.unwrap()[c]);
+            assert!(shared[c] < grade && grade < own, "{} < {grade} < {own}", shared[c]);
+        }
+    }
+
+    #[test]
+    fn two_films_in_one_selection_are_measured_as_two_rolls() {
+        // three frames on one film and three on another whose orange mask is redder: one roll of
+        // all six would give the second film the first's base, and every frame of it a cast
+        let film_b = |(px, w, h): (Vec<[f32; 3]>, usize, usize)| (px.into_iter().map(|p| [p[0] * 1.15, p[1], p[2] * 0.97]).collect(), w, h);
+        let frames: Vec<Samples> = [-0.5f32, 0.0, 0.5, -0.5, 0.0, 0.5]
+            .iter()
+            .enumerate()
+            .map(|(i, st)| {
+                let f = frame([0.0; 3], 0.0, *st);
+                samples(&if i < 3 { f } else { film_b(f) })
+            })
+            .collect();
+        assert_eq!(films(&frames), vec![0, 0, 0, 1, 1, 1]);
+        let ms = measure_roll(&frames, Process::Adaptive, &MeasureOptions::default()).unwrap();
+        for (f, m) in frames.iter().zip(&ms) {
+            let own = f.ring_base.unwrap();
+            let ratio = |b: [f32; 3]| b[0] / b[1];
+            assert!((ratio(m.base) / ratio(own) - 1.0).abs() < 0.02, "{:?} vs its own edge {own:?}", m.base);
+        }
+        // one film scanned at different exposures stays one film
+        let one: Vec<Samples> = [0.6f32, 1.0, 1.4]
+            .iter()
+            .map(|k| {
+                let (px, w, h) = frame([0.0; 3], 0.0, 0.0);
+                samples(&(px.into_iter().map(|p| p.map(|v| v * k)).collect(), w, h))
+            })
+            .collect();
+        assert_eq!(films(&one), vec![0, 0, 0]);
+    }
+
+    #[test]
+    fn a_small_lamp_holds_the_rest_of_its_own_frame_below_white_and_leaves_the_other_frames_alone() {
+        let plain: Vec<Samples> = [0.0f32, 0.2, -0.2].iter().map(|st| samples(&frame([0.0; 3], 0.0, *st))).collect();
+        // the first frame again, with a lamp two stops past its brightest tone on 0.1 % of it
+        let mut lit = plain.clone();
+        let densest = lit[0].inner.iter().fold([1.0f32; 3], |a, p| [0, 1, 2].map(|c| a[c].min(p[c])));
+        for p in lit[0].inner.iter_mut().step_by(1000) {
+            *p = densest.map(|v| v / 4.0);
+        }
+        let of = |s: &[Samples]| measure_roll(s, Process::Adaptive, &MeasureOptions::default()).unwrap();
+        let (a, b) = (of(&plain), of(&lit));
+        assert!((0..3).all(|c| b[0].white[c] < 0.95 * a[0].white[c]), "{:?} {:?}", a[0].white, b[0].white);
+        // the channels' ranges grow together: no new cast
+        let grown = |c: usize| libm::logf(b[0].black[c] / b[0].white[c]) / libm::logf(a[0].black[c] / a[0].white[c]);
+        assert!((grown(0) - grown(1)).abs() < 0.02 && (grown(2) - grown(1)).abs() < 0.02);
+        for i in 1..3 {
+            assert!((0..3).all(|c| (b[i].white[c] / a[i].white[c] - 1.0).abs() < 0.01), "{:?} {:?}", a[i].white, b[i].white);
+        }
+    }
+
+    #[test]
+    fn a_film_whose_edge_colour_drifts_with_the_scan_level_is_not_chained_into_one() {
+        // a long roll scanned dark and then bright, with a few frames in between: neighbours are
+        // close in edge colour, the two ends are not
+        let at = |rg: f32| Samples { inner: vec![[0.2; 3]; 4], ring_base: Some([0.35 * libm::exp2f(rg), 0.35, 0.2]), key: None, layout: Vec::new() };
+        let frames: Vec<Samples> = [0.68, 0.65, 0.66, 0.62, 0.57, 0.53, 0.51, 0.48, 0.46, 0.42].map(at).to_vec();
+        let g = films(&frames);
+        assert_ne!(g[0], g[9], "{g:?}");
+        assert!(g[..3].iter().all(|x| *x == g[0]) && g[6..].iter().all(|x| *x == g[9]), "{g:?}");
+        // an evenly scanned roll stays whole
+        let even: Vec<Samples> = [0.89, 0.86, 0.92, 0.90, 0.88, 0.93].map(at).to_vec();
+        assert!(films(&even).iter().all(|x| *x == 0));
     }
 
     #[test]

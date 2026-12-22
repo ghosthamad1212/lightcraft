@@ -44,6 +44,7 @@ fn bad_arguments_are_errors() {
         json!({"preset": 3}),
         json!({"tone": "spicy"}),
         json!({"look": 1}),
+        json!({"paper": "velvet"}),
         json!({"border": 90}),
         json!({"border": "x"}),
     ] {
@@ -284,6 +285,37 @@ fn a_roll_leaves_no_second_gray_point_without_the_first() {
 }
 
 #[test]
+fn a_roll_prints_lighter_and_richer_on_every_frame_with_its_exposure_and_saturation() {
+    let mut s = Session::with_demo();
+    let ids: Vec<crate::PhotoId> = s.visible_cloned().iter().take(3).copied().collect();
+    let all: Vec<u64> = ids.iter().map(|i| i.0).collect();
+    let look = |s: &mut Session, id: crate::PhotoId| {
+        let src = s.source_now(id, crate::cmd::negative::SCAN).unwrap();
+        crate::cmd::negative::converted_mean(&src, &s.develop_of(id).unwrap()).unwrap()
+    };
+    let lum = |c: [f64; 3]| 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
+    let spread = |c: [f64; 3]| (c[0].max(c[1]).max(c[2]) - c[0].min(c[1]).min(c[2])) / lum(c).max(1e-6);
+    s.execute("develop.negativeRoll", &json!({"ids": all, "advanced": true})).unwrap();
+    let plain: Vec<_> = ids.iter().map(|id| look(&mut s, *id)).collect();
+    let measured: Vec<_> = ids.iter().map(|id| s.develop_of(*id).unwrap().negative.measured).collect();
+    s.execute("develop.negativeRoll", &json!({"ids": all, "exposure": 0.5})).unwrap();
+    for (id, before) in ids.iter().zip(&plain) {
+        let after = look(&mut s, *id);
+        assert!(lum(after) > 1.1 * lum(*before), "frame {}: {before:?} -> {after:?}", id.0);
+    }
+    s.execute("develop.negativeRoll", &json!({"ids": all, "exposure": 0, "saturation": 40})).unwrap();
+    for ((id, before), m) in ids.iter().zip(&plain).zip(&measured) {
+        let after = look(&mut s, *id);
+        assert!(spread(after) > spread(*before), "frame {}: {before:?} -> {after:?}", id.0);
+        // a print choice, not a reading of the scan: the roll's measurement stays
+        assert_eq!(s.develop_of(*id).unwrap().negative.measured, *m);
+    }
+    for p in [json!({"ids": all, "exposure": 9}), json!({"ids": all, "saturation": "more"})] {
+        assert!(s.execute("develop.negativeRoll", &p).is_err(), "{p}");
+    }
+}
+
+#[test]
 fn film_details_are_set_on_the_photos_in_one_undo_step() {
     let mut s = Session::with_demo();
     let ids: Vec<u64> = s.visible_cloned().iter().take(2).map(|p| p.0).collect();
@@ -508,4 +540,64 @@ fn a_raws_default_sharpening_goes_off_on_its_first_conversion_and_a_chosen_one_s
     let r = s.execute("develop.negative", &json!({})).unwrap();
     assert!(r["sharpening"].is_null(), "{r}");
     assert_eq!(s.develop_of(id).unwrap().detail.sharpen_amount, 60.0);
+}
+
+/// The print sliders a film stock carries, as `negative.saveStock` reports them.
+fn print_sliders(n: &lightcraft_develop::Negative) -> [f64; 5] {
+    [n.exposure, n.contrast, n.saturation, n.temp, n.tint]
+}
+
+#[test]
+fn a_film_stock_saved_from_one_frame_prints_every_frame_of_the_next_roll_alike() {
+    let mut s = Session::with_demo();
+    let tuned_id = s.active().unwrap();
+    let others: Vec<u64> = s.visible_cloned().iter().filter(|x| **x != tuned_id).take(2).map(|x| x.0).collect();
+    let sliders = |s: &Session, id: u64| print_sliders(&s.develop_of(crate::PhotoId(id)).unwrap().negative);
+    s.execute("develop.negative", &json!({"exposure": 0.7, "contrast": 12, "saturation": -20, "temp": 15, "tint": -8})).unwrap();
+    let tuned = print_sliders(&negative(&s));
+    let r = s.execute("negative.saveStock", &json!({"name": "Test Stock"})).unwrap();
+    let keys = ["exposure", "contrast", "saturation", "temp", "tint"];
+    assert_eq!(keys.map(|k| r["values"][k].as_f64().unwrap()), tuned, "{r}");
+    for id in &others {
+        assert_ne!(sliders(&s, *id), tuned, "frame {id} starts elsewhere");
+    }
+    // the next roll of the same stock: every frame takes its sliders
+    s.execute("develop.negativeRoll", &json!({"ids": others, "stock": "Test Stock"})).unwrap();
+    for id in &others {
+        assert_eq!(sliders(&s, *id), tuned, "frame {id}");
+    }
+    // a slider given in the same call wins over the stock's; the rest still come from the stock
+    s.execute("develop.negativeRoll", &json!({"ids": others, "stock": "Test Stock", "exposure": -tuned[0]})).unwrap();
+    for id in &others {
+        let got = sliders(&s, *id);
+        assert_eq!((got[0], &got[1..]), (-tuned[0], &tuned[1..]), "frame {id}");
+    }
+    // saving the name again replaces that stock's values: still one stock by that name
+    s.execute("develop.negative", &json!({"saturation": -tuned[2]})).unwrap();
+    s.execute("negative.saveStock", &json!({"name": "Test Stock"})).unwrap();
+    let stocks = s.execute("negative.stocks", &json!({})).unwrap();
+    let named: Vec<_> = stocks.as_array().unwrap().iter().filter(|x| x["name"] == "Test Stock").collect();
+    assert_eq!(named.len(), 1, "{stocks}");
+    assert_eq!(named[0]["values"]["saturation"].as_f64(), Some(-tuned[2]), "{stocks}");
+}
+
+#[test]
+fn an_unknown_film_stock_is_an_error_and_changes_nothing() {
+    let mut s = Session::with_demo();
+    // only a converted negative has a film stock to save
+    assert!(s.execute("negative.saveStock", &json!({"name": "Test Stock"})).is_err());
+    let ids: Vec<crate::PhotoId> = s.visible_cloned().iter().take(3).copied().collect();
+    let all: Vec<u64> = ids.iter().map(|i| i.0).collect();
+    let before: Vec<_> = ids.iter().map(|id| s.develop_of(*id).unwrap()).collect();
+    let presets = s.presets.len();
+    for (c, p) in
+        [("develop.negative", json!({"stock": "Nope 800", "exposure": 1})), ("develop.negativeRoll", json!({"ids": all, "stock": "Nope 800"}))]
+    {
+        let e = s.execute(c, &p).unwrap_err().to_string();
+        assert!(e.contains("Nope 800"), "{c}: {e}");
+    }
+    for (id, d) in ids.iter().zip(&before) {
+        assert_eq!(s.develop_of(*id).unwrap(), *d, "photo {}", id.0);
+    }
+    assert_eq!(s.presets.len(), presets);
 }

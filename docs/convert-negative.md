@@ -39,6 +39,12 @@ paste or sync to the rest: they convert with that frame's measurement, preset, p
 lab scans a roll. A copy states the whole conversion: copied from a photo that isn't a negative, it
 switches the conversion off; copied without picks, it clears the photo's own.
 
+**Film stocks**: once a roll's print sliders (Exposure, Contrast, Saturation, Temp, Tint) are right,
+**Save as Film Stock…** beside the **Film stock** menu saves them under a name, such as the stock the
+roll was shot on. For the next roll of that stock, pick it in the menu: every selected frame takes its sliders,
+and **Convert** passes it so every frame of the roll does. A film stock is a user preset in the **Film
+Stocks** group that stores only those five sliders, so it can also be applied from the Presets list.
+
 ### Sliders
 
 | Control | Range | Default | Panel |
@@ -81,8 +87,10 @@ are their makers' trademarks and only say which stock a recipe takes after.
 | `photo.convertNegative` | Photo ▸ Convert Negative: switches the conversion on (measuring it if it has no measurement) and opens the panel. No photo selected: an error. |
 | `develop.negative` | Switches the conversion on or off and sets its choices; see the parameters below. Returns the conversion, with `presetName` and, when it measured, the `border` used (%). |
 | `develop.negativePick` | `{x, y, target?}`: the film base (`target: "base"`, the default) or the gray point (`"gray"`) from the scan at a normalized point (outside 0 … 1: the nearest edge). Switches the conversion on and to Advanced, and measures it first if it has no measurement. |
-| `develop.negativeRoll` | `{ids?, process?, …}` plus the `develop.negative` choices: converts every selected frame (or `ids`) in one undo step with the active photo's conversion settings. `process` is `roll` (the default: one film base and colour for the roll, each frame's own density range), `roll_fixed` (one measurement for every frame) or `frame` (each frame measured alone). Picked film base and gray points are cleared on every frame, the active one included, because each frame is measured again. Returns `{changed, process, frames: [{id, measuredBase}]}`. |
+| `develop.negativeRoll` | `{ids?, process?, …}` plus the `develop.negative` choices: converts every selected frame (or `ids`) in one undo step with the active photo's conversion settings. `process` is `roll` (the default: one film base and colour for the roll, each frame's own density range), `roll_fixed` (one measurement for every frame) or `frame` (each frame measured alone). A film base picked on the active photo goes to every frame on the same film; picked gray points are cleared on every frame, because they belong to one scene. `exposure`, `saturation`, `contrast`, `temp` and `tint` set those sliders on every frame of the roll, and `stock` sets them from a saved film stock (a slider given in the same call wins). Returns `{changed, process, frames: [{id, measuredBase, baseFrom, film}]}`. |
 | `develop.negativeMatch` | `{ids?}`: Match Frames. Each selected frame takes the active photo's conversion settings, is measured on its own, then gets the Exposure, Temp and Tint that give it the active photo's overall brightness and colour, in one undo step. Returns `{changed, frames: [{id, exposure, temp, tint, limited}]}`; `limited` means a slider reached its end and the match is partial. |
+| `negative.saveStock` | `{name}`: saves the active converted negative's Exposure, Contrast, Saturation, Temp and Tint as a film stock, a user preset in the **Film Stocks** group that stores only those five sliders. Saving a name again replaces that stock's values. Returns `{id, name, values}`. Not a converted negative: an error. |
+| `negative.stocks` | Lists the saved film stocks: `[{id, name, values: {exposure, contrast, saturation, temp, tint}}]`. |
 | `develop.set` | The sliders above, by id. |
 
 `develop.negative` parameters (each optional; an unknown name or a wrong type is an error, and then
@@ -93,12 +101,16 @@ nothing changes):
 | `on` | bool | `true` | Switches the conversion on (`false`: off, still applying the other choices) |
 | `advanced` | bool | unchanged | The Advanced panel |
 | `preset` | string | unchanged | A film preset, any spelling (`portra400`, `Portra 400`, `PORTRA_400`) |
-| `tone` | string | unchanged | `lab_standard`, `lab_soft`, `lab_hard`, `lab_highlight_soft`, `lab_highlight_hard`, `lab_shadow_soft`, `lab_shadow_hard`, `linear`, `linear_deep`, `linear_flat`, `cinematic`, `cinematic_flat`, `cinematic_rich`, `paper` (an optical print on colour paper; the Standard preset's tone); `""` = the preset's |
+| `tone` | string | unchanged | `lab_standard`, `lab_soft`, `lab_hard`, `lab_highlight_soft`, `lab_highlight_hard`, `lab_shadow_soft`, `lab_shadow_hard`, `linear`, `linear_deep`, `linear_flat`, `cinematic`, `cinematic_flat`, `cinematic_rich`, `paper` (an optical print on colour paper: exposed from the centre-weighted mean density of the frame, drawn part of the way to the roll's on a roll, with one contrast (paper grade) for the whole roll, with no clip before the paper's curve, so highlights roll into paper white and black is the paper's own; the Standard preset's tone); `""` = the preset's |
 | `look` | string | unchanged | `neutral`, `lab_warm`, `lab_cool`, `print`, `clean`, `scan_crisp`, `scan_open`; `""` = the preset's. The two scan looks also set the tone profile when `tone` is `""` |
+| `paper` | string | unchanged | `glossy`, `lustre`: the paper the `paper` tone prints on; lustre has softer blacks. `""` = glossy |
 | `wb` | string | unchanged | `as_is`, `warm`, `cool`, `tungsten_film`; `""` = As Shot |
 | `measure` | bool | `false` | Measure the scan again (also while off) |
 | `border` | number | 15 | % of each edge the measurement leaves out, 0 … 45 |
 | `clearBase`, `clearGray` | bool | `false` | Forget the picked film base or gray point |
+| `exposure` | number | unchanged | The Exposure slider, −5 … 5 stops |
+| `contrast`, `saturation`, `temp`, `tint` | number | unchanged | Those sliders, −50 … 50 |
+| `stock` | string | none | A saved film stock (`negative.stocks`): its Exposure, Contrast, Saturation, Temp and Tint; a slider given in the same call wins. An unknown name is an error |
 
 Switching on measures the scan when it has no measurement yet.
 

@@ -95,7 +95,28 @@ pub struct Measurement {
     pub balance_mean: [f32; 3],
     /// The base came from unexposed film in the border strip, not from the image.
     pub base_from_border: bool,
+    /// Where a printer meters the frame: the centre-weighted mean density, as a scan value per
+    /// channel ([`Samples::key`]); on a roll, drawn part of the way to the roll's. The print
+    /// ([`crate::Tone::Paper`]) places it at a mid-tone. `None` when not measured.
+    pub key: Option<[f32; 3]>,
+    /// The key a frame is judged a dark scene against, and the print's contrast (its paper grade)
+    /// is chosen for, as a scan value per channel: on a roll one between the roll's key and the
+    /// frame's own. `None` for a frame measured alone: its own key.
+    pub grade: Option<[f32; 3]>,
+    /// The picture's own deep shadows, per channel: the scan value [`SHADOW_SHARE`] of the
+    /// picture is thinner than. The print takes them into the paper's black, as a printer sets
+    /// the exposure time so the darkest detail prints black. `None` when not measured.
+    pub shadow: Option<[f32; 3]>,
+    /// The scan value, per channel, that prints as bright as the key is meant to: on a roll, the
+    /// key moved by how much denser or thinner the frame is than the frames showing the same
+    /// scene, so near-identical pictures print alike however each was exposed. `None`: the key.
+    pub placed: Option<[f32; 3]>,
+    /// The frame's thin and dense ends for the second print ([`crate::second`]), on a roll only.
+    pub ends: Option<crate::second::Ends>,
 }
+
+/// The share of the picture the print takes into the paper's black.
+pub const SHADOW_SHARE: f32 = 0.02;
 
 impl Measurement {
     /// The levels of this measurement for linear samples; with a `base` picked from the border,
@@ -115,7 +136,18 @@ impl Measurement {
 pub struct Samples {
     pub inner: Vec<[f32; 3]>,
     pub ring_base: Option<[f32; 3]>,
+    /// The frame's mean density, weighted toward its centre (a Gaussian of 0.3 of the width and
+    /// height around the middle), as a scan value per channel: what a printer's meter reads, the
+    /// subject more than the corners.
+    pub key: Option<[f32; 3]>,
+    /// The picture in miniature: the mean density (log2, per channel) of each cell of a [`LAYOUT`]
+    /// grid, row by row. Frames of one scene have alike layouts however they were
+    /// exposed. Empty when not measured.
+    pub layout: Vec<[f32; 3]>,
 }
+
+/// Columns and rows of [`Samples::layout`].
+pub const LAYOUT: (usize, usize) = (12, 8);
 
 /// Reads the samples of a `w × h` scan of linear samples (row-major, 0..1 per channel).
 pub fn sample(pixels: &[[f32; 3]], w: usize, h: usize, o: &MeasureOptions) -> Result<Samples, String> {
@@ -131,13 +163,32 @@ pub fn sample(pixels: &[[f32; 3]], w: usize, h: usize, o: &MeasureOptions) -> Re
     let area = (x1 - x0).saturating_mul(y1 - y0);
     let step = (libm::ceil(libm::sqrt(area as f64 / o.max_samples.max(1) as f64)) as usize).max(1);
     let mut inner = Vec::with_capacity(area / (step * step) + 1);
+    let (cx, cy, sx, sy) = (w as f32 * 0.5, h as f32 * 0.5, w as f32 * 0.3, h as f32 * 0.3);
+    let (mut wsum, mut lsum) = (0.0f64, [0.0f64; 3]);
+    let mut cells = vec![(0.0f32, [0.0f32; 3]); LAYOUT.0 * LAYOUT.1];
     for y in (y0..y1).step_by(step) {
         for x in (x0..x1).step_by(step) {
             if let Some(p) = pixels.get(y * w + x) {
-                inner.push(p.map(|v| if v.is_finite() { v.clamp(0.0, 1.0) } else { 0.0 }));
+                let p = p.map(|v| if v.is_finite() { v.clamp(0.0, 1.0) } else { 0.0 });
+                let (dx, dy) = ((x as f32 - cx) / sx, (y as f32 - cy) / sy);
+                let wt = f64::from(libm::expf(-(dx * dx + dy * dy)));
+                wsum += wt;
+                let density = p.map(|v| -libm::log2f(v.max(crate::film::MIN_TRANSMITTANCE)));
+                for (acc, d) in lsum.iter_mut().zip(density) {
+                    *acc -= wt * f64::from(d);
+                }
+                let cell = (y - y0) * LAYOUT.1 / (y1 - y0) * LAYOUT.0 + (x - x0) * LAYOUT.0 / (x1 - x0);
+                if let Some((n, sum)) = cells.get_mut(cell) {
+                    *n += 1.0;
+                    for (acc, d) in sum.iter_mut().zip(density) {
+                        *acc += d;
+                    }
+                }
+                inner.push(p);
             }
         }
     }
+    let key = (wsum > 0.0).then(|| lsum.map(|l| libm::exp2f((l / wsum) as f32)));
     if inner.is_empty() {
         return Err("no pixels to measure".into());
     }
@@ -151,7 +202,9 @@ pub fn sample(pixels: &[[f32; 3]], w: usize, h: usize, o: &MeasureOptions) -> Re
     } else {
         None
     };
-    Ok(Samples { inner, ring_base })
+    // a scan too small to fill the grid has no layout
+    let layout = if cells.iter().all(|(n, _)| *n > 0.0) { cells.iter().map(|(n, sum)| sum.map(|d| d / n)).collect() } else { Vec::new() };
+    Ok(Samples { inner, ring_base, key, layout })
 }
 
 /// Unexposed film (the rebate) in the strip outside `inner` (x0, x1, y0, y1), looked for block
@@ -317,6 +370,41 @@ fn rebate_base(pixels: &[[f32; 3]], w: usize, h: usize, inner: (usize, usize, us
     (sum(&base) >= sum(&bright) * 0.8).then_some(base)
 }
 
+/// The share of the picture whose density tells whether it holds a small lamp.
+const LAMP_SHARE: f32 = 0.0003;
+/// How far (stops of density, mean of the channels) the densest [`LAMP_SHARE`] may lie past the
+/// white point before it counts as a lamp: a picture of cloth and walls stays under it.
+const LAMP_FROM: f32 = 0.3;
+/// The most density past [`LAMP_FROM`] that counts, in stops.
+const LAMP_MOST: f32 = 1.0;
+/// How far the white point moves toward a lamp, per stop of density counted. Tuned like the
+/// print's constants ([`crate::print`]).
+const LAMP_ROOM: f32 = 0.5;
+
+/// How much denser (stops, mean of the channels) the white point of the frame `px`, measured alone
+/// as `own`, should lie to leave room for a small lamp in the picture; 0 without one. A chandelier
+/// or a street light covers less of the frame than the white clip leaves out, so the levels ignore
+/// it and take the next brightest thing, white clothes or a lit wall, to paper white; a print
+/// holds those below the lamp.
+pub(crate) fn lamp_room(px: &[[f32; 3]], own: &Measurement) -> f32 {
+    let Some(densest) = quantiles(px, LAMP_SHARE) else { return 0.0 };
+    let l = |v: f32| libm::log2f(v.max(crate::film::MIN_TRANSMITTANCE));
+    let past = (0..3).map(|c| l(own.white[c]) - l(densest[c])).sum::<f32>() / 3.0;
+    if past.is_finite() { LAMP_ROOM * (past - LAMP_FROM).clamp(0.0, LAMP_MOST) } else { 0.0 }
+}
+
+/// `white` moved `room` stops denser ([`lamp_room`]), every channel's range growing by the same
+/// share, so the picture's colours stay.
+pub(crate) fn raise_white(black: [f32; 3], white: [f32; 3], room: f32) -> [f32; 3] {
+    let l = |v: f32| libm::log2f(v.max(crate::film::MIN_TRANSMITTANCE));
+    let span = [0, 1, 2].map(|c| l(black[c]) - l(white[c]));
+    let mean = (span[0] + span[1] + span[2]) / 3.0;
+    if !(mean > 0.0 && room > 0.0) {
+        return white;
+    }
+    [0, 1, 2].map(|c| libm::exp2f(l(white[c]) - room / mean * span[c]).max(crate::film::MIN_TRANSMITTANCE))
+}
+
 /// Per-channel quantile `q` of linear samples (binned on their sRGB encoding, which spreads the
 /// dense end over many more bins than a linear scale would).
 fn quantiles(samples: &[[f32; 3]], q: f32) -> Option<[f32; 3]> {
@@ -359,7 +447,19 @@ pub fn measure_samples(s: &Samples, base: Option<[f32; 3]>, o: &MeasureOptions) 
     }
     let median = quantiles(px, 0.5).ok_or("empty histogram")?;
     let mean = log_mean(px);
-    let mut m = Measurement { base, black, white, balance: [1.0; 3], balance_mean: [1.0; 3], base_from_border: from_border };
+    let mut m = Measurement {
+        base,
+        black,
+        white,
+        balance: [1.0; 3],
+        balance_mean: [1.0; 3],
+        base_from_border: from_border,
+        key: s.key,
+        grade: None,
+        shadow: quantiles(px, 1.0 - SHADOW_SHARE),
+        placed: None,
+        ends: None,
+    };
     for ch in 0..3 {
         if m.white[ch] >= m.black[ch] {
             return Err("the scan has no tonal range between black and white (a flat image, or the border leaves too little)".into());
@@ -438,6 +538,19 @@ const GREY_TOLERANCE: f32 = 0.15;
 /// On the spectral model this keeps the chart's greys within 2 ΔE of grey on average where half
 /// the frame is one colour, against 25 for the median (`report_grey_pixel_balance`).
 pub(crate) fn grey_balance(m: &Measurement, px: &[[f32; 3]]) -> Option<[f32; 3]> {
+    greys(m, px).map(|g| g.balance)
+}
+
+/// The near-grey samples [`grey_balance`] balances on.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Greys {
+    pub balance: [f32; 3],
+    /// Their share of all the samples.
+    pub share: f32,
+}
+
+/// [`grey_balance`], with the samples it rests on.
+pub(crate) fn greys(m: &Measurement, px: &[[f32; 3]]) -> Option<Greys> {
     let a = m.analysis(None)?;
     let step = (px.len() / 200_000).max(1);
     let total = px.len().div_ceil(step);
@@ -465,7 +578,7 @@ pub(crate) fn grey_balance(m: &Measurement, px: &[[f32; 3]]) -> Option<[f32; 3]>
             break;
         }
         b = neutral_balance(m, log_sum.map(|v| libm::exp2f((v / n as f64) as f32)));
-        balance = Some(b);
+        balance = Some(Greys { balance: b, share: n as f32 / total as f32 });
     }
     balance
 }

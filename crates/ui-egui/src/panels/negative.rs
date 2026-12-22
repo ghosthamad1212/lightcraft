@@ -5,8 +5,8 @@
 //! workflow only, every control, word and colour is ours. From the top:
 //!
 //! - the scan as it is, with the crop and the measured area drawn on it;
-//! - Convert: sample the film border (the `negBase` selector), the film and its look, the edge
-//!   margin, and one button for the frame or the selected roll (`develop.negative`,
+//! - Convert: sample the film border (the `negBase` selector), the film and its look, a saved
+//!   film stock (its print sliders), the edge margin, and one button for the frame or the selected roll (`develop.negative`,
 //!   `develop.negativeRoll`); once converted, the button shows the negative again;
 //! - Basic: tone profile, exposure, brightness, contrast, the tone sliders, temperature and tint;
 //! - a bar of Copy, Paste, Sync (the roll), Match (exposure) and Reset;
@@ -19,6 +19,7 @@
 
 use egui::{Color32, Sense, vec2};
 use lightcraft_catalog::PhotoId;
+use lightcraft_engine::cmd::FILM_STOCKS;
 use lightcraft_pipeline::negative::film::PRESETS;
 use serde_json::{Value, json};
 
@@ -356,6 +357,112 @@ fn convert(app: &mut LightcraftApp, ui: &egui::Ui, frames: usize, p: Value) {
         }
         Err(e) => app.toast(ui.ctx(), e),
     }
+}
+
+/// The film stock picked in the panel (a saved Film Stocks preset's name; "" for none), kept for
+/// the panel's lifetime: Convert passes it as `stock`.
+fn stock_key() -> egui::Id {
+    egui::Id::unique("negative-stock")
+}
+
+/// The name typed for Save as Film Stock while its row is open (`None`: closed).
+fn stock_draft_key() -> egui::Id {
+    egui::Id::unique("negative-stock-draft")
+}
+
+/// The picked film stock, `None` when there is none or it is no longer saved.
+fn stock_of(app: &LightcraftApp, ui: &egui::Ui) -> Option<String> {
+    let name = ui.ctx().data(|d| d.get_temp::<String>(stock_key()))?;
+    app.session.presets.iter().any(|p| p.group == FILM_STOCKS && p.name == name).then_some(name)
+}
+
+/// The film stock row: a dropdown of None and the saved film stocks (picking one sets the selected
+/// frames' print sliders to the stock's with `preset.apply`, and Convert passes it), and, once
+/// the scan is converted, Save as Film Stock with a name field (`negative.saveStock`).
+fn stock_row(app: &mut LightcraftApp, ui: &mut egui::Ui, n: &lightcraft_develop::Negative, frames: usize) {
+    let stocks: Vec<(String, String)> =
+        app.session.presets.iter().filter(|p| p.group == FILM_STOCKS).map(|p| (p.id.clone(), p.name.clone())).collect();
+    let current = stock_of(app, ui);
+    let at = current.as_ref().and_then(|c| stocks.iter().position(|(_, name)| name == c)).map_or(0, |i| i + 1);
+    let mut items: Vec<(usize, &str, &str)> = vec![(0, "None", "none")];
+    items.extend(stocks.iter().enumerate().map(|(i, (id, name))| (i + 1, name.as_str(), id.as_str())));
+    let mut draft = ui.ctx().data(|d| d.get_temp::<Option<String>>(stock_draft_key())).flatten();
+    let shown = current.as_deref().unwrap_or(crate::i18n::tr("None")).to_string();
+    let r = flat_dropdown(ui, "negative-stock", "Film stock", &shown);
+    let mut chosen = None;
+    egui::Popup::menu(&r).show(|ui| {
+        for (i, name, key) in &items {
+            let name = if *i == 0 { crate::i18n::tr(name) } else { name };
+            let item = ui.selectable_label(at == *i, name);
+            register(ui, format!("negative-stock:{key}"), item.rect);
+            if item.clicked() {
+                chosen = Some(*i);
+            }
+        }
+    });
+    r.on_hover_text(crate::i18n::tr("Saved print sliders (Exposure, Contrast, Saturation, Temp, Tint) for a film stock"));
+    if let Some(i) = chosen {
+        let stock = i.checked_sub(1).and_then(|i| stocks.get(i)).cloned();
+        ui.ctx().data_mut(|d| d.insert_temp(stock_key(), stock.as_ref().map(|(_, name)| name.clone()).unwrap_or_default()));
+        // picked again too: the sliders may have moved since. Every selected frame takes the
+        // stock's sliders in one undo step (a saved stock is a preset of only those).
+        if let Some((id, name)) = stock {
+            match app.run("preset.apply", json!({"id": id})) {
+                Ok(_) if frames > 1 => app.toast(
+                    ui.ctx(),
+                    crate::i18n::tr("Applied film stock {name} to {n} frames").replace("{name}", &name).replace("{n}", &frames.to_string()),
+                ),
+                Ok(_) => {}
+                Err(e) => app.toast(ui.ctx(), e),
+            }
+        }
+    }
+    if !n.enabled {
+        ui.ctx().data_mut(|d| d.insert_temp(stock_draft_key(), None::<String>));
+        return;
+    }
+    padded(ui, |ui| {
+        if draft.is_none() && step_button(ui, "negative-saveStock", "Save as Film Stock…", false, true) {
+            draft = Some(current.clone().unwrap_or_default());
+            ui.ctx().data_mut(|d| d.insert_temp(egui::Id::unique("negative-stock-focus"), true));
+        }
+        let Some(text) = draft.as_mut() else { return };
+        let mut close = false;
+        ui.horizontal(|ui| {
+            let field = crate::text_field::TextField::singleline("field:negativeStockName", text)
+                .label(crate::i18n::tr("Film stock name"))
+                .hint(crate::i18n::tr("Film stock name"))
+                .width(120.0)
+                .select_on_focus(true)
+                .show(ui);
+            if ui.ctx().data_mut(|d| d.remove_temp::<bool>(egui::Id::unique("negative-stock-focus"))).unwrap_or(false) {
+                crate::text_field::focus_id(ui.ctx(), field.response.id);
+            }
+            let name = text.trim().to_string();
+            let save =
+                flat_button(ui, "negative-saveStockConfirm", "Save", 0.0, false, true) || field.ending == Some(crate::text_field::Ending::Return);
+            let cancel = flat_button(ui, "negative-saveStockCancel", "Cancel", 0.0, false, true) || field.cancelled();
+            if save && !name.is_empty() {
+                match app.run("negative.saveStock", json!({"name": name})) {
+                    Ok(r) => {
+                        let saved = r["name"].as_str().unwrap_or(&name).to_string();
+                        app.toast(ui.ctx(), crate::i18n::tr("Saved film stock {name}").replace("{name}", &saved));
+                        ui.ctx().data_mut(|d| d.insert_temp(stock_key(), saved));
+                        close = true;
+                    }
+                    Err(e) => app.toast(ui.ctx(), e),
+                }
+            } else if save {
+                app.toast(ui.ctx(), crate::i18n::tr("Name the film stock first"));
+            } else {
+                close = cancel;
+            }
+        });
+        if close {
+            draft = None;
+        }
+    });
+    ui.ctx().data_mut(|d| d.insert_temp(stock_draft_key(), draft));
 }
 
 /// A flat, square button with a small spaced capital label, `width` wide (`button:{widget}`;
@@ -698,6 +805,7 @@ pub fn show(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) {
     if n.enabled {
         look_picker(app, ui, &n, preset.look.name());
     }
+    stock_row(app, ui, &n, roll.len());
     border_slider(ui);
     ui.add_space(6.0);
     let pending = roll.iter().any(|x| app.session.develop_of(*x).is_none_or(|d| !d.negative.enabled || d.negative.measured.is_none()));
@@ -709,7 +817,11 @@ pub fn show(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) {
                 crate::i18n::tr("Convert {n} Negatives").replace("{n}", &roll.len().to_string())
             };
             if step_button(ui, "negative-convert", &label, false, true) {
-                convert(app, ui, roll.len(), json!({"on": true, "advanced": true, "border": border}));
+                let mut p = json!({"on": true, "advanced": true, "border": border});
+                if let Some(stock) = stock_of(app, ui) {
+                    p["stock"] = json!(stock);
+                }
+                convert(app, ui, roll.len(), p);
             }
         } else if step_button(ui, "negative-revert", "Show the Negative", false, true) {
             put_selector_away(app);

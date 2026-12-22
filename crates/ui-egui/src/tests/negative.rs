@@ -210,3 +210,30 @@ fn film_only_widens_a_narrow_film_panel() {
     assert!(h.app.ui.settings.film_only);
     assert!(h.app.ui.right_width >= crate::film_mode::PANEL_WIDTH, "{before} -> {}", h.app.ui.right_width);
 }
+
+/// Save as Film Stock saves the frame's print sliders under the typed name, and picking that stock
+/// in the Film stock menu puts them back on a frame whose sliders moved since.
+#[test]
+fn a_film_stock_is_saved_and_picked_from_the_panel() {
+    let mut h = demo();
+    h.request("ui.menu.invoke", json!({"command": "photo.convertNegative"}), T);
+    h.settle(SETTLE);
+    let tuned = json!({"command": "develop.negative", "params": {"exposure": 0.6, "temp": 12, "tint": -6}});
+    h.request("engine.execute", tuned, T);
+    let saved = negative(&h);
+    click(&mut h, "button:negative-saveStock");
+    let r = h.request("ui.text", json!({"text": "Roll Stock"}), T);
+    assert_eq!(r["ok"], true, "{r}");
+    h.settle(SETTLE);
+    click(&mut h, "button:negative-saveStockConfirm");
+    let stock = h.app.session.presets.iter().find(|p| p.group == lightcraft_engine::cmd::FILM_STOCKS && p.name == "Roll Stock").cloned();
+    let stock = stock.expect("saved under the typed name");
+    assert!(!h.app.widgets.iter().any(|(w, _)| w == "field:negativeStockName"), "the name row closes once saved");
+
+    h.request("engine.execute", json!({"command": "develop.set", "params": {"control": "negative.exposure", "value": -saved.exposure}}), T);
+    assert_ne!(negative(&h).exposure, saved.exposure);
+    click(&mut h, "button:negative-stock");
+    click(&mut h, &format!("negative-stock:{}", stock.id));
+    let n = negative(&h);
+    assert_eq!((n.exposure, n.temp, n.tint), (saved.exposure, saved.temp, saved.tint), "the stock's sliders are back");
+}
