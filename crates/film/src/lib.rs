@@ -314,7 +314,12 @@ impl Converter {
                 (u[0] + u[1] + u[2]) / 3.0
             };
             let key = p.key.map(metered).unwrap_or(DEFAULT_KEY);
-            let print = print::Print::new(key, p.grade.map(metered), p.shadow.map(metered).unwrap_or(0.0), stops, p.surface)
+            // How much denser the frame's own metering is than its roll's: the key and the grade
+            // are the roll's key drawn KEY_OWN and GRADE_OWN of the way to the frame's own, so
+            // their difference in density says how far the frame's own lies from the roll's.
+            let density = |k: [f32; 3]| -k.iter().map(|v| libm::log2f(v.max(film::MIN_TRANSMITTANCE))).sum::<f32>() / 3.0;
+            let over = p.key.zip(p.grade).map_or(0.0, |(k, g)| (density(k) - density(g)) / (roll::KEY_OWN - roll::GRADE_OWN));
+            let print = print::Print::new_exposed(key, p.grade.map(metered), p.shadow.map(metered).unwrap_or(0.0), stops, p.surface, over)
                 .placed(p.placed.map_or(0.0, |v| metered(v) - key))
                 .lit(if p.monochrome { 0.0 } else { auto[0] - auto[2] });
             // A printer's partial correction toward grey from the frame's own metered colour,
