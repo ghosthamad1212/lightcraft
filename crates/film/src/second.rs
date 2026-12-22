@@ -21,7 +21,7 @@
 //! there allows it.
 
 /// The paper print's share of the mix.
-const FIRST_SHARE: f32 = 0.734;
+const FIRST_SHARE: f32 = 0.8;
 
 /// Where (mean of the channels' cube roots) the paper print is dark enough for the second print to
 /// start fading out, reaching none at black: the second print's blacks are greyer than the paper's,

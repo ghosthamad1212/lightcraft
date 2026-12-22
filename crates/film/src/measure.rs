@@ -407,7 +407,7 @@ pub(crate) fn raise_white(black: [f32; 3], white: [f32; 3], room: f32) -> [f32; 
 
 /// Per-channel quantile `q` of linear samples (binned on their sRGB encoding, which spreads the
 /// dense end over many more bins than a linear scale would).
-pub(crate) fn quantiles(samples: &[[f32; 3]], q: f32) -> Option<[f32; 3]> {
+fn quantiles(samples: &[[f32; 3]], q: f32) -> Option<[f32; 3]> {
     let mut hist = ValueHistogram::new();
     for p in samples {
         hist.push(Encoding::Srgb.encode3(*p));
@@ -545,8 +545,6 @@ pub(crate) fn grey_balance(m: &Measurement, px: &[[f32; 3]]) -> Option<[f32; 3]>
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Greys {
     pub balance: [f32; 3],
-    /// Their mean density, as a scan value per channel.
-    pub at: [f32; 3],
     /// Their share of all the samples.
     pub share: f32,
 }
@@ -579,9 +577,8 @@ pub(crate) fn greys(m: &Measurement, px: &[[f32; 3]]) -> Option<Greys> {
         if n * 50 < total {
             break;
         }
-        let at = log_sum.map(|v| libm::exp2f((v / n as f64) as f32));
-        b = neutral_balance(m, at);
-        balance = Some(Greys { balance: b, at, share: n as f32 / total as f32 });
+        b = neutral_balance(m, log_sum.map(|v| libm::exp2f((v / n as f64) as f32)));
+        balance = Some(Greys { balance: b, share: n as f32 / total as f32 });
     }
     balance
 }
