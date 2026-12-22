@@ -33,6 +33,8 @@
 //! That is outside the clean-room standard (`standards/clean-room.md` §2.3), so this tuning must
 //! not be proposed upstream until a decision there allows it.
 
+/// The most a levelled positive counts below the black point, as a share of the exposure there.
+const BELOW_BLACK: f32 = 0.3;
 /// Density of the paper white.
 const DMIN: f32 = 0.08;
 
@@ -73,6 +75,15 @@ const GREY: f32 = 1.0;
 /// Paper exposure (log10, relative to the curve's centre) the film base must reach at least: the
 /// deepest shadows print near the paper's black, not as a grey.
 const X_BLACK: f32 = 0.55;
+/// Paper exposure (log10) the thinnest film prints at, at least: a print's black is the paper's own,
+/// whatever the frame. [`X_BLACK`] alone does not see to it: the contrast is chosen for the roll's
+/// grade and the frame is placed by its own key, so a thin frame's black point lands short of it by
+/// a different amount on every frame, and its blacks print as a grey.
+const X_DEEPEST: f32 = 0.9;
+/// Levelled density over which the print falls to [`X_DEEPEST`]: from this far above the black point
+/// to this far below it. Film thinner than the black point (the last of the shadows, nearly clear
+/// film) keeps its steps down to there. Narrow, so the shadows above keep their brightness.
+const DEEPEST: (f32, f32) = (0.05, 0.03);
 /// Paper exposure the frame's white point must reach at most: highlights come close to paper
 /// white, in the paper's toe, where lamps keep a little density and so their colour.
 const X_WHITE: f32 = -1.1;
@@ -305,9 +316,9 @@ impl Print {
 
     /// Levelled density (0 at the black point, 1 at the white point, more past it) of a levelled
     /// linear positive `q` (1 = the white point): the inverse of the levels' `(2^(u·stops) − 1) /
-    /// (2^stops − 1)`.
+    /// (2^stops − 1)`. A little below 0 for film thinner than the black point (`q` below 0).
     pub fn density(&self, q: f32) -> f32 {
-        let q = if q.is_finite() { q.max(0.0) } else { 0.0 };
+        let q = if q.is_finite() { q.max(-BELOW_BLACK / self.span) } else { 0.0 };
         libm::log2f(1.0 + q * self.span) / self.stops
     }
 
@@ -325,11 +336,15 @@ impl Print {
         let depth = ((self.key - m) / self.key).clamp(0.0, 1.0);
         let shadow = 1.0 + SHADOW_COLOUR * depth * depth * (m / SHADOW_COLOUR_FLOOR).clamp(0.0, 1.0);
         let colour = self.colour * fade * shadow;
+        // the last stretch to the paper's black, by how far the black point itself falls short of it
+        let short = (X_DEEPEST - (self.x_mid - self.lift + self.contrast * self.key)).max(0.0);
+        let deepest = ((DEEPEST.0 - m) / (DEEPEST.0 + DEEPEST.1)).clamp(0.0, 1.0);
+        let deepen = short * deepest * deepest;
         let u = crosstalk(u, m, ((THIN_KEY - self.key) / THIN_SPAN).clamp(0.0, 1.0), self.warm);
         [0, 1, 2].map(|ch| {
             let d = u[ch];
             let dm = m - self.key;
-            let x = self.x_mid
+            let x = self.x_mid + deepen
                 - self.lift
                 - if dm > 0.0 { self.highlights * libm::powf(dm / self.top, SHOULDER) * self.top } else { self.contrast * dm }
                 - colour * (d - m)
@@ -375,6 +390,22 @@ mod tests {
         let low = Print::new(LOW_KEY, Some(LOW_KEY), 0.0, 3.0, Surface::Glossy).apply(q(LOW_KEY))[1];
         let low_alone = Print::new(LOW_KEY, None, 0.0, 3.0, Surface::Glossy).apply(q(LOW_KEY))[1];
         assert!((low - low_alone).abs() < 1e-4 * low_alone.max(1e-3) + 1e-6, "{low} {low_alone}");
+    }
+
+    #[test]
+    fn every_frame_of_a_roll_reaches_the_papers_black() {
+        let q = |u: f32| (libm::exp2f(u * 3.0) - 1.0) / 7.0;
+        // a frame thinner than its roll's grade, one denser, and one placed below its scene
+        let grade = Some(0.5);
+        let frames = [0.3f32, 0.6].map(|key| Print::new(key, grade, 0.0, 3.0, Surface::Glossy));
+        for p in [frames[0], frames[1], frames[0].placed(-0.1)] {
+            // near the 0.2 % the paper's black reflects, not a grey several times that
+            let black = p.apply([q(-0.05); 3])[1];
+            assert!(black < 0.005, "{black}");
+            // film thinner than the black point still has steps, and tones keep their order
+            let tones: Vec<f32> = (-4..40).map(|i| p.apply([q(i as f32 * 0.01); 3])[1]).collect();
+            assert!(tones.windows(2).all(|t| t[1] > t[0]), "{tones:?}");
+        }
     }
 
     #[test]
