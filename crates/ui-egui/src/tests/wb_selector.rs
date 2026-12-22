@@ -131,4 +131,27 @@ fn wb_selector_samples_the_pixel_under_the_pointer_on_a_warped_photo() {
         "the neutral patch's white balance {neutral:?}, not the coloured one's {coloured:?}: got {:?}",
         (wb.temp, wb.tint)
     );
+
+    // and so do the film converter's selectors
+    for (tool, target) in [("tool.negBase", "base"), ("tool.negGray", "gray")] {
+        let picked = |h: &Headless| {
+            let n = h.app.session.develop_of(id).unwrap_or_default().negative.clone();
+            if target == "base" { n.base } else { n.gray }.expect("a picked colour")
+        };
+        let mut pick = |p: Point| {
+            h.app.session.execute("develop.negativePick", &json!({"x": p.x, "y": p.y, "target": target})).expect("a pick");
+            let c = picked(&h);
+            h.app.session.execute("edit.undo", &json!({})).expect("undo");
+            c
+        };
+        let (under, elsewhere) = (pick(photo), pick(framed));
+        assert_ne!(under, elsewhere, "the patches differ");
+        let r = h.request("engine.execute", json!({"command": tool}), T);
+        assert_eq!(r["ok"], true, "{r}");
+        h.step();
+        let r = h.request("ui.clickWidget", json!({"id": "canvas:image", "fx": fx, "fy": fy}), T);
+        assert_eq!(r["ok"], true, "{r}");
+        h.settle(SETTLE);
+        assert_eq!(picked(&h), under, "{tool} takes the patch under the pointer, not {elsewhere:?}");
+    }
 }
