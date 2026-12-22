@@ -220,8 +220,8 @@ impl Print {
     /// mid-tone. `stops` is the levels' display range. The contrast is the least that takes the black point into the
     /// paper's black and the white point into paper white, within bounds.
     ///
-    /// `grade` is the key the contrast is chosen for: on a roll one between the roll's and the
-    /// frame's own, so the paper grade varies less than the scenes do; `None` for a single frame.
+    /// `grade` is the key that says when the frame is a dark scene, and that the contrast is chosen
+    /// for: on a roll one between the roll's and the frame's own; `None` for a single frame.
     pub fn new(key: f32, grade: Option<f32>, shadow: f32, stops: f32, surface: Surface) -> Self {
         let dmax = surface.dmax();
         let stops = if stops.is_finite() { stops.clamp(1.0, 10.0) } else { crate::DISPLAY_STOPS };
