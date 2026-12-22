@@ -33,6 +33,8 @@
 //! That is outside the clean-room standard (`standards/clean-room.md` §2.3), so this tuning must
 //! not be proposed upstream until a decision there allows it.
 
+use crate::lanes;
+
 /// The most a levelled positive counts below the black point, as a share of the exposure there.
 const BELOW_BLACK: f32 = 0.3;
 /// Density of the paper white.
@@ -187,11 +189,6 @@ fn steepness(dmax: f32) -> f32 {
     4.0 * SLOPE / (dmax - DMIN)
 }
 
-/// Print density at paper exposure `x` (log10, relative to the curve's centre).
-fn paper(x: f32, dmax: f32) -> f32 {
-    DMIN + (dmax - DMIN) / (1.0 + libm::expf(-steepness(dmax) * x))
-}
-
 /// The paper exposure at which the curve gives [`GREY`].
 fn x_grey(dmax: f32) -> f32 {
     let f = (GREY - DMIN) / (dmax - DMIN);
@@ -307,49 +304,67 @@ impl Print {
         Self { filtration: filtration.map(|f| if f.is_finite() { f.clamp(-0.3, 0.3) } else { 0.0 }), ..self }
     }
 
-    /// How far a levelled linear positive's mean density lies below the key: 0 at the key and above,
-    /// 1 at the black point.
-    pub fn depth_below_key(&self, q: [f32; 3]) -> f32 {
-        let m = (self.density(q[0]) + self.density(q[1]) + self.density(q[2])) / 3.0;
+    /// How far a mean levelled density `m` lies below the key: 0 at the key and above, 1 at the
+    /// black point.
+    pub fn depth_below_key(&self, m: f32) -> f32 {
         ((self.key - m) / self.key).clamp(0.0, 1.0)
     }
 
     /// Levelled density (0 at the black point, 1 at the white point, more past it) of a levelled
     /// linear positive `q` (1 = the white point): the inverse of the levels' `(2^(u·stops) − 1) /
     /// (2^stops − 1)`. A little below 0 for film thinner than the black point (`q` below 0).
-    pub fn density(&self, q: f32) -> f32 {
-        let q = if q.is_finite() { q.max(-BELOW_BLACK / self.span) } else { 0.0 };
-        libm::log2f(1.0 + q * self.span) / self.stops
+    pub fn density<const N: usize>(&self, q: &[f32; N]) -> [f32; N] {
+        let light = lanes::map(q, |q| {
+            let q = if q.is_finite() { q.max(-BELOW_BLACK / self.span) } else { 0.0 };
+            1.0 + q * self.span
+        });
+        lanes::map(&lanes::log2f(&light), |l| l / self.stops)
     }
 
-    /// The print of a levelled linear positive (per channel, 1 = the white point, unclipped) as
-    /// linear reflectance, 1 = paper white.
-    pub fn apply(&self, q: [f32; 3]) -> [f32; 3] {
-        let u = [0, 1, 2].map(|ch| self.density(q[ch]) + self.filtration[ch]);
-        let m = (u[0] + u[1] + u[2]) / 3.0;
-        // colour fades into the paper's black and, partly, into its white
-        let high = ((m - self.key) / self.top).clamp(0.0, 1.0);
-        let fade = (m / SHADOW).clamp(0.0, 1.0) * (1.0 - HIGHLIGHT_COLOUR * high);
+    /// The print of levelled densities ([`Print::density`], per channel, unclipped) as linear
+    /// reflectance, 1 = paper white.
+    pub fn apply<const N: usize>(&self, density: &[[f32; N]; 3]) -> [[f32; N]; 3] {
         // the highlight tint, as paper exposure taken off each channel (red, green, blue)
         let (yellow, green) = HIGHLIGHT_TINT;
-        let tint = [yellow / 3.0 - green / 2.0, yellow / 3.0 + green / 2.0, -2.0 * yellow / 3.0].map(|t| t * self.tint * high * high);
-        let depth = ((self.key - m) / self.key).clamp(0.0, 1.0);
-        let shadow = 1.0 + SHADOW_COLOUR * depth * depth * (m / SHADOW_COLOUR_FLOOR).clamp(0.0, 1.0);
-        let colour = self.colour * fade * shadow;
+        let tint = [yellow / 3.0 - green / 2.0, yellow / 3.0 + green / 2.0, -2.0 * yellow / 3.0].map(|t| t * self.tint);
+        let dark = ((THIN_KEY - self.key) / THIN_SPAN).clamp(0.0, 1.0);
         // the last stretch to the paper's black, by how far the black point itself falls short of it
         let short = (X_DEEPEST - (self.x_mid - self.lift + self.contrast * self.key)).max(0.0);
-        let deepest = ((DEEPEST.0 - m) / (DEEPEST.0 + DEEPEST.1)).clamp(0.0, 1.0);
-        let deepen = short * deepest * deepest;
-        let u = crosstalk(u, m, ((THIN_KEY - self.key) / THIN_SPAN).clamp(0.0, 1.0), self.warm);
+        let (mut mean, mut high, mut colour, mut rolled, mut deepen) = ([0.0; N], [0.0; N], [0.0; N], [0.0; N], [0.0; N]);
+        let mut u = [[0.0; N]; 3];
+        for i in 0..N {
+            let d = [0, 1, 2].map(|ch| density[ch][i] + self.filtration[ch]);
+            let m = (d[0] + d[1] + d[2]) / 3.0;
+            // colour fades into the paper's black and, partly, into its white
+            let h = ((m - self.key) / self.top).clamp(0.0, 1.0);
+            let fade = (m / SHADOW).clamp(0.0, 1.0) * (1.0 - HIGHLIGHT_COLOUR * h);
+            let depth = self.depth_below_key(m);
+            let shadow = 1.0 + SHADOW_COLOUR * depth * depth * (m / SHADOW_COLOUR_FLOOR).clamp(0.0, 1.0);
+            (mean[i], high[i], colour[i]) = (m, h, self.colour * fade * shadow);
+            let deepest = ((DEEPEST.0 - m) / (DEEPEST.0 + DEEPEST.1)).clamp(0.0, 1.0);
+            deepen[i] = short * deepest * deepest;
+            // how far up to the white point; 1 below the key, where the shoulder has no part
+            rolled[i] = if m - self.key > 0.0 { (m - self.key) / self.top } else { 1.0 };
+            let c = crosstalk(d, m, dark, self.warm);
+            for ch in 0..3 {
+                u[ch][i] = c[ch];
+            }
+        }
+        let rolled = lanes::powf(&rolled, SHOULDER);
+        let steep = -steepness(self.dmax);
         [0, 1, 2].map(|ch| {
-            let d = u[ch];
-            let dm = m - self.key;
-            let x = self.x_mid + deepen
-                - self.lift
-                - if dm > 0.0 { self.highlights * libm::powf(dm / self.top, SHOULDER) * self.top } else { self.contrast * dm }
-                - colour * (d - m)
-                - tint[ch];
-            libm::powf(10.0, -(paper(x, self.dmax) - DMIN)).clamp(0.0, 1.0)
+            let mut x = [0.0; N];
+            for i in 0..N {
+                let dm = mean[i] - self.key;
+                x[i] = steep
+                    * (self.x_mid + deepen[i]
+                        - self.lift
+                        - if dm > 0.0 { self.highlights * rolled[i] * self.top } else { self.contrast * dm }
+                        - colour[i] * (u[ch][i] - mean[i])
+                        - tint[ch] * high[i] * high[i]);
+            }
+            let above = lanes::map(&lanes::expf(&x), |e| -(DMIN + (self.dmax - DMIN) / (1.0 + e) - DMIN));
+            lanes::map(&lanes::pow_of(10.0, &above), |v| v.clamp(0.0, 1.0))
         })
     }
 }
@@ -357,6 +372,13 @@ impl Print {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    impl Print {
+        /// The print of one levelled linear positive.
+        fn one(&self, q: [f32; 3]) -> [f32; 3] {
+            self.apply(&q.map(|v| self.density(&[v]))).map(|[v]| v)
+        }
+    }
 
     fn lum(v: [f32; 3]) -> f32 {
         v[0] * 0.2126 + v[1] * 0.7152 + v[2] * 0.0722
@@ -366,7 +388,7 @@ mod tests {
     fn the_key_prints_as_a_mid_grey_while_dark_and_light_scenes_keep_their_brightness() {
         let at = |key: f32| {
             let p = Print::new(key, None, 0.0, 3.0, Surface::Glossy);
-            p.apply([(libm::exp2f(key * 3.0) - 1.0) / 7.0; 3])[1]
+            p.one([(libm::exp2f(key * 3.0) - 1.0) / 7.0; 3])[1]
         };
         for key in [0.4f32, 0.5] {
             assert!(at(key) > 0.08 && at(key) < 0.2, "{key}: {}", at(key));
@@ -383,12 +405,12 @@ mod tests {
         let q = |key: f32| [(libm::exp2f(key * 3.0) - 1.0) / 7.0; 3];
         // a light scene's key (below the light-scene limit, so only the meter's part-correction acts)
         let key = 0.5;
-        let alone = Print::new(key, None, 0.0, 3.0, Surface::Glossy).apply(q(key))[1];
-        let on_roll = Print::new(key, Some(key), 0.0, 3.0, Surface::Glossy).apply(q(key))[1];
+        let alone = Print::new(key, None, 0.0, 3.0, Surface::Glossy).one(q(key))[1];
+        let on_roll = Print::new(key, Some(key), 0.0, 3.0, Surface::Glossy).one(q(key))[1];
         assert!(on_roll > 1.1 * alone, "{on_roll} {alone}");
         // a frame at the dark-scene limit is not moved
-        let low = Print::new(LOW_KEY, Some(LOW_KEY), 0.0, 3.0, Surface::Glossy).apply(q(LOW_KEY))[1];
-        let low_alone = Print::new(LOW_KEY, None, 0.0, 3.0, Surface::Glossy).apply(q(LOW_KEY))[1];
+        let low = Print::new(LOW_KEY, Some(LOW_KEY), 0.0, 3.0, Surface::Glossy).one(q(LOW_KEY))[1];
+        let low_alone = Print::new(LOW_KEY, None, 0.0, 3.0, Surface::Glossy).one(q(LOW_KEY))[1];
         assert!((low - low_alone).abs() < 1e-4 * low_alone.max(1e-3) + 1e-6, "{low} {low_alone}");
     }
 
@@ -400,10 +422,10 @@ mod tests {
         let frames = [0.3f32, 0.6].map(|key| Print::new(key, grade, 0.0, 3.0, Surface::Glossy));
         for p in [frames[0], frames[1], frames[0].placed(-0.1)] {
             // near the 0.2 % the paper's black reflects, not a grey several times that
-            let black = p.apply([q(-0.05); 3])[1];
+            let black = p.one([q(-0.05); 3])[1];
             assert!(black < 0.005, "{black}");
             // film thinner than the black point still has steps, and tones keep their order
-            let tones: Vec<f32> = (-4..40).map(|i| p.apply([q(i as f32 * 0.01); 3])[1]).collect();
+            let tones: Vec<f32> = (-4..40).map(|i| p.one([q(i as f32 * 0.01); 3])[1]).collect();
             assert!(tones.windows(2).all(|t| t[1] > t[0]), "{tones:?}");
         }
     }
@@ -413,7 +435,7 @@ mod tests {
         let p = Print::new(0.4, None, 0.0, 3.0, Surface::Glossy);
         let q = |u: f32| (libm::exp2f(u * 3.0) - 1.0) / 7.0;
         let chroma = |u: f32| {
-            let y = p.apply([q(u + 0.01), q(u), q(u - 0.01)]);
+            let y = p.one([q(u + 0.01), q(u), q(u - 0.01)]);
             (y[0] - y[2]) / lum(y)
         };
         // the three layers converge into the paper's black, close to the base
@@ -426,7 +448,7 @@ mod tests {
         let p = Print::new(0.4, None, 0.0, 3.0, Surface::Glossy);
         let q = |u: f32| (libm::exp2f(u * 3.0) - 1.0) / 7.0;
         let chroma = |u: f32| {
-            let y = p.apply([q(u + 0.01), q(u), q(u - 0.01)]);
+            let y = p.one([q(u + 0.01), q(u), q(u - 0.01)]);
             (y[0] - y[2]) / lum(y)
         };
         // relative to their brightness, shadows carry more colour than the key: the paper's shoulder
@@ -438,12 +460,12 @@ mod tests {
     fn on_a_roll_whites_lean_green_yellow_while_the_key_and_a_single_frame_stay_grey() {
         let q = |u: f32| (libm::exp2f(u * 3.0) - 1.0) / 7.0;
         let roll = Print::new(0.4, Some(0.4), 0.0, 3.0, Surface::Glossy);
-        let white = roll.apply([q(0.95); 3]);
+        let white = roll.one([q(0.95); 3]);
         // yellow: blue below red and green; green: green above red
         assert!(white[2] < white[0] && white[1] > white[0], "{white:?}");
-        let key = roll.apply([q(0.4); 3]);
+        let key = roll.one([q(0.4); 3]);
         assert!((key[0] - key[2]).abs() < 1e-6 && (key[0] - key[1]).abs() < 1e-6, "{key:?}");
-        let single = Print::new(0.4, None, 0.0, 3.0, Surface::Glossy).apply([q(0.95); 3]);
+        let single = Print::new(0.4, None, 0.0, 3.0, Surface::Glossy).one([q(0.95); 3]);
         assert!((single[0] - single[2]).abs() < 1e-6 && (single[0] - single[1]).abs() < 1e-6, "{single:?}");
     }
 
@@ -456,18 +478,18 @@ mod tests {
             // a ramp past the white point (lamps, their glow)
             let u = i as f32 / 40.0;
             let q = (libm::exp2f(u * 3.0) - 1.0) / 7.0;
-            let y = p.apply([q; 3]);
+            let y = p.one([q; 3]);
             assert!((y[0] - y[1]).abs() < 1e-6 && (y[1] - y[2]).abs() < 1e-6, "grey");
             assert!(y[1] >= last, "monotonic");
             steps.push(y[1] - last.max(0.0));
             last = y[1];
         }
         // the base prints near the paper's black, but not at 0: paper has a maximum density
-        let black = p.apply([0.0; 3])[1];
+        let black = p.one([0.0; 3])[1];
         assert!(black > 0.0 && black < 0.03, "{black}");
         // past the white point the print still rises (no hard clip) and stays under paper white
-        let at_white = p.apply([1.0; 3])[1];
-        let past = p.apply([3.0; 3])[1];
+        let at_white = p.one([1.0; 3])[1];
+        let past = p.one([3.0; 3])[1];
         assert!(past > at_white && past <= 1.0, "{at_white} {past}");
         // steepest in the mid-tones, flat at both ends
         let mid = steps[10..30].iter().cloned().fold(0.0, f32::max);
@@ -478,11 +500,11 @@ mod tests {
     fn a_thin_frame_on_a_thin_roll_is_not_printed_as_a_night_scene() {
         // a café portrait on a roll shot in dim light: its key is thin, but so is the roll's
         let q = |u: f32| (libm::exp2f(u * 3.0) - 1.0) / 7.0;
-        let alone = Print::new(0.12, None, 0.0, 3.0, Surface::Glossy).apply([q(0.12); 3])[1];
-        let on_roll = Print::new(0.12, Some(0.12), 0.0, 3.0, Surface::Glossy).apply([q(0.12); 3])[1];
+        let alone = Print::new(0.12, None, 0.0, 3.0, Surface::Glossy).one([q(0.12); 3])[1];
+        let on_roll = Print::new(0.12, Some(0.12), 0.0, 3.0, Surface::Glossy).one([q(0.12); 3])[1];
         assert!(on_roll > 2.0 * alone, "{alone} {on_roll}");
         // a night frame on an ordinary roll stays dark
-        let night = Print::new(0.12, Some(0.3), 0.0, 3.0, Surface::Glossy).apply([q(0.12); 3])[1];
+        let night = Print::new(0.12, Some(0.3), 0.0, 3.0, Surface::Glossy).one([q(0.12); 3])[1];
         assert!(night < 0.5 * on_roll, "{night} {on_roll}");
     }
 
@@ -491,10 +513,10 @@ mod tests {
         // a hazy frame: nothing in it is as thin as the base, its darkest 2% at 0.2
         let q = |u: f32| (libm::exp2f(u * 3.0) - 1.0) / 7.0;
         let (plain, anchored) = (Print::new(0.5, None, 0.0, 3.0, Surface::Glossy), Print::new(0.5, None, 0.2, 3.0, Surface::Glossy));
-        let (a, b) = (plain.apply([q(0.2); 3])[1], anchored.apply([q(0.2); 3])[1]);
+        let (a, b) = (plain.one([q(0.2); 3])[1], anchored.one([q(0.2); 3])[1]);
         assert!(b < 0.5 * a, "{a} {b}");
         // the key still prints as the same mid-grey
-        assert!((plain.apply([q(0.5); 3])[1] - anchored.apply([q(0.5); 3])[1]).abs() < 1e-6);
+        assert!((plain.one([q(0.5); 3])[1] - anchored.one([q(0.5); 3])[1]).abs() < 1e-6);
     }
 
     #[test]
@@ -504,7 +526,7 @@ mod tests {
         assert!(thin.contrast > dense.contrast);
         let chroma = |p: &Print, key: f32| {
             let q = |u: f32| (libm::exp2f(u * 3.0) - 1.0) / 7.0;
-            let y = p.apply([q(key + 0.03), q(key), q(key - 0.03)]);
+            let y = p.one([q(key + 0.03), q(key), q(key - 0.03)]);
             (y[0] - y[2]) / lum(y)
         };
         let (a, b) = (chroma(&thin, 0.36), chroma(&dense, 0.4));
@@ -515,18 +537,18 @@ mod tests {
     fn a_thin_frame_under_warm_light_prints_its_warm_tones_more_yellow_and_greys_stay_grey() {
         let q = |u: f32| (libm::exp2f(u * 3.0) - 1.0) / 7.0;
         let warm_tone = |p: &Print| {
-            let y = p.apply([q(0.24), q(0.2), q(0.2)]);
+            let y = p.one([q(0.24), q(0.2), q(0.2)]);
             (y[0] + y[1]) / 2.0 - y[2]
         };
         let thin = Print::new(0.2, None, 0.0, 3.0, Surface::Glossy);
         let (w, n) = (warm_tone(&thin.lit(0.3)), warm_tone(&thin.lit(0.0)));
         assert!(w > 1.01 * n, "{w} {n}");
         // a neutral light, or an ordinary exposure, prints as before
-        assert_eq!(thin.lit(0.05).apply([q(0.24), q(0.2), q(0.2)]), thin.apply([q(0.24), q(0.2), q(0.2)]));
+        assert_eq!(thin.lit(0.05).one([q(0.24), q(0.2), q(0.2)]), thin.one([q(0.24), q(0.2), q(0.2)]));
         let normal = Print::new(0.45, None, 0.0, 3.0, Surface::Glossy);
-        assert_eq!(normal.lit(0.3).apply([q(0.5), q(0.45), q(0.45)]), normal.apply([q(0.5), q(0.45), q(0.45)]));
+        assert_eq!(normal.lit(0.3).one([q(0.5), q(0.45), q(0.45)]), normal.one([q(0.5), q(0.45), q(0.45)]));
         // grey stays grey
-        let g = thin.lit(0.3).apply([q(0.2); 3]);
+        let g = thin.lit(0.3).one([q(0.2); 3]);
         assert!((g[0] - g[2]).abs() < 1e-6 && (g[0] - g[1]).abs() < 1e-6);
     }
 }

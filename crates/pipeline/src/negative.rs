@@ -257,9 +257,12 @@ pub fn apply(img: &mut Rgb32f, s: &DevelopSettings) {
         let mul = |m: &[[f32; 3]; 3], v: [f32; 3]| m.map(|r| r[0] * v[0] + r[1] * v[1] + r[2] * v[2]);
         let w = img.width;
         par_rows(&mut img.data, w, |_, row| {
+            for px in row.iter_mut() {
+                *px = mul(&into, *px).map(unit);
+            }
+            c.convert_row(&tables, row);
             for px in row {
-                let scan = mul(&into, *px).map(unit);
-                *px = mul(&back, c.convert_with(&tables, scan));
+                *px = mul(&back, *px);
             }
         });
     });
