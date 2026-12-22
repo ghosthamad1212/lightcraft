@@ -56,6 +56,10 @@ fn flag(p: &Value, key: &str, c: &str) -> Result<Option<bool>> {
 /// the measurement it sits next to come from the same pixels.
 pub(crate) const SCAN: SourceLevel = SourceLevel::Preview;
 
+/// Scans of a roll read and measured at once: a decoder keeps only part of a machine busy, and each
+/// one running holds a whole raw file in memory.
+const AT_ONCE: usize = 4;
+
 /// The crop's box of photo `id`'s oriented scan (straightening left aside): what is measured.
 fn framed(src: &lightcraft_raster::Rgb32f, d: &DevelopSettings) -> lightcraft_raster::Rgb32f {
     let o = src.oriented(d.orientation);
@@ -563,24 +567,32 @@ pub fn specs() -> Vec<CommandSpec> {
                 template.gray2 = None;
                 // The frames are measured in the camera's channels under one white balance, the roll's:
                 // the camera's automatic balance moves from frame to frame, the film's base does not.
-                // (a source's info is read right after loading it, while it is the one loaded)
                 let mut sources = Vec::with_capacity(ids.len());
                 let mut infos = Vec::with_capacity(ids.len());
-                for id in &ids {
-                    sources.push(s.source_now(*id, SCAN).map_err(|e| bad(c, e))?);
-                    infos.push(s.source_info(*id));
+                for some in ids.chunks(AT_ONCE) {
+                    for (_, loaded) in s.sources_now(some, SCAN) {
+                        let (src, info) = loaded.map_err(|e| bad(c, e))?;
+                        sources.push(src);
+                        infos.push(info);
+                    }
                 }
                 let wb = lightcraft_pipeline::negative::roll_wb(&infos);
-                let mut frames = Vec::with_capacity(ids.len());
-                let mut spaces = Vec::with_capacity(ids.len());
-                for ((id, src), info) in ids.iter().zip(&sources).zip(&infos) {
-                    let space = match wb {
+                let spaces: Vec<Space> = infos
+                    .iter()
+                    .map(|info| match wb {
                         Some(wb) => lightcraft_pipeline::negative::scan_space_balanced(info, wb),
                         None => lightcraft_pipeline::negative::scan_space_of(info),
-                    };
-                    let d = s.develop_of(*id).unwrap_or_default();
-                    frames.push(samples_of(src, &d, &template, space, c)?);
-                    spaces.push(space);
+                    })
+                    .collect();
+                let mut frames = Vec::with_capacity(ids.len());
+                for ((ids, sources), spaces) in ids.chunks(AT_ONCE).zip(sources.chunks(AT_ONCE)).zip(spaces.chunks(AT_ONCE)) {
+                    use rayon::prelude::*;
+                    let edits: Vec<_> = ids.iter().map(|id| s.develop_of(*id).unwrap_or_default()).collect();
+                    let read: Vec<Result<_>> =
+                        sources.par_iter().zip(&edits).zip(spaces).map(|((src, d), space)| samples_of(src, d, &template, *space, c)).collect();
+                    for f in read {
+                        frames.push(f?);
+                    }
                 }
                 let o = lightcraft_pipeline::negative::measure_options(&template);
                 let measured = roll::measure_roll(&frames, process, &o).map_err(|e| bad(c, e))?;
@@ -696,10 +708,17 @@ pub fn specs() -> Vec<CommandSpec> {
                 let template = Negative { base: None, gray: None, gray2: None, measured: None, roll: String::new(), ..rd.negative.clone() };
                 let label = "Match Frames";
                 let (mut ops, mut report) = (Vec::new(), Vec::new());
-                for id in ids {
-                    let Some(d) = s.develop_of(id) else { continue };
+                // (the frames without an edit are left out before their scans are read)
+                let ids: Vec<crate::PhotoId> = ids.into_iter().filter(|id| s.develop_of(*id).is_some()).collect();
+                let mut loaded = Vec::new();
+                for (at, id) in ids.iter().copied().enumerate() {
+                    if at % AT_ONCE == 0 {
+                        loaded = s.sources_now(ids.get(at..ids.len().min(at + AT_ONCE)).unwrap_or_default(), SCAN);
+                        loaded.reverse();
+                    }
+                    let (Some(d), Some((_, read))) = (s.develop_of(id), loaded.pop()) else { continue };
                     let mut d = (*d).clone();
-                    let src = s.source_now(id, SCAN).map_err(|e| bad(c, e))?;
+                    let (src, info) = read.map_err(|e| bad(c, e))?;
                     // Frames converted with their roll share its film base and colour: measuring one
                     // again on its own would lose that, and move it away from the active frame.
                     let rolled = lightcraft_pipeline::negative::enabled(&d)
@@ -710,7 +729,7 @@ pub fn specs() -> Vec<CommandSpec> {
                         Some(m) => Ok((m, d.negative.scan_space, d.negative.roll.clone())),
                         None => {
                             // a new measurement takes the frame's own scan space, as converting it alone would
-                            let space = scan_space(s, id);
+                            let space = lightcraft_pipeline::negative::scan_space_of(&info);
                             samples_of(&src, &d, &template, space, c).and_then(|x| measure_one(&x, &template, c)).map(|m| (m, space, String::new()))
                         }
                     };

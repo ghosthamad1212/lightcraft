@@ -1,7 +1,7 @@
 //! Tone shaping in display (sRGB-encoded) space: the tone profiles, the tone sliders, and the
 //! lab-scanner look of a lifted toe (fade) and a soft shoulder (glow).
 
-use crate::{Params, finite};
+use crate::{Params, finite, lanes};
 
 /// The tone profiles: three families, as lab-style negative conversion software offers them.
 ///
@@ -170,6 +170,28 @@ impl Curve {
             let w = smoothstep((y - 0.3) / 0.4);
             y = s_curve(y, self.k_lo) * (1.0 - w) + s_curve(y, self.k_hi) * w;
         }
+        self.shaped(y)
+    }
+
+    /// [`Curve::apply`] of every lane.
+    pub fn apply_lanes<const N: usize>(&self, x: &[f32; N]) -> [f32; N] {
+        let x = lanes::map(x, |x| finite(x, 0.0).clamp(0.0, 1.0));
+        if self.is_identity() {
+            return x;
+        }
+        let mut y = s_curve_lanes(&x, self.k_lo);
+        if (self.k_lo - self.k_hi).abs() > 1e-6 {
+            for ((y, x), hi) in y.iter_mut().zip(x).zip(s_curve_lanes(&x, self.k_hi)) {
+                let w = smoothstep((x - 0.3) / 0.4);
+                *y = *y * (1.0 - w) + hi * w;
+            }
+        }
+        lanes::map(&y, |y| self.shaped(y))
+    }
+
+    /// The curve past its contrast S: the bumps, the ends, the lift and the ceiling.
+    #[inline(always)]
+    fn shaped(&self, mut y: f32) -> f32 {
         // Bumps centred on the shadows (⅓) and highlights (⅔), zero at both ends.
         y += self.darks * 3.0 * y * (1.0 - y) * (1.0 - y);
         y += self.lights * 3.0 * y * y * (1.0 - y);
@@ -212,6 +234,17 @@ fn s_curve(y: f32, k: f32) -> f32 {
         y + (0.5 - y) * (-k / MAX_STEEPNESS)
     } else {
         y
+    }
+}
+
+/// [`s_curve`] of every lane.
+fn s_curve_lanes<const N: usize>(y: &[f32; N], k: f32) -> [f32; N] {
+    if k > 1e-6 {
+        let half = sigmoid(k * 0.5) - 0.5;
+        let e = lanes::expf(&lanes::map(y, |y| -(k * (y - 0.5))));
+        lanes::map(&e, |e| (0.5 + 0.5 * (1.0 / (1.0 + e) - 0.5) / half).clamp(0.0, 1.0))
+    } else {
+        lanes::map(y, |y| s_curve(y, k))
     }
 }
 

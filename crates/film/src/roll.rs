@@ -12,7 +12,7 @@
 use crate::{
     MeasureOptions, Measurement, Samples,
     film::MIN_TRANSMITTANCE,
-    measure::{grey_balance, greys, lamp_room, measure_samples, neutral_balance, raise_white, typical},
+    measure::{grey_balance, greys, histogram, lamp_room, measure_binned, measure_samples, neutral_balance, raise_white, typical},
 };
 
 /// How a roll's measurement reaches each frame.
@@ -39,12 +39,25 @@ impl Process {
     }
 }
 
+/// `f` of each of `items`, in their order, several at a time where there are threads.
+pub(crate) fn each<A: Sync, B: Send>(items: &[A], f: impl Fn(usize, &A) -> B + Sync + Send) -> Vec<B> {
+    let mut out: Vec<Option<B>> = items.iter().map(|_| None).collect();
+    lightcraft_raster::par_rows(&mut out, 1, |i, slot| {
+        if let (Some(slot), Some(a)) = (slot.first_mut(), items.get(i)) {
+            *slot = Some(f(i, a));
+        }
+    });
+    out.into_iter().flatten().collect()
+}
+
 /// The shared film base of a roll: the per-channel median of the bases found in the frames'
 /// borders, or, with none, of each frame's brightest values.
 fn roll_base(frames: &[Samples], o: &MeasureOptions) -> Result<[f32; 3], String> {
     let from_borders: Vec<[f32; 3]> = frames.iter().filter_map(|f| f.ring_base).collect();
     let bases = if from_borders.is_empty() {
-        frames.iter().map(|f| measure_samples(f, None, &MeasureOptions { neutral: false, ..*o }).map(|m| m.base)).collect::<Result<Vec<_>, _>>()?
+        each(frames, |_, f| measure_samples(f, None, &MeasureOptions { neutral: false, ..*o }).map(|m| m.base))
+            .into_iter()
+            .collect::<Result<Vec<_>, _>>()?
     } else {
         from_borders
     };
@@ -63,7 +76,7 @@ pub fn measure_roll(frames: &[Samples], process: Process, o: &MeasureOptions) ->
         return Err("no frames to measure".into());
     }
     if process == Process::Frame {
-        return frames.iter().map(|f| measure_samples(f, None, o)).collect();
+        return each(frames, |_, f| measure_samples(f, None, o)).into_iter().collect();
     }
     let groups = films(frames);
     let count = groups.iter().copied().max().map_or(1, |g| g + 1);
@@ -248,8 +261,8 @@ fn measure_one_film(frames: &[Samples], process: Process, o: &MeasureOptions) ->
 /// [`measure_roll`] on frames already brought to one scan level, whose film edges read `base`.
 fn measure_scaled(frames: &[Samples], base: [f32; 3], process: Process, o: &MeasureOptions) -> Result<Vec<Measurement>, String> {
     // Each frame measured alone against the shared base, without a balance.
-    let own: Vec<Option<Measurement>> =
-        frames.iter().map(|f| measure_samples(f, Some(base), &MeasureOptions { neutral: false, ..*o }).ok()).collect();
+    let bins = each(frames, |_, f| histogram(&f.inner));
+    let own: Vec<Option<Measurement>> = each(frames, |i, f| measure_binned(f, &bins[i], Some(base), &MeasureOptions { neutral: false, ..*o }).ok());
     let measured: Vec<&Measurement> = own.iter().flatten().collect();
     if measured.is_empty() {
         return Err("no frame of the roll has a tonal range to measure".into());
@@ -299,7 +312,7 @@ fn measure_scaled(frames: &[Samples], base: [f32; 3], process: Process, o: &Meas
     } else if o.neutral {
         // The roll's grey: per channel, the median over frames of each frame's own median and
         // mean, so one frame filled with a single colour cannot pull the whole roll.
-        let per_frame: Vec<([f32; 3], [f32; 3])> = frames.iter().filter_map(typical).collect();
+        let per_frame: Vec<([f32; 3], [f32; 3])> = each(frames, |i, f| typical(f, &bins[i])).into_iter().flatten().collect();
         // Colour and level apart: each frame's typical value as an overall density (its mean
         // over channels) and each channel's offset from it, so frames shot at different
         // exposures do not mix into a false colour.
@@ -331,44 +344,40 @@ fn measure_scaled(frames: &[Samples], base: [f32; 3], process: Process, o: &Meas
     // A frame too flat to measure alone takes the roll's points.
     let slope = slopes(&roll);
     let colour_own = o.neutral && !o.grey_line;
-    let mut out: Vec<Measurement> = own
-        .iter()
-        .zip(frames)
-        .map(|(m, f)| match m {
-            Some(m) => {
-                // with the grey line, the lab's partial exposure correction; otherwise each frame
-                // keeps its own exposure in full
-                let follow = if o.partial_exposure { follow(&roll, m) } else { [1.0; 2] };
-                let black = shift(roll.black, m.black, base, slope, follow);
-                let white = shift(roll.white, m.white, base, slope, follow);
-                let mut out = if colour_own {
-                    // The points keep the frame's own channel relations, the white leaning on the
-                    // roll's where the frame has little grey to tell its light by.
-                    let own = Measurement { black: own_colour(black, m.black, base), white: own_colour(white, m.white, base), ..roll };
-                    let doubt = doubt(greys(&own, &f.inner).map_or(0.0, |g| g.share), POINT_GREYS);
-                    Measurement { white: toward_yellow_blue(own.white, white, WHITE_ROLL_BLUE * doubt, base), ..own }
-                } else {
-                    Measurement { black, white, ..roll }
-                };
-                out.key = blend_key(f.key, roll.key, KEY_OWN);
-                out.grade = blend_key(f.key, roll.key, GRADE_OWN);
-                out.shadow = m.shadow;
-                // Only a frame with a lamp in it moves: the roll's points leave lamps out, so one
-                // chandelier does not darken the frames without it.
-                out.white = raise_white(out.black, out.white, lamp_room(&f.inner, m));
-                // The light is the frame's own: a roll shot under tungsten indoors and sodium lamps
-                // outside needs a different balance per frame, and one shared balance turns the
-                // frames unlike the roll's middle red or green. The film's part (base, the channels'
-                // slopes and points) stays shared; each frame's near-grey colours set its own
-                // balance, the roll's when the frame has too few of them.
-                if colour_own && let Some(b) = grey_balance(&out, &f.inner) {
-                    (out.balance, out.balance_mean) = (b, b);
-                }
-                out
+    let mut out: Vec<Measurement> = each(frames, |i, f| match &own[i] {
+        Some(m) => {
+            // with the grey line, the lab's partial exposure correction; otherwise each frame
+            // keeps its own exposure in full
+            let follow = if o.partial_exposure { follow(&roll, m) } else { [1.0; 2] };
+            let black = shift(roll.black, m.black, base, slope, follow);
+            let white = shift(roll.white, m.white, base, slope, follow);
+            let mut out = if colour_own {
+                // The points keep the frame's own channel relations, the white leaning on the
+                // roll's where the frame has little grey to tell its light by.
+                let own = Measurement { black: own_colour(black, m.black, base), white: own_colour(white, m.white, base), ..roll };
+                let doubt = doubt(greys(&own, &f.inner).map_or(0.0, |g| g.share), POINT_GREYS);
+                Measurement { white: toward_yellow_blue(own.white, white, WHITE_ROLL_BLUE * doubt, base), ..own }
+            } else {
+                Measurement { black, white, ..roll }
+            };
+            out.key = blend_key(f.key, roll.key, KEY_OWN);
+            out.grade = blend_key(f.key, roll.key, GRADE_OWN);
+            out.shadow = m.shadow;
+            // Only a frame with a lamp in it moves: the roll's points leave lamps out, so one
+            // chandelier does not darken the frames without it.
+            out.white = raise_white(out.black, out.white, lamp_room(&bins[i], m));
+            // The light is the frame's own: a roll shot under tungsten indoors and sodium lamps
+            // outside needs a different balance per frame, and one shared balance turns the
+            // frames unlike the roll's middle red or green. The film's part (base, the channels'
+            // slopes and points) stays shared; each frame's near-grey colours set its own
+            // balance, the roll's when the frame has too few of them.
+            if colour_own && let Some(b) = grey_balance(&out, &f.inner) {
+                (out.balance, out.balance_mean) = (b, b);
             }
-            None => roll,
-        })
-        .collect();
+            out
+        }
+        None => roll,
+    });
     steady_scenes(frames, &mut out);
     Ok(out)
 }

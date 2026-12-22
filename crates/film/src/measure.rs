@@ -3,7 +3,10 @@
 //! grey. A host stores the result with the photo's settings, so every render of it (a draft, a
 //! zoomed window, a full-size export) converts with the same numbers.
 
-use crate::{Analysis, Converter, Encoding, Params, Tone, ValueHistogram, color};
+use crate::{
+    Analysis, Converter, Encoding, Params, Tone, ValueHistogram, color,
+    lanes::{self, LANES},
+};
 
 /// How the black and white points are found.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -167,24 +170,39 @@ pub fn sample(pixels: &[[f32; 3]], w: usize, h: usize, o: &MeasureOptions) -> Re
     let (mut wsum, mut lsum) = (0.0f64, [0.0f64; 3]);
     let mut cells = vec![(0.0f32, [0.0f32; 3]); LAYOUT.0 * LAYOUT.1];
     for y in (y0..y1).step_by(step) {
-        for x in (x0..x1).step_by(step) {
-            if let Some(p) = pixels.get(y * w + x) {
-                let p = p.map(|v| if v.is_finite() { v.clamp(0.0, 1.0) } else { 0.0 });
-                let (dx, dy) = ((x as f32 - cx) / sx, (y as f32 - cy) / sy);
-                let wt = f64::from(libm::expf(-(dx * dx + dy * dy)));
+        let row = pixels.get(y * w..(y + 1) * w).unwrap_or_default();
+        let dy = (y as f32 - cy) / sy;
+        let mut from = x0;
+        while from < x1 {
+            let xs: [usize; LANES] = core::array::from_fn(|i| from + i * step);
+            from += LANES * step;
+            let start = inner.len();
+            inner.extend(
+                xs.iter()
+                    .take_while(|x| **x < x1)
+                    .filter_map(|x| row.get(*x))
+                    .map(|p| p.map(|v| if v.is_finite() { v.clamp(0.0, 1.0) } else { 0.0 })),
+            );
+            let run = inner.get(start..).unwrap_or_default();
+            let away = xs.map(|x| {
+                let dx = (x as f32 - cx) / sx;
+                -(dx * dx + dy * dy)
+            });
+            let weight = lanes::expf(&away);
+            let density = log2_floored(run).map(|l| l.map(|v| -v));
+            for (i, x) in xs.iter().enumerate().take(run.len()) {
+                let wt = f64::from(weight[i]);
                 wsum += wt;
-                let density = p.map(|v| -libm::log2f(v.max(crate::film::MIN_TRANSMITTANCE)));
-                for (acc, d) in lsum.iter_mut().zip(density) {
-                    *acc -= wt * f64::from(d);
+                for (acc, d) in lsum.iter_mut().zip(&density) {
+                    *acc -= wt * f64::from(d[i]);
                 }
                 let cell = (y - y0) * LAYOUT.1 / (y1 - y0) * LAYOUT.0 + (x - x0) * LAYOUT.0 / (x1 - x0);
                 if let Some((n, sum)) = cells.get_mut(cell) {
                     *n += 1.0;
-                    for (acc, d) in sum.iter_mut().zip(density) {
-                        *acc += d;
+                    for (acc, d) in sum.iter_mut().zip(&density) {
+                        *acc += d[i];
                     }
                 }
-                inner.push(p);
             }
         }
     }
@@ -193,7 +211,7 @@ pub fn sample(pixels: &[[f32; 3]], w: usize, h: usize, o: &MeasureOptions) -> Re
         return Err("no pixels to measure".into());
     }
     let ring_base = if o.base_from_border && border > 0.0 {
-        let bright = quantiles(&inner, 1.0 - o.base_clip.clamp(0.0, 0.5)).ok_or("empty histogram")?;
+        let bright = quantiles(&histogram(&inner), 1.0 - o.base_clip.clamp(0.0, 0.5)).ok_or("empty histogram")?;
         // The rebate lies at the outer edge: search at most the outer tenth, so a wide buffer
         // does not bring picture into the search.
         let edge = border.min(REBATE_DEPTH);
@@ -381,12 +399,12 @@ const LAMP_MOST: f32 = 1.0;
 /// print's constants ([`crate::print`]).
 const LAMP_ROOM: f32 = 0.5;
 
-/// How much denser (stops, mean of the channels) the white point of the frame `px`, measured alone
+/// How much denser (stops, mean of the channels) the white point of the frame binned in `px`, measured alone
 /// as `own`, should lie to leave room for a small lamp in the picture; 0 without one. A chandelier
 /// or a street light covers less of the frame than the white clip leaves out, so the levels ignore
 /// it and take the next brightest thing, white clothes or a lit wall, to paper white; a print
 /// holds those below the lamp.
-pub(crate) fn lamp_room(px: &[[f32; 3]], own: &Measurement) -> f32 {
+pub(crate) fn lamp_room(px: &ValueHistogram, own: &Measurement) -> f32 {
     let Some(densest) = quantiles(px, LAMP_SHARE) else { return 0.0 };
     let l = |v: f32| libm::log2f(v.max(crate::film::MIN_TRANSMITTANCE));
     let past = (0..3).map(|c| l(own.white[c]) - l(densest[c])).sum::<f32>() / 3.0;
@@ -405,13 +423,38 @@ pub(crate) fn raise_white(black: [f32; 3], white: [f32; 3], room: f32) -> [f32; 
     [0, 1, 2].map(|c| libm::exp2f(l(white[c]) - room / mean * span[c]).max(crate::film::MIN_TRANSMITTANCE))
 }
 
-/// Per-channel quantile `q` of linear samples (binned on their sRGB encoding, which spreads the
-/// dense end over many more bins than a linear scale would).
-fn quantiles(samples: &[[f32; 3]], q: f32) -> Option<[f32; 3]> {
-    let mut hist = ValueHistogram::new();
-    for p in samples {
-        hist.push(Encoding::Srgb.encode3(*p));
+/// log2 of up to [`LANES`] samples per channel, no less than the thinnest transmittance; the lanes
+/// past the end of `run` hold no sample.
+fn log2_floored(run: &[[f32; 3]]) -> [[f32; LANES]; 3] {
+    channels(run).map(|c| lanes::log2f(&lanes::map(&c, |v| v.max(crate::film::MIN_TRANSMITTANCE))))
+}
+
+/// Up to [`LANES`] samples channel by channel, 1 past the end of `run`.
+fn channels(run: &[[f32; 3]]) -> [[f32; LANES]; 3] {
+    let mut out = [[1.0; LANES]; 3];
+    for (i, p) in run.iter().enumerate().take(LANES) {
+        for ch in 0..3 {
+            out[ch][i] = p[ch];
+        }
     }
+    out
+}
+
+/// The values of linear samples, binned on their sRGB encoding, which spreads the dense end over
+/// many more bins than a linear scale would.
+pub(crate) fn histogram(samples: &[[f32; 3]]) -> ValueHistogram {
+    let mut hist = ValueHistogram::new();
+    for run in samples.chunks(LANES) {
+        let c = channels(run).map(|c| color::srgb_encode_lanes(&c));
+        for i in 0..run.len() {
+            hist.push([c[0][i], c[1][i], c[2][i]]);
+        }
+    }
+    hist
+}
+
+/// Per-channel quantile `q`, in linear light, of a [`histogram`].
+fn quantiles(hist: &ValueHistogram, q: f32) -> Option<[f32; 3]> {
     let mut out = [0.0; 3];
     for (ch, o) in out.iter_mut().enumerate() {
         *o = color::srgb_decode(hist.quantile(ch, q)?);
@@ -426,27 +469,31 @@ pub fn measure(pixels: &[[f32; 3]], w: usize, h: usize, o: &MeasureOptions) -> R
 
 /// Measures samples read by [`sample`]; `base` overrides the film base (a roll's shared one).
 pub fn measure_samples(s: &Samples, base: Option<[f32; 3]>, o: &MeasureOptions) -> Result<Measurement, String> {
+    measure_binned(s, &histogram(&s.inner), base, o)
+}
+
+/// [`measure_samples`] with the [`histogram`] of the samples.
+pub(crate) fn measure_binned(s: &Samples, hist: &ValueHistogram, base: Option<[f32; 3]>, o: &MeasureOptions) -> Result<Measurement, String> {
     if s.inner.is_empty() {
         return Err("no pixels to measure".into());
     }
     let from_border = base.is_none() && s.ring_base.is_some();
     let base = match base.or(s.ring_base) {
         Some(b) => b,
-        None => quantiles(&s.inner, 1.0 - o.base_clip.clamp(0.0, 0.5)).ok_or("empty histogram")?,
+        None => quantiles(hist, 1.0 - o.base_clip.clamp(0.0, 0.5)).ok_or("empty histogram")?,
     };
     let px = s.inner.as_slice();
     let (mut black, white) = match o.clip {
         ClipMethod::Channel => (
-            quantiles(px, 1.0 - o.black_clip.clamp(0.0, 0.5)).ok_or("empty histogram")?,
-            quantiles(px, o.white_clip.clamp(0.0, 0.5)).ok_or("empty histogram")?,
+            quantiles(hist, 1.0 - o.black_clip.clamp(0.0, 0.5)).ok_or("empty histogram")?,
+            quantiles(hist, o.white_clip.clamp(0.0, 0.5)).ok_or("empty histogram")?,
         ),
         ClipMethod::Shared => shared_points(px, o.black_clip, o.white_clip).ok_or("empty histogram")?,
     };
     for (b, base) in black.iter_mut().zip(base) {
         *b = b.min(base);
     }
-    let median = quantiles(px, 0.5).ok_or("empty histogram")?;
-    let mean = log_mean(px);
+    let median = quantiles(hist, 0.5).ok_or("empty histogram")?;
     let mut m = Measurement {
         base,
         black,
@@ -456,7 +503,7 @@ pub fn measure_samples(s: &Samples, base: Option<[f32; 3]>, o: &MeasureOptions) 
         base_from_border: from_border,
         key: s.key,
         grade: None,
-        shadow: quantiles(px, 1.0 - SHADOW_SHARE),
+        shadow: quantiles(hist, 1.0 - SHADOW_SHARE),
         placed: None,
         ends: None,
     };
@@ -477,7 +524,7 @@ pub fn measure_samples(s: &Samples, base: Option<[f32; 3]>, o: &MeasureOptions) 
     }
     if o.neutral {
         m.balance = grey_balance(&m, px).unwrap_or_else(|| neutral_balance(&m, median));
-        m.balance_mean = neutral_balance(&m, mean);
+        m.balance_mean = neutral_balance(&m, log_mean(px));
     }
     Ok(m)
 }
@@ -485,17 +532,19 @@ pub fn measure_samples(s: &Samples, base: Option<[f32; 3]>, o: &MeasureOptions) 
 /// The geometric mean of linear samples, per channel: their mean density.
 pub(crate) fn log_mean(px: &[[f32; 3]]) -> [f32; 3] {
     let mut log_sum = [0.0f64; 3];
-    for p in px {
-        for (acc, v) in log_sum.iter_mut().zip(p) {
-            *acc += f64::from(libm::log2f(v.max(crate::film::MIN_TRANSMITTANCE)));
+    for run in px.chunks(LANES) {
+        for (acc, l) in log_sum.iter_mut().zip(log2_floored(run)) {
+            for v in l.iter().take(run.len()) {
+                *acc += f64::from(*v);
+            }
         }
     }
     log_sum.map(|v| libm::exp2f((v / px.len().max(1) as f64) as f32))
 }
 
-/// The scene medians and mean densities of `s`.
-pub(crate) fn typical(s: &Samples) -> Option<([f32; 3], [f32; 3])> {
-    Some((quantiles(&s.inner, 0.5)?, log_mean(&s.inner)))
+/// The scene medians and mean densities of `s`, whose [`histogram`] is `hist`.
+pub(crate) fn typical(s: &Samples, hist: &ValueHistogram) -> Option<([f32; 3], [f32; 3])> {
+    Some((quantiles(hist, 0.5)?, log_mean(&s.inner)))
 }
 
 /// Black and white for [`ClipMethod::Shared`]: samples ranked by overall density (the sum of
@@ -554,24 +603,29 @@ pub(crate) fn greys(m: &Measurement, px: &[[f32; 3]]) -> Option<Greys> {
     let a = m.analysis(None)?;
     let step = (px.len() / 200_000).max(1);
     let total = px.len().div_ceil(step);
+    // Everything but the balance is the same in every round: the levelled positives and the
+    // samples' logs are taken once.
+    let levels = Converter::new(&a, &Params { tone: Tone::Linear, ..Params::default() }, Encoding::Linear, None);
+    let picked: Vec<[f32; 3]> = px.iter().step_by(step).copied().collect();
+    let runs: Vec<Run> =
+        picked.chunks(LANES).map(|run| Run { positive: levels.positive_lanes(&channels(run)), log: log2_floored(run), len: run.len() }).collect();
     let mut balance = None;
     let mut b = [1.0; 3];
     for _ in 0..4 {
         let c = Converter::new(&a, &Params { tone: Tone::Linear, balance: b, ..Params::default() }, Encoding::Linear, None);
         let mut log_sum = [0.0f64; 3];
         let mut n = 0usize;
-        for p in px.iter().step_by(step) {
-            let o = c.convert(*p);
-            if !(0.03..0.9).contains(&((o[0] + o[1] + o[2]) / 3.0)) {
-                continue;
-            }
-            let l = o.map(|v| libm::logf(v.max(1e-4)));
-            let g = (l[0] + l[1] + l[2]) / 3.0;
-            if l.iter().all(|v| (v - g).abs() < GREY_TOLERANCE) {
-                for (acc, v) in log_sum.iter_mut().zip(p) {
-                    *acc += f64::from(libm::log2f(v.max(crate::film::MIN_TRANSMITTANCE)));
+        for run in &runs {
+            let o = c.balanced_lanes(&run.positive);
+            let l = o.map(|v| lanes::logf(&lanes::map(&v, |v| v.max(1e-4))));
+            for i in 0..run.len {
+                let g = (l[0][i] + l[1][i] + l[2][i]) / 3.0;
+                if (0.03..0.9).contains(&((o[0][i] + o[1][i] + o[2][i]) / 3.0)) && l.iter().all(|v| (v[i] - g).abs() < GREY_TOLERANCE) {
+                    for (acc, v) in log_sum.iter_mut().zip(&run.log) {
+                        *acc += f64::from(v[i]);
+                    }
+                    n += 1;
                 }
-                n += 1;
             }
         }
         if n * 50 < total {
@@ -581,6 +635,15 @@ pub(crate) fn greys(m: &Measurement, px: &[[f32; 3]]) -> Option<Greys> {
         balance = Some(Greys { balance: b, share: n as f32 / total as f32 });
     }
     balance
+}
+
+/// Up to [`LANES`] samples as [`greys`] reads them in every round.
+struct Run {
+    /// The levelled positive, before any balance.
+    positive: [[f32; LANES]; 3],
+    /// log2 of the scan values.
+    log: [[f32; LANES]; 3],
+    len: usize,
 }
 
 /// Per-channel gammas that bring each channel's `typical` positive (a median or mean scan value)

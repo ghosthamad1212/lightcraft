@@ -37,6 +37,7 @@ pub mod color;
 pub mod film;
 pub mod greyline;
 pub mod hues;
+mod lanes;
 pub mod look;
 pub mod measure;
 pub mod preset;
@@ -428,40 +429,107 @@ impl Converter {
         self.graded(p)
     }
 
+    /// [`Converter::positive`] of every lane.
+    pub(crate) fn positive_lanes<const N: usize>(&self, neg: &[[f32; N]; 3]) -> [[f32; N]; 3] {
+        let mut out = match self.enc {
+            Encoding::Srgb => [0, 1, 2].map(|ch| lanes::map(&neg[ch], |v| self.levelled(v, ch))),
+            Encoding::Linear => [0, 1, 2].map(|ch| {
+                let t = lanes::map(&neg[ch], |v| if v.is_finite() { v.max(film::MIN_TRANSMITTANCE) } else { 1.0 });
+                let p = lanes::powf(&t, -self.exponent[ch]);
+                let mut out = [0.0; N];
+                for ((o, p), v) in out.iter_mut().zip(p).zip(neg[ch]) {
+                    let e = self.factor[ch] * p;
+                    let e = if v.is_finite() && e.is_finite() { e } else { 1.0 };
+                    *o = ((e.max(1.0) - 1.0) * self.scale).clamp(0.0, LEVELS_CAP);
+                }
+                out
+            }),
+        };
+        for i in 0..N {
+            let v = self.graded([out[0][i], out[1][i], out[2][i]]);
+            for ch in 0..3 {
+                out[ch][i] = v[ch];
+            }
+        }
+        out
+    }
+
+    /// The gammas alone on linear positives ([`Converter::positive_lanes`]): the whole rest of a
+    /// linear conversion with a straight curve and no toning.
+    pub(crate) fn balanced_lanes<const N: usize>(&self, p: &[[f32; N]; 3]) -> [[f32; N]; 3] {
+        [0, 1, 2].map(|ch| lanes::powf(&p[ch], self.gamma[ch]))
+    }
+
     /// Channel `ch` of a linear positive (after the points) as the sRGB-encoded sample before
     /// toning: brightness (a gamma) and the tone curve, which act in sRGB-encoded space.
     fn encoded(&self, p: f32, ch: usize) -> f32 {
         self.curve.apply(color::srgb_encode_pow(p, self.gamma[ch], self.knee[ch]))
     }
 
-    /// A levelled positive (after the points, unclipped) printed: brightness and balance, the
-    /// paper, then the tone curve, the toning and the host's encoding. The paper mixes the
-    /// channels (tone and colour apart), so it has no per-channel table.
-    fn printed(&self, print: &print::Print, p: [f32; 3], neg: [f32; 3]) -> [f32; 3] {
-        let mut q = [0, 1, 2].map(|ch| libm::powf(p[ch].max(0.0), self.gamma[ch]));
+    /// Levelled positives (after the points, unclipped) of the scan samples `neg` printed:
+    /// brightness and balance, the paper, then the tone curve, the toning and the host's encoding.
+    /// The paper mixes the channels (tone and colour apart), so it has no per-channel table.
+    fn printed<const N: usize>(&self, print: &print::Print, p: &[[f32; N]; 3], neg: &[[f32; N]; 3]) -> [[f32; N]; 3] {
+        let positive = [0, 1, 2].map(|ch| lanes::map(&p[ch], |v| v.max(0.0)));
+        let mut density = [0, 1, 2].map(|ch| print.density(&lanes::powf(&positive[ch], self.gamma[ch])));
         if self.auto_balance {
             // Below the key, part of the balance's correction of a warm light is taken back: the
             // shadows keep some of the light's warmth.
             let g0 = libm::cbrtf(self.gamma[0] * self.gamma[1] * self.gamma[2]);
             let d = self.gamma.map(|g| libm::logf(g / g0));
-            let warm = ((d[0] + d[1]) / 2.0 - d[2]).max(0.0) * SHADOW_WARMTH * print.depth_below_key(q);
-            if warm > 0.0 {
-                let ease = [warm / 3.0, warm / 3.0, -2.0 * warm / 3.0];
-                q = [0, 1, 2].map(|ch| libm::powf(p[ch].max(0.0), g0 * libm::expf(d[ch] - ease[ch])));
+            let most = ((d[0] + d[1]) / 2.0 - d[2]).max(0.0) * SHADOW_WARMTH;
+            let mut warm = [0.0; N];
+            for (i, w) in warm.iter_mut().enumerate() {
+                *w = most * print.depth_below_key((density[0][i] + density[1][i] + density[2][i]) / 3.0);
+            }
+            if warm.iter().any(|w| *w > 0.0) {
+                for (ch, density) in density.iter_mut().enumerate() {
+                    let ease = lanes::map(&warm, |w| d[ch] - if ch == 2 { -2.0 * w / 3.0 } else { w / 3.0 });
+                    let gamma = lanes::map(&lanes::expf(&ease), |e| g0 * e);
+                    let eased = print.density(&lanes::powf_each(&positive[ch], &gamma));
+                    for ((v, e), w) in density.iter_mut().zip(eased).zip(warm) {
+                        *v = if w > 0.0 { e } else { *v };
+                    }
+                }
             }
         }
-        let mut y = print.apply(q);
+        let mut y = print.apply(&density);
         if let Some((second, gain, brightness)) = &self.second {
             // the exposure, colour, points and brightness of the first print, on the second
             let scan = match self.enc {
-                Encoding::Srgb => neg.map(color::srgb_decode),
-                Encoding::Linear => neg,
+                Encoding::Srgb => neg.map(|v| color::srgb_decode_lanes(&v)),
+                Encoding::Linear => *neg,
             };
-            let s = self.graded(second.apply(scan).map(|v| v * gain));
-            let s = if *brightness == 1.0 { s } else { s.map(|v| libm::powf(v, *brightness)) };
-            y = second::mixed(y, s);
+            let mut s = second.apply(&scan);
+            for i in 0..N {
+                let v = self.graded([0, 1, 2].map(|ch| s[ch][i] * gain));
+                for ch in 0..3 {
+                    s[ch][i] = v[ch];
+                }
+            }
+            if *brightness != 1.0 {
+                s = s.map(|v| lanes::powf(&v, *brightness));
+            }
+            y = second::mixed(&y, &s);
         }
-        self.finished(y.map(|v| self.curve.apply(color::srgb_encode(v))))
+        let mut out = y.map(|v| self.curve.apply_lanes(&color::srgb_encode_lanes(&v)));
+        if !self.toning.is_identity {
+            for i in 0..N {
+                let v = self.toning.apply([out[0][i], out[1][i], out[2][i]]);
+                for ch in 0..3 {
+                    out[ch][i] = v[ch];
+                }
+            }
+        }
+        match self.enc {
+            Encoding::Srgb => out,
+            Encoding::Linear => out.map(|v| color::srgb_decode_lanes(&v)),
+        }
+    }
+
+    /// [`Converter::printed`] of one sample.
+    fn printed_one(&self, print: &print::Print, p: [f32; 3], neg: [f32; 3]) -> [f32; 3] {
+        self.printed(print, &p.map(|v| [v]), &neg.map(|v| [v])).map(|[v]| v)
     }
 
     /// The toning and the host's encoding on an sRGB-encoded positive.
@@ -484,7 +552,7 @@ impl Converter {
     pub fn convert(&self, neg: [f32; 3]) -> [f32; 3] {
         let p = self.positive(neg);
         if let Some(print) = &self.print {
-            return self.printed(print, p, neg);
+            return self.printed_one(print, p, neg);
         }
         if self.enc == Encoding::Linear && self.curve.is_identity() && self.toning.is_identity {
             // Encoding and decoding again would cancel: a gamma on the linear value.
@@ -544,6 +612,44 @@ impl Converter {
     /// darkest inputs, where a steep gamma or a dense highlight outruns any table, take the
     /// exact path: few pixels, so little cost.
     pub fn convert_with(&self, t: &Tables, neg: [f32; 3]) -> [f32; 3] {
+        let p = self.graded_with(t, neg);
+        if let Some(print) = &self.print {
+            return self.printed_one(print, p, neg);
+        }
+        let mut out = [0.0f32; 3];
+        for (ch, (o, (table, v))) in out.iter_mut().zip(t.output.iter().zip(p)).enumerate() {
+            *o = if v < EXACT_BELOW { self.output_entry(v, ch, t.folded) } else { lookup(table, v) };
+        }
+        if t.folded { out } else { self.finished(out) }
+    }
+
+    /// [`Converter::convert_with`] of every sample of `row`, in place: the same bits, several
+    /// samples at a time through the print.
+    pub fn convert_row(&self, t: &Tables, row: &mut [[f32; 3]]) {
+        let Some(print) = &self.print else {
+            for px in row {
+                *px = self.convert_with(t, *px);
+            }
+            return;
+        };
+        for run in row.chunks_mut(lanes::LANES) {
+            let (mut p, mut neg) = ([[1.0; lanes::LANES]; 3], [[1.0; lanes::LANES]; 3]);
+            for (i, px) in run.iter().enumerate() {
+                let v = self.graded_with(t, *px);
+                for ch in 0..3 {
+                    (p[ch][i], neg[ch][i]) = (v[ch], px[ch]);
+                }
+            }
+            let out = self.printed(print, &p, &neg);
+            for (i, px) in run.iter_mut().enumerate() {
+                *px = [out[0][i], out[1][i], out[2][i]];
+            }
+        }
+    }
+
+    /// The levels of one sample through `t`, then the colour stage and the points.
+    #[inline(always)]
+    fn graded_with(&self, t: &Tables, neg: [f32; 3]) -> [f32; 3] {
         let index = match self.enc {
             Encoding::Srgb => neg,
             Encoding::Linear => [libm::sqrtf(neg[0].max(0.0)), libm::sqrtf(neg[1].max(0.0)), libm::sqrtf(neg[2].max(0.0))],
@@ -560,15 +666,7 @@ impl Converter {
                 lookup(table, u).max(0.0)
             };
         }
-        p = self.graded(p);
-        if let Some(print) = &self.print {
-            return self.printed(print, p, neg);
-        }
-        let mut out = [0.0f32; 3];
-        for (ch, (o, (table, v))) in out.iter_mut().zip(t.output.iter().zip(p)).enumerate() {
-            *o = if v < EXACT_BELOW { self.output_entry(v, ch, t.folded) } else { lookup(table, v) };
-        }
-        if t.folded { out } else { self.finished(out) }
+        self.graded(p)
     }
 }
 

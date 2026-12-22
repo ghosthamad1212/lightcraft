@@ -20,6 +20,8 @@
 //! standard (`standards/clean-room.md` §2.3), so it must not be proposed upstream until a decision
 //! there allows it.
 
+use crate::lanes;
+
 /// The paper print's share of the mix.
 const FIRST_SHARE: f32 = 0.8;
 
@@ -96,7 +98,7 @@ fn own_ends(px: &[[f32; 3]]) -> Option<[[f32; 3]; 2]> {
 /// The ends of each frame of one film, each drawn a little toward their mean. `None` for a frame
 /// without samples or without a tonal range.
 pub(crate) fn ends(frames: &[&[[f32; 3]]]) -> Vec<Option<Ends>> {
-    let own: Vec<Option<[[f32; 3]; 2]>> = frames.iter().map(|f| own_ends(f)).collect();
+    let own: Vec<Option<[[f32; 3]; 2]>> = crate::roll::each(frames, |_, f| own_ends(f));
     let n = own.iter().flatten().count().max(1) as f32;
     let film: [[f32; 3]; 2] = [0, 1].map(|e| [0, 1, 2].map(|ch| own.iter().flatten().map(|o| o[e][ch]).sum::<f32>() / n));
     let mean = |v: [f32; 3]| (v[0] + v[1] + v[2]) / 3.0;
@@ -129,38 +131,62 @@ impl Second {
         range.iter().all(|r| r.is_finite() && *r > LEAST_RANGE * 0.5).then(|| Self { thin: d[0], scale: range.map(|r| 1.0 / r) })
     }
 
-    /// The linear positive of a linear scan sample.
-    pub fn apply(&self, scan: [f32; 3]) -> [f32; 3] {
-        let d = density(scan);
-        let c = [0, 1, 2].map(|ch| {
-            let u = (d[ch] - self.thin[ch]) * self.scale[ch];
-            let x = ((u - CURVE_FROM) / (CURVE_TO - CURVE_FROM) * 12.0).clamp(0.0, 12.0);
-            let i = (x as usize).min(11);
-            let (a, b) = (CURVE[ch][i], CURVE[ch][i + 1]);
-            a + (b - a) * (x - i as f32)
-        });
-        mul(&MIX, c).map(|v| {
-            let v = v.clamp(0.0, 1.0);
-            v * v * v
-        })
+    /// The linear positive of linear scan samples.
+    pub fn apply<const N: usize>(&self, scan: &[[f32; N]; 3]) -> [[f32; N]; 3] {
+        let mut unmixed = [[0.0; N]; 3];
+        for i in 0..N {
+            let v = mul(&UNMIX, [scan[0][i], scan[1][i], scan[2][i]]);
+            for ch in 0..3 {
+                unmixed[ch][i] = if v[ch] > FLOOR { v[ch] } else { FLOOR };
+            }
+        }
+        let light = unmixed.map(|v| lanes::log2f(&v));
+        let mut out = [[0.0; N]; 3];
+        for i in 0..N {
+            let c = [0, 1, 2].map(|ch| {
+                let u = (-light[ch][i] - self.thin[ch]) * self.scale[ch];
+                let x = ((u - CURVE_FROM) / (CURVE_TO - CURVE_FROM) * 12.0).clamp(0.0, 12.0);
+                let i = (x as usize).min(11);
+                let (a, b) = (CURVE[ch][i], CURVE[ch][i + 1]);
+                a + (b - a) * (x - i as f32)
+            });
+            let v = mul(&MIX, c);
+            for ch in 0..3 {
+                let v = v[ch].clamp(0.0, 1.0);
+                out[ch][i] = v * v * v;
+            }
+        }
+        out
     }
 }
 
 /// The paper print `first` and the second print `second` (linear) mixed.
-pub fn mixed(first: [f32; 3], second: [f32; 3]) -> [f32; 3] {
-    let f = first.map(|v| libm::cbrtf(v.max(0.0)));
-    let t = ((f[0] + f[1] + f[2]) / 3.0 / DARK).clamp(0.0, 1.0);
-    let share = (1.0 - FIRST_SHARE) * t * t * (3.0 - 2.0 * t);
-    [0, 1, 2].map(|ch| {
-        let v = f[ch] + share * (libm::cbrtf(second[ch].max(0.0)) - f[ch]);
-        v * v * v
-    })
+pub fn mixed<const N: usize>(first: &[[f32; N]; 3], second: &[[f32; N]; 3]) -> [[f32; N]; 3] {
+    let root = |p: &[[f32; N]; 3]| [0, 1, 2].map(|ch| lanes::cbrtf(&lanes::map(&p[ch], |v| v.max(0.0))));
+    let (f, s) = (root(first), root(second));
+    let mut out = [[0.0; N]; 3];
+    for i in 0..N {
+        let t = ((f[0][i] + f[1][i] + f[2][i]) / 3.0 / DARK).clamp(0.0, 1.0);
+        let share = (1.0 - FIRST_SHARE) * t * t * (3.0 - 2.0 * t);
+        for ch in 0..3 {
+            let v = f[ch][i] + share * (s[ch][i] - f[ch][i]);
+            out[ch][i] = v * v * v;
+        }
+    }
+    out
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::{Analysis, Converter, Encoding, Params, Tone};
+
+    impl Second {
+        /// The linear positive of one linear scan sample.
+        fn one(&self, scan: [f32; 3]) -> [f32; 3] {
+            self.apply(&scan.map(|v| [v])).map(|[v]| v)
+        }
+    }
 
     /// A frame of an orange-masked negative: densities evenly spread over `stops`, `offset` stops
     /// denser than the film base.
@@ -182,12 +208,12 @@ mod tests {
         let (a, b) = (e[0].unwrap(), e[1].unwrap());
         assert!((0..3).all(|c| a[0][c] > a[1][c] && a[0][c] > b[0][c]), "{a:?} {b:?}");
         // so the same scene, exposed a stop differently, prints nearly alike
-        let mid = |f: &[[f32; 3]], e: Ends| Second::new(e).unwrap().apply(f[250])[1];
+        let mid = |f: &[[f32; 3]], e: Ends| Second::new(e).unwrap().one(f[250])[1];
         let (x, y) = (mid(&thin, a), mid(&dense, b));
         assert!((libm::cbrtf(x) - libm::cbrtf(y)).abs() < 0.08, "{x} {y}");
         let one = Second::new(a).unwrap();
-        assert!((1..500).all(|i| one.apply(thin[i])[1] >= one.apply(thin[i - 1])[1]), "denser film never prints darker");
-        assert!(one.apply([0.0, f32::NAN, -1.0]).iter().all(|v| (0.0..=1.0).contains(v)));
+        assert!((1..500).all(|i| one.one(thin[i])[1] >= one.one(thin[i - 1])[1]), "denser film never prints darker");
+        assert!(one.one([0.0, f32::NAN, -1.0]).iter().all(|v| (0.0..=1.0).contains(v)));
         assert!(Second::new([[f32::NAN; 3], [0.0; 3]]).is_none() && Second::new([[0.2; 3]; 2]).is_none());
     }
 

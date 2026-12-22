@@ -1,6 +1,8 @@
 //! sRGB transfer functions and luminance, including the fused forms the conversion runs on
 //! (one `powf` where the naive chain would need two: the host meters instructions per sample).
 
+use crate::lanes;
+
 /// How a host's samples are encoded.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Encoding {
@@ -91,6 +93,29 @@ pub fn srgb_encode_pow(v: f32, e: f32, knee: f32) -> f32 {
 /// The `v` below which `v^e` falls in the sRGB curve's linear part.
 pub fn encode_pow_knee(e: f32) -> f32 {
     if e.is_finite() && e > 0.0 { libm::powf(SRGB_KNEE_LINEAR, 1.0 / e) } else { SRGB_KNEE_LINEAR }
+}
+
+/// [`srgb_encode`] of every lane.
+pub(crate) fn srgb_encode_lanes<const N: usize>(v: &[f32; N]) -> [f32; N] {
+    let v = lanes::map(v, |v| if v.is_finite() { v.clamp(0.0, 1.0) } else { 0.0 });
+    // (1 where the curve is linear, so black takes no detour)
+    let p = lanes::powf(&lanes::map(&v, |v| if v <= SRGB_KNEE_LINEAR { 1.0 } else { v }), 1.0 / 2.4);
+    let mut out = [0.0; N];
+    for ((o, v), p) in out.iter_mut().zip(v).zip(p) {
+        *o = if v <= SRGB_KNEE_LINEAR { v * 12.92 } else { 1.055 * p - 0.055 };
+    }
+    out
+}
+
+/// [`srgb_decode`] of every lane.
+pub(crate) fn srgb_decode_lanes<const N: usize>(v: &[f32; N]) -> [f32; N] {
+    let v = lanes::map(v, |v| if v.is_finite() { v.clamp(0.0, 1.0) } else { 0.0 });
+    let p = lanes::powf(&lanes::map(&v, |v| if v <= SRGB_KNEE_ENCODED { 1.0 } else { (v + 0.055) / 1.055 }), 2.4);
+    let mut out = [0.0; N];
+    for ((o, v), p) in out.iter_mut().zip(v).zip(p) {
+        *o = if v <= SRGB_KNEE_ENCODED { v / 12.92 } else { p };
+    }
+    out
 }
 
 /// Rec. 709 luminance of a linear RGB triple.
