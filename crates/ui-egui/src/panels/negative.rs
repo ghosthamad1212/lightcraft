@@ -19,7 +19,7 @@
 
 use egui::{Color32, Sense, vec2};
 use lightcraft_catalog::PhotoId;
-use lightcraft_engine::cmd::{FILM_STOCKS, STOCK_SLIDERS};
+use lightcraft_engine::cmd::{FILM_STOCKS, has_stock};
 use lightcraft_pipeline::negative::film::PRESETS;
 use serde_json::{Value, json};
 
@@ -399,21 +399,14 @@ fn stock_draft_key() -> egui::Id {
     egui::Id::unique("negative-stock-draft")
 }
 
-/// The film stock to show and convert with: one whose sliders the photo has (the picked one first),
-/// or, on a scan still to convert with its sliders untouched, the picked one. `None` when there is
-/// none or it is no longer saved. The stock's id.
-fn stock_of(app: &LightcraftApp, ui: &egui::Ui, n: &lightcraft_develop::Negative) -> Option<String> {
+/// The film stock to show and convert with: one whose sliders and colour curves the photo has (the
+/// picked one first), or, on a scan still to convert with its sliders untouched, the picked one.
+/// `None` when there is none or it is no longer saved. The stock's id.
+fn stock_of(app: &LightcraftApp, ui: &egui::Ui, d: &lightcraft_develop::DevelopSettings) -> Option<String> {
+    let n = &d.negative;
     let picked = ui.ctx().data(|d| d.get_temp::<String>(stock_key()));
-    let sliders = [n.exposure, n.contrast, n.saturation, n.temp, n.tint];
-    let untouched = !n.enabled && sliders == [0.0; 5];
-    let has = |p: &lightcraft_develop::Preset| {
-        untouched
-            || STOCK_SLIDERS.iter().zip(sliders).all(|((_, id), v)| {
-                let stored = id.split_once('.').and_then(|(section, field)| p.settings.get(section)?.get(field)?.as_f64());
-                stored.is_none_or(|s| (s - v).abs() < 1e-6)
-            })
-    };
-    let mut fits = app.session.presets.iter().filter(|p| p.group == FILM_STOCKS && has(p)).map(|p| &p.id);
+    let untouched = !n.enabled && [n.exposure, n.contrast, n.saturation, n.temp, n.tint] == [0.0; 5];
+    let mut fits = app.session.presets.iter().filter(|p| p.group == FILM_STOCKS && (untouched || has_stock(d, p))).map(|p| &p.id);
     let named = fits.clone().find(|id| Some(*id) == picked.as_ref());
     named.or_else(|| fits.next().filter(|_| !untouched)).cloned()
 }
@@ -421,10 +414,10 @@ fn stock_of(app: &LightcraftApp, ui: &egui::Ui, n: &lightcraft_develop::Negative
 /// The film stock row: a dropdown of None and the saved film stocks (picking one sets the selected
 /// frames' print sliders to the stock's with `preset.apply`, and Convert passes it), and, once
 /// the scan is converted, Save as Film Stock with a name field (`negative.saveStock`).
-fn stock_row(app: &mut LightcraftApp, ui: &mut egui::Ui, n: &lightcraft_develop::Negative, frames: usize) {
+fn stock_row(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &lightcraft_develop::DevelopSettings, frames: usize) {
     let stocks: Vec<(String, String)> =
         app.session.presets.iter().filter(|p| p.group == FILM_STOCKS).map(|p| (p.id.clone(), p.name.clone())).collect();
-    let current = stock_of(app, ui, n);
+    let current = stock_of(app, ui, d);
     let at = current.as_ref().and_then(|c| stocks.iter().position(|(id, _)| id == c)).map_or(0, |i| i + 1);
     let mut items: Vec<(usize, &str, &str)> = vec![(0, "None", "none")];
     items.extend(stocks.iter().enumerate().map(|(i, (id, name))| (i + 1, name.as_str(), id.as_str())));
@@ -442,7 +435,9 @@ fn stock_row(app: &mut LightcraftApp, ui: &mut egui::Ui, n: &lightcraft_develop:
             }
         }
     });
-    r.on_hover_text(crate::i18n::tr("Saved print sliders (Exposure, Contrast, Saturation, Temp, Tint) for a film stock"));
+    r.on_hover_text(crate::i18n::tr(
+        "Saved print sliders (Exposure, Contrast, Saturation, Temp, Tint) and red, green and blue curves for a film stock",
+    ));
     if let Some(i) = chosen {
         let stock = i.checked_sub(1).and_then(|i| stocks.get(i)).cloned();
         ui.ctx().data_mut(|d| d.insert_temp(stock_key(), stock.as_ref().map(|(id, _)| id.clone()).unwrap_or_default()));
@@ -457,16 +452,14 @@ fn stock_row(app: &mut LightcraftApp, ui: &mut egui::Ui, n: &lightcraft_develop:
                 Ok(_) => {}
                 Err(e) => app.toast(ui.ctx(), e),
             }
-        } else if current.is_some() {
-            // None: the stock's sliders go back to where they start, on the frames it was applied to
-            let values: serde_json::Map<String, Value> = STOCK_SLIDERS.iter().map(|(_, id)| (id.to_string(), json!(0.0))).collect();
-            let ids: Vec<u64> = app.session.selected().iter().map(|x| x.0).collect();
-            if let Err(e) = app.run("develop.set", json!({"values": values, "ids": ids})) {
+        } else if let Some(stock) = &current {
+            // None: the stock comes off the frames it was applied to
+            if let Err(e) = app.run("negative.clearStock", json!({"stock": stock})) {
                 app.toast(ui.ctx(), e);
             }
         }
     }
-    if !n.enabled {
+    if !d.negative.enabled {
         ui.ctx().data_mut(|d| d.insert_temp(stock_draft_key(), None::<String>));
         return;
     }
@@ -860,7 +853,7 @@ pub fn show(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) {
     if n.enabled {
         look_picker(app, ui, &n, preset.look.name());
     }
-    stock_row(app, ui, &n, roll.len());
+    stock_row(app, ui, &d, roll.len());
     border_slider(app, ui, id, &n);
     ui.add_space(6.0);
     let pending = roll.iter().any(|x| app.session.develop_of(*x).is_none_or(|d| !d.negative.enabled || d.negative.measured.is_none()));
@@ -882,7 +875,7 @@ pub fn show(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) {
             };
             if step_button(ui, "negative-convert", &label, false, true) {
                 let mut p = json!({"on": true, "advanced": true, "border": border});
-                if let Some(stock) = stock_of(app, ui, &n) {
+                if let Some(stock) = stock_of(app, ui, &d) {
                     p["stock"] = json!(stock);
                 }
                 convert(app, ui, roll.len(), p);

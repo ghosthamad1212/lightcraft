@@ -351,7 +351,7 @@ fn number(p: &Value, key: &str, lo: f64, hi: f64, c: &str) -> Result<Option<f64>
 }
 
 /// The group film stocks are saved in: user presets that store only the conversion's print
-/// sliders ([`STOCK_SLIDERS`]), one per name, for `stock` on Convert Negative and Convert Roll.
+/// sliders ([`STOCK_SLIDERS`]) and colour curves ([`stock_curves`]), one per name, for `stock` on Convert Negative and Convert Roll.
 pub const FILM_STOCKS: &str = "Film Stocks";
 
 /// The print sliders a film stock stores: the `develop.negative` parameter and the control.
@@ -373,11 +373,53 @@ fn stock_values(p: &lightcraft_develop::Preset) -> [Option<f64>; 5] {
     })
 }
 
+/// The red, green and blue point curves a film stock stores beside its sliders, as a partial of the
+/// settings: what a film does unevenly from shadow to highlight (a print pink in the whites and green
+/// in the blacks), which no one Temp and Tint takes out. The master curve is the picture's own.
+fn stock_curves(curve: &lightcraft_develop::ToneCurve) -> Value {
+    json!({"red": curve.red, "green": curve.green, "blue": curve.blue})
+}
+
+/// The stored [`stock_curves`]; `None` for a stock saved without them.
+fn stored_curves(p: &lightcraft_develop::Preset) -> Option<Value> {
+    p.settings.get("curve").filter(|c| c.is_object()).map(|c| {
+        let one = |k: &str| c.get(k).filter(|v| v.is_array()).cloned().unwrap_or_else(|| json!([]));
+        json!({"red": one("red"), "green": one("green"), "blue": one("blue")})
+    })
+}
+
+/// The saved film stock of this id or name, the id first: a name may be shared.
+fn find_stock<'a>(s: &'a Session, name: &str, c: &str) -> Result<&'a lightcraft_develop::Preset> {
+    let stocks = || s.presets.iter().filter(|q| q.group == FILM_STOCKS);
+    stocks()
+        .find(|q| q.id == name)
+        .or_else(|| stocks().find(|q| q.name == name))
+        .ok_or_else(|| bad(c, format!("unknown film stock `{name}` (negative.stocks lists the saved ones)")))
+}
+
+/// Whether a photo with the settings `d` has the film stock `p`: every slider and colour curve the
+/// stock stores.
+pub fn has_stock(d: &DevelopSettings, p: &lightcraft_develop::Preset) -> bool {
+    let sliders = STOCK_SLIDERS
+        .iter()
+        .zip(stock_values(p))
+        .all(|((_, id), stored)| stored.is_none_or(|s| lightcraft_develop::controls::get(d, id).is_some_and(|v| (s - v).abs() < 1e-6)));
+    sliders
+        && stored_curves(p).is_none_or(|c| {
+            let Ok(stored) = serde_json::from_value::<lightcraft_develop::ToneCurve>(c) else { return false };
+            (&stored.red, &stored.green, &stored.blue) == (&d.curve.red, &d.curve.green, &d.curve.blue)
+        })
+}
+
 /// A film stock as `negative.stocks` and `negative.saveStock` describe it.
 fn stock_json(p: &lightcraft_develop::Preset) -> Value {
     let values: serde_json::Map<String, Value> =
         STOCK_SLIDERS.iter().zip(stock_values(p)).filter_map(|((key, _), v)| Some((key.to_string(), json!(v?)))).collect();
-    json!({"id": p.id, "name": p.name, "values": values})
+    let mut out = json!({"id": p.id, "name": p.name, "values": values});
+    if let Some(curves) = stored_curves(p) {
+        out["curves"] = curves;
+    }
+    out
 }
 
 /// The measurement and conversion choices a call names, checked before anything changes.
@@ -404,6 +446,8 @@ struct Choices {
     contrast: Option<f64>,
     temp: Option<f64>,
     tint: Option<f64>,
+    /// A film stock's colour curves ([`stock_curves`]).
+    curves: Option<Value>,
 }
 
 impl Choices {
@@ -437,29 +481,27 @@ impl Choices {
             contrast: number(p, "contrast", -50.0, 50.0, c)?,
             temp: number(p, "temp", -50.0, 50.0, c)?,
             tint: number(p, "tint", -50.0, 50.0, c)?,
+            curves: None,
         })
     }
 
-    /// With `stock` (a film stock's id or name, the id first: a name may be shared): its stored print sliders, for each slider the call does
-    /// not set itself. An unknown name is an error.
+    /// With `stock` (a film stock's id or name, the id first: a name may be shared): its stored print
+    /// sliders, for each slider the call does not set itself, and its colour curves. An unknown name
+    /// is an error.
     fn with_stock(mut self, s: &Session, p: &Value, c: &str) -> Result<Self> {
         let name = match p.get("stock") {
             None | Some(Value::Null) => return Ok(self),
             Some(Value::String(n)) if !n.trim().is_empty() => n.trim(),
             Some(_) => return Err(bad(c, "`stock` must be a film stock's name")),
         };
-        let stock = s
-            .presets
-            .iter()
-            .find(|q| q.group == FILM_STOCKS && q.id == name)
-            .or_else(|| s.presets.iter().find(|q| q.group == FILM_STOCKS && q.name == name))
-            .ok_or_else(|| bad(c, format!("unknown film stock `{name}` (negative.stocks lists the saved ones)")))?;
+        let stock = find_stock(s, name, c)?;
         let [exposure, contrast, saturation, temp, tint] = stock_values(stock);
         self.exposure = self.exposure.or(exposure);
         self.contrast = self.contrast.or(contrast);
         self.saturation = self.saturation.or(saturation);
         self.temp = self.temp.or(temp);
         self.tint = self.tint.or(tint);
+        self.curves = stored_curves(stock);
         Ok(self)
     }
 
@@ -475,6 +517,14 @@ impl Choices {
                 let line = |name: &str| AutoBalance::parse(name) == Some(AutoBalance::GreyLine);
                 line(v) != line(&n.auto_balance)
             })
+    }
+
+    /// The stock's colour curves on a converted frame. A stock saved without curves leaves them.
+    fn apply_curves(&self, d: &mut DevelopSettings, c: &str) -> Result<()> {
+        if let Some(curves) = &self.curves {
+            *d = d.merged(&json!({"curve": curves})).map_err(|e| bad(c, format!("the film stock's curves cannot be read: {e}")))?;
+        }
+        Ok(())
     }
 
     fn apply(&self, n: &mut Negative) {
@@ -525,7 +575,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Convert Negative",
             [],
             None,
-            "{on?: bool (default true; false changes the other choices and leaves the conversion off), measure?: bool (measure the scan again, also while off), clearBase?: bool, clearGray?: bool (both gray points), advanced?: bool, preset?: film preset name, tone?, look?: names (\"\" = the preset's), paper?: glossy|lustre (the paper the `paper` tone prints on: lustre has softer blacks; \"\" = glossy), wb?: name (\"\" = As Shot: presets set none), presat?: 1..5 (null = the preset's), autoBalance?: neutral|warm|cool|average|blend|grey_line|off (grey_line fits a straight grey line in density over the frame, or the roll, and measures again), border?: 0..45 (% of each edge the measurement leaves out, default 15), whiteClip?, blackClip?: 0..5 (% of samples clipped, default 0.3 and 1), clipMethod?: channel|shared (shared keeps the colour balance), baseFromBorder?: bool (take the film base from unexposed film in the border strip when there is some; default true), exposure?: -5..5 (stops: the Exposure slider; on a roll, how light every frame prints), saturation?: -50..50 (the Saturation slider; on a roll, how colourful every frame prints), contrast?, temp?, tint?: -50..50 (the Contrast, Temp and Tint sliders; on a roll, every frame's), stock?: a film stock's name or id (negative.stocks: its saved Exposure, Contrast, Saturation, Temp and Tint; a slider given in the same call wins; unknown: an error)} — the photo is a film negative, converted to a positive; switching it on measures the scan, and so does changing what the measurement reads (border, clips, clip method) → the conversion; `measuredBase` says where the film base came from (border or image); a scan's first conversion turns off the capture sharpening a raw file starts with (it sharpens camera noise, not grain), saying so in `sharpening`",
+            "{on?: bool (default true; false changes the other choices and leaves the conversion off), measure?: bool (measure the scan again, also while off), clearBase?: bool, clearGray?: bool (both gray points), advanced?: bool, preset?: film preset name, tone?, look?: names (\"\" = the preset's), paper?: glossy|lustre (the paper the `paper` tone prints on: lustre has softer blacks; \"\" = glossy), wb?: name (\"\" = As Shot: presets set none), presat?: 1..5 (null = the preset's), autoBalance?: neutral|warm|cool|average|blend|grey_line|off (grey_line fits a straight grey line in density over the frame, or the roll, and measures again), border?: 0..45 (% of each edge the measurement leaves out, default 15), whiteClip?, blackClip?: 0..5 (% of samples clipped, default 0.3 and 1), clipMethod?: channel|shared (shared keeps the colour balance), baseFromBorder?: bool (take the film base from unexposed film in the border strip when there is some; default true), exposure?: -5..5 (stops: the Exposure slider; on a roll, how light every frame prints), saturation?: -50..50 (the Saturation slider; on a roll, how colourful every frame prints), contrast?, temp?, tint?: -50..50 (the Contrast, Temp and Tint sliders; on a roll, every frame's), stock?: a film stock's name or id (negative.stocks: its saved Exposure, Contrast, Saturation, Temp and Tint and its red, green and blue curves; a slider given in the same call wins; unknown: an error)} — the photo is a film negative, converted to a positive; switching it on measures the scan, and so does changing what the measurement reads (border, clips, clip method) → the conversion; `measuredBase` says where the film base came from (border or image); a scan's first conversion turns off the capture sharpening a raw file starts with (it sharpens camera noise, not grain), saying so in `sharpening`",
             has_active,
             |s, p| {
                 let c = "develop.negative";
@@ -551,6 +601,9 @@ pub fn specs() -> Vec<CommandSpec> {
                 let mut out = Value::Null;
                 super::develop::edit(s, c, "Convert Negative", |d: &mut DevelopSettings| {
                     let grain = first && film_detail(d);
+                    if on {
+                        choices.apply_curves(d, c)?;
+                    }
                     let n = &mut d.negative;
                     n.enabled = on;
                     choices.apply(n);
@@ -605,7 +658,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Convert Roll",
             [],
             None,
-            "{ids?: photo ids (default the selection), process?: roll|roll_fixed|frame (default roll: one film base and colour for the roll, each frame's own density range; roll_fixed: one measurement for every frame; frame: each alone; frames whose film bases differ in colour are measured as separate films), advanced?: bool, preset?: film preset name, tone?, look?: names (\"\" = the preset's), paper?: glossy|lustre (the paper the `paper` tone prints on: lustre has softer blacks; \"\" = glossy), wb?: name (\"\" = As Shot: presets set none), presat?: 1..5 (null = the preset's), autoBalance?: neutral|warm|cool|average|blend|grey_line|off (grey_line fits a straight grey line in density over the frame, or the roll, and measures again), border?: 0..45 (% of each edge the measurement leaves out, default 15), whiteClip?, blackClip?: 0..5 (% of samples clipped, default 0.3 and 1), clipMethod?: channel|shared (shared keeps the colour balance), baseFromBorder?: bool (take the film base from unexposed film in the border strip when there is some; default true), exposure?: -5..5 (stops: the Exposure slider; on a roll, how light every frame prints), saturation?: -50..50 (the Saturation slider; on a roll, how colourful every frame prints), contrast?, temp?, tint?: -50..50 (the Contrast, Temp and Tint sliders; on a roll, every frame's), stock?: a film stock's name or id (negative.stocks: its saved Exposure, Contrast, Saturation, Temp and Tint; a slider given in the same call wins; unknown: an error)} — convert the frames of one roll together: the active photo's conversion settings (with these choices) go to every frame, measured as `process` says, in one undo step → {changed, process, frames: [{id, measuredBase, baseFrom, film}]} (baseFrom: picked, border or image: a film base picked on the active photo goes to every frame of its film; film: which film of the selection the frame is on, from 0)",
+            "{ids?: photo ids (default the selection), process?: roll|roll_fixed|frame (default roll: one film base and colour for the roll, each frame's own density range; roll_fixed: one measurement for every frame; frame: each alone; frames whose film bases differ in colour are measured as separate films), advanced?: bool, preset?: film preset name, tone?, look?: names (\"\" = the preset's), paper?: glossy|lustre (the paper the `paper` tone prints on: lustre has softer blacks; \"\" = glossy), wb?: name (\"\" = As Shot: presets set none), presat?: 1..5 (null = the preset's), autoBalance?: neutral|warm|cool|average|blend|grey_line|off (grey_line fits a straight grey line in density over the frame, or the roll, and measures again), border?: 0..45 (% of each edge the measurement leaves out, default 15), whiteClip?, blackClip?: 0..5 (% of samples clipped, default 0.3 and 1), clipMethod?: channel|shared (shared keeps the colour balance), baseFromBorder?: bool (take the film base from unexposed film in the border strip when there is some; default true), exposure?: -5..5 (stops: the Exposure slider; on a roll, how light every frame prints), saturation?: -50..50 (the Saturation slider; on a roll, how colourful every frame prints), contrast?, temp?, tint?: -50..50 (the Contrast, Temp and Tint sliders; on a roll, every frame's), stock?: a film stock's name or id (negative.stocks: its saved Exposure, Contrast, Saturation, Temp and Tint and its red, green and blue curves; a slider given in the same call wins; unknown: an error)} — convert the frames of one roll together: the active photo's conversion settings (with these choices) go to every frame, measured as `process` says, in one undo step → {changed, process, frames: [{id, measuredBase, baseFrom, film}]} (baseFrom: picked, border or image: a film base picked on the active photo goes to every frame of its film; film: which film of the selection the frame is on, from 0)",
             has_selection,
             |s, p| {
                 let c = "develop.negativeRoll";
@@ -672,12 +725,14 @@ pub fn specs() -> Vec<CommandSpec> {
                 let picked = picked.map(|(b, at)| lightcraft_pipeline::negative::recoloured(b, at, spaces[lead_at]));
                 let mut report = Vec::with_capacity(ids.len());
                 let films = roll::films(&frames);
+                choices.apply_curves(&mut DevelopSettings::default(), c)?;
                 let lead_film = films[lead_at];
                 let ops: Vec<Op> = ids
                     .iter()
                     .zip(measured.iter().zip(&spaces).zip(&films))
                     .filter_map(|(id, ((m, space), film))| {
                         let mut d = (*s.develop_of(*id)?).clone();
+                        choices.apply_curves(&mut d, c).ok()?;
                         d.negative = Negative {
                             measured: Some(lightcraft_pipeline::negative::stored(m)),
                             scan_space: *space,
@@ -708,7 +763,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Save Film Stock",
             [],
             None,
-            "{name (up to 100 characters)} → {id, name, values: {exposure, contrast, saturation, temp, tint}} — save the active photo's conversion print sliders (Exposure, Contrast, Saturation, Temp, Tint) as a film stock: a user preset in group Film Stocks that stores only those sliders, for `stock` on develop.negative and develop.negativeRoll. Saving a name again replaces that stock's values. The active photo must be a converted negative",
+            "{name (up to 100 characters)} → {id, name, values: {exposure, contrast, saturation, temp, tint}, curves: {red, green, blue}} — save the active photo's conversion print sliders (Exposure, Contrast, Saturation, Temp, Tint) and its red, green and blue point curves as a film stock: a user preset in group Film Stocks that stores only those, for `stock` on develop.negative and develop.negativeRoll. Saving a name again replaces that stock's values. The active photo must be a converted negative",
             has_active,
             |s, p| {
                 let c = "negative.saveStock";
@@ -720,8 +775,9 @@ pub fn specs() -> Vec<CommandSpec> {
                 }
                 let recipe: Vec<(String, f64)> =
                     STOCK_SLIDERS.iter().filter_map(|(_, cid)| Some((cid.to_string(), lightcraft_develop::controls::get(&d, cid)?))).collect();
-                // only the named sliders are stored, as a saved import recipe is
-                let settings = super::develop::recipe_partial(&recipe).ok_or_else(|| bad(c, "the sliders could not be stored"))?;
+                // only the named sliders are stored, as a saved import recipe is, and the colour curves
+                let mut settings = super::develop::recipe_partial(&recipe).ok_or_else(|| bad(c, "the sliders could not be stored"))?;
+                settings["curve"] = stock_curves(&d.curve);
                 let same = s.presets.iter().position(|q| !q.builtin && q.group == FILM_STOCKS && q.name == name);
                 let stock = match same {
                     Some(i) => {
@@ -746,11 +802,43 @@ pub fn specs() -> Vec<CommandSpec> {
             }
         ),
         cmd!(
+            "negative.clearStock",
+            "Take Off Film Stock",
+            [],
+            None,
+            "{stock: a film stock's name or id, ids?: photo ids (default the selection)} → {changed} — take the film stock off again, in one undo step: Exposure, Contrast, Saturation, Temp and Tint go back to 0 and, when the stock stores them, the red, green and blue curves to none",
+            has_selection,
+            |s, p| {
+                let c = "negative.clearStock";
+                let name = p.get("stock").and_then(Value::as_str).ok_or_else(|| bad(c, "stock must be a film stock's name"))?;
+                let curves = stored_curves(find_stock(s, name, c)?).is_some();
+                let ids = s.targets(p)?;
+                let ops: Vec<Op> = ids
+                    .iter()
+                    .filter_map(|id| {
+                        let mut d = (*s.develop_of(*id)?).clone();
+                        for (_, control) in STOCK_SLIDERS {
+                            lightcraft_develop::controls::set(&mut d, control, 0.0);
+                        }
+                        if curves {
+                            for curve in [&mut d.curve.red, &mut d.curve.green, &mut d.curve.blue] {
+                                curve.clear();
+                            }
+                        }
+                        s.develop_op(*id, d, "Take Off Film Stock")
+                    })
+                    .collect();
+                let changed = ops.len();
+                s.commit("Take Off Film Stock", Op::Batch { ops })?;
+                Ok(json!({"changed": changed}))
+            }
+        ),
+        cmd!(
             read "negative.stocks",
             "List Film Stocks",
             [],
             None,
-            "{} → [{id, name, values: {exposure, contrast, saturation, temp, tint}}] — the saved film stocks (user presets in group Film Stocks, made with negative.saveStock), for `stock` on develop.negative and develop.negativeRoll",
+            "{} → [{id, name, values: {exposure, contrast, saturation, temp, tint}, curves?: {red, green, blue}}] — the saved film stocks (user presets in group Film Stocks, made with negative.saveStock), for `stock` on develop.negative and develop.negativeRoll",
             always,
             |s, _| Ok(Value::Array(s.presets.iter().filter(|q| q.group == FILM_STOCKS).map(stock_json).collect()))
         ),

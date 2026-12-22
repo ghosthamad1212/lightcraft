@@ -265,6 +265,19 @@ fn the_film_stock_shown_is_the_one_the_frame_has_and_none_takes_it_off() {
     click(&mut h, "negative-stock:none");
     let n = negative(&h);
     assert_eq!((n.exposure, n.temp), (0.0, 0.0), "None takes the stock's sliders off");
+    // a stock's colour curves are part of what the frame has
+    let bent = json!([{"x": 0, "y": 0}, {"x": 0.5, "y": 0.4}, {"x": 1, "y": 1}]);
+    let curve = |red: &serde_json::Value| json!({"settings": {"curve": {"red": red}}});
+    run(&mut h, "develop.merge", curve(&bent));
+    run(&mut h, "negative.saveStock", json!({"name": "Bent Stock"}));
+    assert!(shown(&h, "Bent Stock"));
+    run(&mut h, "develop.merge", curve(&json!([])));
+    assert!(!shown(&h, "Bent Stock"), "without its curves the frame does not have the stock");
+    run(&mut h, "develop.merge", curve(&bent));
+    click(&mut h, "button:negative-stock");
+    click(&mut h, "negative-stock:none");
+    let d = h.app.session.develop_of(h.app.session.active().unwrap()).unwrap();
+    assert!(d.curve.red.is_empty(), "None takes the stock's curves off");
 }
 
 /// Reset is for the photo being edited, also with its roll selected; and a frame that showed its

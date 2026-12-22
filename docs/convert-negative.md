@@ -43,7 +43,10 @@ switches the conversion off; copied without picks, it clears the photo's own.
 **Save as Film Stock…** beside the **Film stock** menu saves them under a name, such as the stock the
 roll was shot on. For the next roll of that stock, pick it in the menu: every selected frame takes its sliders,
 and **Convert** passes it so every frame of the roll does. A film stock is a user preset in the **Film
-Stocks** group that stores only those five sliders, so it can also be applied from the Presets list.
+Stocks** group that stores only those five sliders and the red, green and blue point curves of the
+**Curve** panel, so it can also be applied from the Presets list. The curves are for what one Temp and
+Tint cannot take out, a cast that changes with brightness: whites that print pink while the shadows
+lean green. The master curve is not stored.
 
 ### Sliders
 
@@ -92,8 +95,9 @@ are their makers' trademarks and only say which stock a recipe takes after.
 | `develop.negativePick` | `{x, y, target?}`: the film base (`target: "base"`, the default) or the gray point (`"gray"`) from the scan at a normalized point (outside 0 … 1: the nearest edge). Switches the conversion on and to Advanced, and measures it first if it has no measurement. |
 | `develop.negativeRoll` | `{ids?, process?, …}` plus the `develop.negative` choices: converts every selected frame (or `ids`) in one undo step with the active photo's conversion settings. `process` is `roll` (the default: one film base and colour for the roll, each frame's own density range), `roll_fixed` (one measurement for every frame) or `frame` (each frame measured alone). A film base picked on the active photo goes to every frame on the same film; picked gray points are cleared on every frame, because they belong to one scene. `exposure`, `saturation`, `contrast`, `temp` and `tint` set those sliders on every frame of the roll, and `stock` sets them from a saved film stock (a slider given in the same call wins). Returns `{changed, process, frames: [{id, measuredBase, baseFrom, film}]}`. |
 | `develop.negativeMatch` | `{ids?}`: Match Frames. Each selected frame takes the active photo's conversion settings and keeps its roll measurement (a frame not converted with its roll is measured on its own), then gets the Exposure, Temp and Tint that give it the active photo's overall brightness and colour, in one undo step. Returns `{changed, frames: [{id, exposure, temp, tint, error, applied}]}`; `applied: false` means no match without a strong colour change, so the frame took the settings alone. A frame that cannot be measured is left as it is: `{id, skipped}` with the reason. |
-| `negative.saveStock` | `{name}`: saves the active converted negative's Exposure, Contrast, Saturation, Temp and Tint as a film stock, a user preset in the **Film Stocks** group that stores only those five sliders. Saving a name again replaces that stock's values. Returns `{id, name, values}`. Not a converted negative: an error. |
-| `negative.stocks` | Lists the saved film stocks: `[{id, name, values: {exposure, contrast, saturation, temp, tint}}]`. |
+| `negative.saveStock` | `{name}`: saves the active converted negative's Exposure, Contrast, Saturation, Temp and Tint and its red, green and blue curves as a film stock, a user preset in the **Film Stocks** group that stores only those. Saving a name again replaces that stock's values. Returns `{id, name, values, curves}`. Not a converted negative: an error. |
+| `negative.stocks` | Lists the saved film stocks: `[{id, name, values: {exposure, contrast, saturation, temp, tint}, curves?: {red, green, blue}}]`. |
+| `negative.clearStock` | `{stock, ids?}`: takes a film stock off the selected photos (or `ids`) in one undo step: its sliders go back to 0 and, when the stock stores them, the red, green and blue curves to none. Returns `{changed}`. |
 | `develop.set` | The sliders above, by id. |
 
 `develop.negative` parameters (each optional; an unknown name or a wrong type is an error, and then
@@ -113,7 +117,7 @@ nothing changes):
 | `clearBase`, `clearGray` | bool | `false` | Forget the picked film base or gray point |
 | `exposure` | number | unchanged | The Exposure slider, −5 … 5 stops |
 | `contrast`, `saturation`, `temp`, `tint` | number | unchanged | Those sliders, −50 … 50 |
-| `stock` | string | none | A saved film stock (`negative.stocks`): its Exposure, Contrast, Saturation, Temp and Tint; a slider given in the same call wins. An unknown name is an error |
+| `stock` | string | none | A saved film stock (`negative.stocks`): its Exposure, Contrast, Saturation, Temp and Tint and its colour curves; a slider given in the same call wins. An unknown name is an error |
 
 Switching on measures the scan when it has no measurement yet.
 
