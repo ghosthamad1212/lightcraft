@@ -644,6 +644,30 @@ fn a_film_stock_saved_from_one_frame_prints_every_frame_of_the_next_roll_alike()
 }
 
 #[test]
+fn a_film_stock_carries_its_colour_curves_and_leaves_the_master_curve() {
+    let mut s = Session::with_demo();
+    let tuned = s.active().unwrap();
+    let other = *s.visible_cloned().iter().find(|x| **x != tuned).unwrap();
+    let curve = |s: &Session, id| s.develop_of(id).unwrap().curve.clone();
+    s.execute("develop.negative", &json!({})).unwrap();
+    // a stock saved without colour curves takes them off again
+    s.execute("negative.saveStock", &json!({"name": "Plain"})).unwrap();
+    let bent = json!([{"x": 0, "y": 0}, {"x": 0.5, "y": 0.44}, {"x": 1, "y": 0.95}]);
+    s.execute("develop.merge", &json!({"settings": {"curve": {"red": bent, "master": bent}}})).unwrap();
+    let r = s.execute("negative.saveStock", &json!({"name": "Bent"})).unwrap();
+    assert_eq!(r["curves"]["red"].as_array().map(Vec::len), Some(3), "{r}");
+    let red = curve(&s, tuned).red;
+    assert_eq!(red.len(), 3);
+    s.execute("develop.negativeRoll", &json!({"ids": [other.0], "stock": "Bent"})).unwrap();
+    assert_eq!(curve(&s, other).red, red);
+    assert_ne!(curve(&s, other).master, curve(&s, tuned).master, "the master curve is the picture's own");
+    s.execute("develop.negativeRoll", &json!({"ids": [other.0]})).unwrap();
+    assert_eq!(curve(&s, other).red, red, "converting without a stock leaves the curves");
+    s.execute("develop.negativeRoll", &json!({"ids": [other.0], "stock": "Plain"})).unwrap();
+    assert!(curve(&s, other).red.is_empty());
+}
+
+#[test]
 fn an_unknown_film_stock_is_an_error_and_changes_nothing() {
     let mut s = Session::with_demo();
     // only a converted negative has a film stock to save

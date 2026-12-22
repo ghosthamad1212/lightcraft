@@ -404,7 +404,9 @@ fn stock_row(app: &mut LightcraftApp, ui: &mut egui::Ui, n: &lightcraft_develop:
             }
         }
     });
-    r.on_hover_text(crate::i18n::tr("Saved print sliders (Exposure, Contrast, Saturation, Temp, Tint) for a film stock"));
+    r.on_hover_text(crate::i18n::tr(
+        "Saved print sliders (Exposure, Contrast, Saturation, Temp, Tint) and red, green and blue curves for a film stock",
+    ));
     if let Some(i) = chosen {
         let stock = i.checked_sub(1).and_then(|i| stocks.get(i)).cloned();
         ui.ctx().data_mut(|d| d.insert_temp(stock_key(), stock.as_ref().map(|(_, name)| name.clone()).unwrap_or_default()));

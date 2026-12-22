@@ -43,7 +43,10 @@ switches the conversion off; copied without picks, it clears the photo's own.
 **Save as Film Stock…** beside the **Film stock** menu saves them under a name, such as the stock the
 roll was shot on. For the next roll of that stock, pick it in the menu: every selected frame takes its sliders,
 and **Convert** passes it so every frame of the roll does. A film stock is a user preset in the **Film
-Stocks** group that stores only those five sliders, so it can also be applied from the Presets list.
+Stocks** group that stores only those five sliders and the red, green and blue point curves of the
+**Curve** panel, so it can also be applied from the Presets list. The curves are for what one Temp and
+Tint cannot take out, a cast that changes with brightness: whites that print pink while the shadows
+lean green. The master curve is not stored.
 
 ### Sliders
 
