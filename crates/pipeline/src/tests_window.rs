@@ -580,6 +580,31 @@ fn joint_colour_nr_measures_the_noise_of_the_whole_frame() {
     }
 }
 
+// Given a negative whose scan is deblurred, then a window's colour noise model is measured on the
+// deblurred scan, as the whole render's is
+#[test]
+fn a_window_of_a_deblurred_negative_has_the_whole_renders_colour_noise() {
+    let (w, h, win) = (768, 128, PixelWindow { x: 320, y: 0, w: 256, h: 128 });
+    // edges to deblur: grey bars over the noise, thinner film on the bars
+    let mut src = crate::tests::colour_noise_scene(w, h, w * 2 / 3);
+    for (i, p) in src.data.iter_mut().enumerate() {
+        if (i % w / 6 + i / w / 6) % 2 == 0 {
+            *p = p.map(|v| v * 8.0);
+        }
+    }
+    let mut s = DevelopSettings::default();
+    s.negative.enabled = true;
+    s.negative.deblur = 100.0;
+    s.negative.deblur_radius = 1.5;
+    s.detail.nr_color = 25.0;
+    s.detail.nr_color_smoothness = 0.0;
+    let req = RenderRequest::fit(w, h);
+    let f = render(&src, &SourceInfo::default(), &s, &req).image;
+    let part = render(&src, &SourceInfo::default(), &s, &RenderRequest { window: Some(win), ..req }).image;
+    let (max, mean) = compare_inset(&f, &part, win, 40);
+    assert!(max <= 2 && mean <= 0.1, "max {max}, mean {mean:.3}");
+}
+
 // Given a 16-bit or float render of a window with the joint colour NR, then its edges are the whole
 // render's too: the window is grown by the filter's reach and cut back
 #[test]

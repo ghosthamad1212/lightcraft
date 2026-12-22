@@ -205,6 +205,7 @@ fn solve_match(picked: &lightcraft_raster::Rgb32f, d: &DevelopSettings, want: [f
     // each channel's difference in stops
     let off = |x: [f64; 3]| mean_of(picked, &with(x)).map(|now| [0, 1, 2].map(|ch| (now[ch] / want[ch].max(1e-6)).log2()));
     let size = |e: [f64; 3]| e.iter().fold(0.0f64, |m, v| m.max(v.abs()));
+    let mono = lightcraft_pipeline::negative::params(&d.negative).0.monochrome;
     const NUDGE: [f64; 3] = [0.1, 2.0, 2.0];
     const ENDS: [f64; 3] = [5.0, 50.0, 50.0];
     let (mut x, mut e) = (start, off(start)?);
@@ -223,7 +224,14 @@ fn solve_match(picked: &lightcraft_raster::Rgb32f, d: &DevelopSettings, want: [f
                 slopes[ch][i] = (moved[ch] - e[ch]) / nudge;
             }
         }
-        let Some(step) = solve3(slopes, e.map(|v| -v)) else { break };
+        let step = if mono {
+            // Temp and Tint cannot colour a monochrome positive: Exposure alone, by least squares
+            let (over, under) = (0..3).fold((0.0, 0.0), |(o, u), ch| (o - e[ch] * slopes[ch][0], u + slopes[ch][0] * slopes[ch][0]));
+            (under > 1e-12).then(|| [over / under, 0.0, 0.0])
+        } else {
+            solve3(slopes, e.map(|v| -v))
+        };
+        let Some(step) = step else { break };
         // the whole step, or a part of it when that overshoots
         let better = [1.0, 0.5, 0.25, 0.125].into_iter().find_map(|part| {
             let to = [0, 1, 2].map(|i| (x[i] + part * step[i]).clamp(-ENDS[i], ENDS[i]));
@@ -250,6 +258,55 @@ fn solve3(m: [[f64; 3]; 3], v: [f64; 3]) -> Option<[f64; 3]> {
         det(with) / whole
     });
     (whole.abs() > 1e-12 && x.iter().all(|v| v.is_finite())).then_some(x)
+}
+
+/// `develop.negativeMeasureBlur` in parts, so the app can read and measure the full-size scan on a
+/// worker thread: [`Self::prepare`] and [`Self::apply`] use the session, the rest does not.
+pub struct BlurMeasure {
+    id: crate::PhotoId,
+    amount: Option<f64>,
+    settings: std::sync::Arc<DevelopSettings>,
+    /// The original scan's longer side (0: not known).
+    native: usize,
+    /// The full-size scan, not read yet.
+    pub source: crate::media::SourceRef,
+}
+
+impl BlurMeasure {
+    const COMMAND: &str = "develop.negativeMeasureBlur";
+
+    pub fn prepare(s: &mut Session, p: &Value) -> Result<Self> {
+        let c = Self::COMMAND;
+        let id = s.active().ok_or_else(|| bad(c, "no active photo"))?;
+        let photo = s.catalog.photo(id).ok_or_else(|| bad(c, "no such photo"))?.clone();
+        Ok(Self {
+            id,
+            amount: number(p, "amount", 0.0, 100.0, c)?,
+            settings: s.develop_of(id).unwrap_or_default(),
+            native: photo.width.max(photo.height) as usize,
+            source: s.media.source_ref(&photo, SourceLevel::Full),
+        })
+    }
+
+    /// The blur of the scan `src`, in pixels of the original.
+    pub fn radius(&self, src: &lightcraft_raster::Rgb32f) -> Result<f64> {
+        // the source may be smaller than the original (a reduced raw): measure in its pixels, store in the original's
+        let per_px = if self.native > 0 { self.native as f64 / src.width.max(src.height).max(1) as f64 } else { 1.0 };
+        let radius = lightcraft_pipeline::deblur::estimate(&framed(src, &self.settings))
+            .ok_or_else(|| bad(Self::COMMAND, "the scan has too few sharp edges to measure its blur; set Deblur Radius by hand"))?;
+        Ok((radius as f64 * per_px).clamp(0.3, 3.0))
+    }
+
+    /// Sets the measured photo's Deblur Radius, over whatever else was edited meanwhile.
+    pub fn apply(&self, s: &mut Session, radius: f64) -> Result<Value> {
+        let mut d = (*s.develop_of(self.id).ok_or_else(|| bad(Self::COMMAND, "no such photo"))?).clone();
+        let n = &mut d.negative;
+        n.deblur_radius = (radius * 100.0).round() / 100.0;
+        n.deblur = self.amount.unwrap_or(if n.deblur > 0.0 { n.deblur } else { 100.0 });
+        let out = json!({"radius": n.deblur_radius, "amount": n.deblur});
+        s.set_develop(self.id, d, "Measure Scan Blur")?;
+        Ok(out)
+    }
 }
 
 /// A number parameter inside `lo..=hi`: `None` when absent.
@@ -353,7 +410,7 @@ impl Choices {
         })
     }
 
-    /// With `stock` (a film stock's name): its stored print sliders, for each slider the call does
+    /// With `stock` (a film stock's id or name, the id first: a name may be shared): its stored print sliders, for each slider the call does
     /// not set itself. An unknown name is an error.
     fn with_stock(mut self, s: &Session, p: &Value, c: &str) -> Result<Self> {
         let name = match p.get("stock") {
@@ -364,7 +421,8 @@ impl Choices {
         let stock = s
             .presets
             .iter()
-            .find(|q| q.group == FILM_STOCKS && q.name == name)
+            .find(|q| q.group == FILM_STOCKS && q.id == name)
+            .or_else(|| s.presets.iter().find(|q| q.group == FILM_STOCKS && q.name == name))
             .ok_or_else(|| bad(c, format!("unknown film stock `{name}` (negative.stocks lists the saved ones)")))?;
         let [exposure, contrast, saturation, temp, tint] = stock_values(stock);
         self.exposure = self.exposure.or(exposure);
@@ -437,7 +495,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Convert Negative",
             [],
             None,
-            "{on?: bool (default true; false changes the other choices and leaves the conversion off), measure?: bool (measure the scan again, also while off), clearBase?: bool, clearGray?: bool (both gray points), advanced?: bool, preset?: film preset name, tone?, look?: names (\"\" = the preset's), paper?: glossy|lustre (the paper the `paper` tone prints on: lustre has softer blacks; \"\" = glossy), wb?: name (\"\" = As Shot: presets set none), presat?: 1..5 (null = the preset's), autoBalance?: neutral|warm|cool|average|blend|grey_line|off (grey_line fits a straight grey line in density over the frame, or the roll, and measures again), border?: 0..45 (% of each edge the measurement leaves out, default 15), whiteClip?, blackClip?: 0..5 (% of samples clipped, default 0.3 and 1), clipMethod?: channel|shared (shared keeps the colour balance), baseFromBorder?: bool (take the film base from unexposed film in the border strip when there is some; default true), exposure?: -5..5 (stops: the Exposure slider; on a roll, how light every frame prints), saturation?: -50..50 (the Saturation slider; on a roll, how colourful every frame prints), contrast?, temp?, tint?: -50..50 (the Contrast, Temp and Tint sliders; on a roll, every frame's), stock?: a film stock's name (negative.stocks: its saved Exposure, Contrast, Saturation, Temp and Tint; a slider given in the same call wins; unknown: an error)} — the photo is a film negative, converted to a positive; switching it on measures the scan, and so does changing what the measurement reads (border, clips, clip method) → the conversion; `measuredBase` says where the film base came from (border or image); a scan's first conversion turns off the capture sharpening a raw file starts with (it sharpens camera noise, not grain), saying so in `sharpening`",
+            "{on?: bool (default true; false changes the other choices and leaves the conversion off), measure?: bool (measure the scan again, also while off), clearBase?: bool, clearGray?: bool (both gray points), advanced?: bool, preset?: film preset name, tone?, look?: names (\"\" = the preset's), paper?: glossy|lustre (the paper the `paper` tone prints on: lustre has softer blacks; \"\" = glossy), wb?: name (\"\" = As Shot: presets set none), presat?: 1..5 (null = the preset's), autoBalance?: neutral|warm|cool|average|blend|grey_line|off (grey_line fits a straight grey line in density over the frame, or the roll, and measures again), border?: 0..45 (% of each edge the measurement leaves out, default 15), whiteClip?, blackClip?: 0..5 (% of samples clipped, default 0.3 and 1), clipMethod?: channel|shared (shared keeps the colour balance), baseFromBorder?: bool (take the film base from unexposed film in the border strip when there is some; default true), exposure?: -5..5 (stops: the Exposure slider; on a roll, how light every frame prints), saturation?: -50..50 (the Saturation slider; on a roll, how colourful every frame prints), contrast?, temp?, tint?: -50..50 (the Contrast, Temp and Tint sliders; on a roll, every frame's), stock?: a film stock's name or id (negative.stocks: its saved Exposure, Contrast, Saturation, Temp and Tint; a slider given in the same call wins; unknown: an error)} — the photo is a film negative, converted to a positive; switching it on measures the scan, and so does changing what the measurement reads (border, clips, clip method) → the conversion; `measuredBase` says where the film base came from (border or image); a scan's first conversion turns off the capture sharpening a raw file starts with (it sharpens camera noise, not grain), saying so in `sharpening`",
             has_active,
             |s, p| {
                 let c = "develop.negative";
@@ -506,25 +564,10 @@ pub fn specs() -> Vec<CommandSpec> {
             has_active,
             |s, p| {
                 let c = "develop.negativeMeasureBlur";
-                let id = s.active().ok_or_else(|| bad(c, "no active photo"))?;
-                let amount = number(p, "amount", 0.0, 100.0, c)?;
-                let d = s.develop_of(id).unwrap_or_default();
-                let src = s.source_now(id, SourceLevel::Full).map_err(|e| bad(c, e))?;
-                // the source may be smaller than the original (a reduced raw): measure in its pixels, store in the original's
-                let native = s.catalog.photo(id).map_or(0, |p| p.width.max(p.height) as usize);
-                let per_px = if native > 0 { native as f64 / src.width.max(src.height).max(1) as f64 } else { 1.0 };
-                let radius = lightcraft_pipeline::deblur::estimate(&framed(&src, &d))
-                    .ok_or_else(|| bad(c, "the scan has too few sharp edges to measure its blur; set Deblur Radius by hand"))?;
-                let radius = (radius as f64 * per_px).clamp(0.3, 3.0);
-                let mut out = Value::Null;
-                super::develop::edit(s, c, "Measure Scan Blur", |d: &mut DevelopSettings| {
-                    let n = &mut d.negative;
-                    n.deblur_radius = (radius * 100.0).round() / 100.0;
-                    n.deblur = amount.unwrap_or(if n.deblur > 0.0 { n.deblur } else { 100.0 });
-                    out = json!({"radius": n.deblur_radius, "amount": n.deblur});
-                    Ok(())
-                })?;
-                Ok(out)
+                let job = BlurMeasure::prepare(s, p)?;
+                let src = s.source_now(job.id, SourceLevel::Full).map_err(|e| bad(c, e))?;
+                let radius = job.radius(&src)?;
+                job.apply(s, radius)
             }
         ),
         cmd!(
@@ -532,7 +575,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Convert Roll",
             [],
             None,
-            "{ids?: photo ids (default the selection), process?: roll|roll_fixed|frame (default roll: one film base and colour for the roll, each frame's own density range; roll_fixed: one measurement for every frame; frame: each alone; frames whose film bases differ in colour are measured as separate films), advanced?: bool, preset?: film preset name, tone?, look?: names (\"\" = the preset's), paper?: glossy|lustre (the paper the `paper` tone prints on: lustre has softer blacks; \"\" = glossy), wb?: name (\"\" = As Shot: presets set none), presat?: 1..5 (null = the preset's), autoBalance?: neutral|warm|cool|average|blend|grey_line|off (grey_line fits a straight grey line in density over the frame, or the roll, and measures again), border?: 0..45 (% of each edge the measurement leaves out, default 15), whiteClip?, blackClip?: 0..5 (% of samples clipped, default 0.3 and 1), clipMethod?: channel|shared (shared keeps the colour balance), baseFromBorder?: bool (take the film base from unexposed film in the border strip when there is some; default true), exposure?: -5..5 (stops: the Exposure slider; on a roll, how light every frame prints), saturation?: -50..50 (the Saturation slider; on a roll, how colourful every frame prints), contrast?, temp?, tint?: -50..50 (the Contrast, Temp and Tint sliders; on a roll, every frame's), stock?: a film stock's name (negative.stocks: its saved Exposure, Contrast, Saturation, Temp and Tint; a slider given in the same call wins; unknown: an error)} — convert the frames of one roll together: the active photo's conversion settings (with these choices) go to every frame, measured as `process` says, in one undo step → {changed, process, frames: [{id, measuredBase, baseFrom, film}]} (baseFrom: picked, border or image: a film base picked on the active photo goes to every frame of its film; film: which film of the selection the frame is on, from 0)",
+            "{ids?: photo ids (default the selection), process?: roll|roll_fixed|frame (default roll: one film base and colour for the roll, each frame's own density range; roll_fixed: one measurement for every frame; frame: each alone; frames whose film bases differ in colour are measured as separate films), advanced?: bool, preset?: film preset name, tone?, look?: names (\"\" = the preset's), paper?: glossy|lustre (the paper the `paper` tone prints on: lustre has softer blacks; \"\" = glossy), wb?: name (\"\" = As Shot: presets set none), presat?: 1..5 (null = the preset's), autoBalance?: neutral|warm|cool|average|blend|grey_line|off (grey_line fits a straight grey line in density over the frame, or the roll, and measures again), border?: 0..45 (% of each edge the measurement leaves out, default 15), whiteClip?, blackClip?: 0..5 (% of samples clipped, default 0.3 and 1), clipMethod?: channel|shared (shared keeps the colour balance), baseFromBorder?: bool (take the film base from unexposed film in the border strip when there is some; default true), exposure?: -5..5 (stops: the Exposure slider; on a roll, how light every frame prints), saturation?: -50..50 (the Saturation slider; on a roll, how colourful every frame prints), contrast?, temp?, tint?: -50..50 (the Contrast, Temp and Tint sliders; on a roll, every frame's), stock?: a film stock's name or id (negative.stocks: its saved Exposure, Contrast, Saturation, Temp and Tint; a slider given in the same call wins; unknown: an error)} — convert the frames of one roll together: the active photo's conversion settings (with these choices) go to every frame, measured as `process` says, in one undo step → {changed, process, frames: [{id, measuredBase, baseFrom, film}]} (baseFrom: picked, border or image: a film base picked on the active photo goes to every frame of its film; film: which film of the selection the frame is on, from 0)",
             has_selection,
             |s, p| {
                 let c = "develop.negativeRoll";

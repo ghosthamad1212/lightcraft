@@ -708,6 +708,7 @@ pub fn colour_noise(src: &Rgb32f, info: &SourceInfo, p: &Plan<'_>) -> Option<nrc
                 frame_context: None,
                 ..*p
             };
+            negative::deblur(&mut img, s, p.px_per_long / p.native_long.max(1) as f64);
             negative::apply(&mut img, s);
             local_tone::apply(&mut img, info, &tile);
             local::white_balance(&mut img, info, s);

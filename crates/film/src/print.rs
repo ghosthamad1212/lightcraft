@@ -284,6 +284,12 @@ impl Print {
         Self { warm, ..self }
     }
 
+    /// The same print without a colour of its own (no filtration, no highlight tint): equal
+    /// channels print grey at every tone.
+    pub fn grey(self) -> Self {
+        Self { filtration: [0.0; 3], tint: 0.0, ..self }
+    }
+
     /// The same print with a colour filtration: per channel, levelled density added before the
     /// paper (positive prints that channel lighter).
     pub fn filtered(self, filtration: [f32; 3]) -> Self {
