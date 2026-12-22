@@ -450,6 +450,13 @@ impl Converter {
                 q = [0, 1, 2].map(|ch| libm::powf(p[ch].max(0.0), g0 * libm::expf(d[ch] - ease[ch])));
             }
         }
+        for ch in 0..3 {
+            // Film thinner than the black point: the levels clip it to 0, the paper still tells it apart.
+            if p[ch] <= 0.0 {
+                let e = film::exposure_encoded_raw(neg[ch], self.enc, self.factor[ch], self.exponent[ch]);
+                q[ch] = ((e - 1.0) * self.scale).min(0.0);
+            }
+        }
         let mut y = print.apply(q);
         if let Some((second, gain, brightness)) = &self.second {
             // the exposure, colour, points and brightness of the first print, on the second
