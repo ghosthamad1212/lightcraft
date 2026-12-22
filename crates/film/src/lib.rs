@@ -323,7 +323,9 @@ impl Converter {
                     let m = (u[0] + u[1] + u[2]) / 3.0;
                     print.filtered(u.map(|v| -METER_BALANCE * (v - m)))
                 }
-                _ => print,
+                (None, None, false) => print,
+                // a picked neutral and a monochrome positive print grey at every tone
+                _ => print.grey(),
             }
         });
         Self {
@@ -386,6 +388,7 @@ impl Converter {
         c.post_gain = gain;
         c.auto_balance = false;
         c.second = None;
+        c.print = c.print.map(print::Print::grey);
         c
     }
 
@@ -976,6 +979,26 @@ mod tests {
         for s in [0.05, 0.15, 0.5] {
             assert!(spread(pair.convert(neg(s))) < 0.08, "{s}: {:?}", pair.convert(neg(s)));
         }
+    }
+
+    #[test]
+    fn picked_greys_and_monochrome_print_grey_highlights_on_a_roll() {
+        let a = Analysis::manual(BASE);
+        let cast = [1.0, 0.93, 0.8];
+        let scan_of = |s: f32, cast: [f32; 3]| [0, 1, 2].map(|ch| Encoding::Srgb.encode(negative(s * cast[ch], ch)));
+        let spread = |c: [f32; 3]| c.iter().fold(0.0f32, |m, v| m.max(*v)) - c.iter().fold(1.0f32, |m, v| m.min(*v));
+        // a roll's frame: a metered key, and the roll's grade
+        let key = Some(scan_of(0.18, cast));
+        let p = Params { tone: Tone::Paper, key, grade: key, ..neutral() };
+        let (light, dark) = (scan_of(0.85, cast), scan_of(0.05, cast));
+        let one = Converter::new(&a, &p, Encoding::Srgb, Some(light));
+        assert!(spread(one.convert(light)) < 2e-3, "one spot: {:?}", one.convert(light));
+        let pair = Converter::with_neutral_pair(&a, &p, Encoding::Srgb, light, dark);
+        for spot in [light, dark] {
+            assert!(spread(pair.convert(spot)) < 5e-3, "a pair: {:?}", pair.convert(spot));
+        }
+        let mono = Converter::new(&a, &Params { monochrome: true, ..p }, Encoding::Srgb, None);
+        assert!(spread(mono.convert(light)) < 1e-5, "monochrome: {:?}", mono.convert(light));
     }
 
     #[test]

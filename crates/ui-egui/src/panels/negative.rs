@@ -363,8 +363,8 @@ fn convert(app: &mut LightcraftApp, ui: &egui::Ui, frames: usize, p: Value) {
     }
 }
 
-/// The film stock picked in the panel (a saved Film Stocks preset's name; "" for none), kept for
-/// the panel's lifetime: Convert passes it as `stock`.
+/// The film stock picked in the panel (a saved Film Stocks preset's id, since imported stocks may
+/// share a name; "" for none), kept for the panel's lifetime: Convert passes it as `stock`.
 fn stock_key() -> egui::Id {
     egui::Id::unique("negative-stock")
 }
@@ -376,8 +376,8 @@ fn stock_draft_key() -> egui::Id {
 
 /// The picked film stock, `None` when there is none or it is no longer saved.
 fn stock_of(app: &LightcraftApp, ui: &egui::Ui) -> Option<String> {
-    let name = ui.ctx().data(|d| d.get_temp::<String>(stock_key()))?;
-    app.session.presets.iter().any(|p| p.group == FILM_STOCKS && p.name == name).then_some(name)
+    let id = ui.ctx().data(|d| d.get_temp::<String>(stock_key()))?;
+    app.session.presets.iter().any(|p| p.group == FILM_STOCKS && p.id == id).then_some(id)
 }
 
 /// The film stock row: a dropdown of None and the saved film stocks (picking one sets the selected
@@ -387,7 +387,7 @@ fn stock_row(app: &mut LightcraftApp, ui: &mut egui::Ui, n: &lightcraft_develop:
     let stocks: Vec<(String, String)> =
         app.session.presets.iter().filter(|p| p.group == FILM_STOCKS).map(|p| (p.id.clone(), p.name.clone())).collect();
     let current = stock_of(app, ui);
-    let at = current.as_ref().and_then(|c| stocks.iter().position(|(_, name)| name == c)).map_or(0, |i| i + 1);
+    let at = current.as_ref().and_then(|c| stocks.iter().position(|(id, _)| id == c)).map_or(0, |i| i + 1);
     let mut items: Vec<(usize, &str, &str)> = vec![(0, "None", "none")];
     items.extend(stocks.iter().enumerate().map(|(i, (id, name))| (i + 1, name.as_str(), id.as_str())));
     let mut draft = ui.ctx().data(|d| d.get_temp::<Option<String>>(stock_draft_key())).flatten();
@@ -407,7 +407,7 @@ fn stock_row(app: &mut LightcraftApp, ui: &mut egui::Ui, n: &lightcraft_develop:
     r.on_hover_text(crate::i18n::tr("Saved print sliders (Exposure, Contrast, Saturation, Temp, Tint) for a film stock"));
     if let Some(i) = chosen {
         let stock = i.checked_sub(1).and_then(|i| stocks.get(i)).cloned();
-        ui.ctx().data_mut(|d| d.insert_temp(stock_key(), stock.as_ref().map(|(_, name)| name.clone()).unwrap_or_default()));
+        ui.ctx().data_mut(|d| d.insert_temp(stock_key(), stock.as_ref().map(|(id, _)| id.clone()).unwrap_or_default()));
         // picked again too: the sliders may have moved since. Every selected frame takes the
         // stock's sliders in one undo step (a saved stock is a preset of only those).
         if let Some((id, name)) = stock {
@@ -427,7 +427,7 @@ fn stock_row(app: &mut LightcraftApp, ui: &mut egui::Ui, n: &lightcraft_develop:
     }
     padded(ui, |ui| {
         if draft.is_none() && step_button(ui, "negative-saveStock", "Save as Film Stock…", false, true) {
-            draft = Some(current.clone().unwrap_or_default());
+            draft = Some(at.checked_sub(1).and_then(|i| stocks.get(i)).map(|(_, name)| name.clone()).unwrap_or_default());
             ui.ctx().data_mut(|d| d.insert_temp(egui::Id::unique("negative-stock-focus"), true));
         }
         let Some(text) = draft.as_mut() else { return };
@@ -451,7 +451,7 @@ fn stock_row(app: &mut LightcraftApp, ui: &mut egui::Ui, n: &lightcraft_develop:
                     Ok(r) => {
                         let saved = r["name"].as_str().unwrap_or(&name).to_string();
                         app.toast(ui.ctx(), crate::i18n::tr("Saved film stock {name}").replace("{name}", &saved));
-                        ui.ctx().data_mut(|d| d.insert_temp(stock_key(), saved));
+                        ui.ctx().data_mut(|d| d.insert_temp(stock_key(), r["id"].as_str().unwrap_or_default().to_string()));
                         close = true;
                     }
                     Err(e) => app.toast(ui.ctx(), e),

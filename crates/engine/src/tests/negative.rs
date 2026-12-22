@@ -471,6 +471,42 @@ fn match_evens_out_a_roll_without_tinting_it_or_losing_its_roll_measurement() {
 }
 
 #[test]
+fn match_evens_out_a_black_and_white_roll_by_exposure_alone() {
+    let (dir, names) = exposure_roll("mono");
+    let mut s = Session::new().with_fs();
+    let r = s.execute("library.import", &json!({"paths": [dir.to_string_lossy()]})).unwrap();
+    let mut ids: Vec<crate::PhotoId> = r["imported"].as_array().unwrap().iter().filter_map(|v| v.as_u64()).map(crate::PhotoId).collect();
+    ids.sort_by_key(|id| s.catalog.photo(*id).unwrap().file_name.clone());
+    assert_eq!(ids.len(), names.len(), "{r}");
+    let scene: Vec<u64> = ids[..4].iter().map(|i| i.0).collect();
+    s.selection = crate::Selection::single(ids[0]);
+    // one measurement for all, so the frames' exposures show
+    s.execute("develop.negativeRoll", &json!({"ids": scene, "preset": "HP5 Plus", "process": "roll_fixed"})).unwrap();
+    let r = s.execute("develop.negativeMatch", &json!({"ids": scene})).unwrap();
+    let frames = r["frames"].as_array().unwrap();
+    let under = frames.iter().find(|f| f["id"] == ids[1].0).unwrap();
+    assert!(under["applied"] == true && under["exposure"].as_f64().unwrap() > 0.1, "the thin frame is printed lighter: {r}");
+    assert!(frames.iter().all(|f| f["temp"] == 0.0 && f["tint"] == 0.0), "no colour moves on a grey print: {r}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_film_stock_is_told_from_its_namesake_by_id() {
+    let mut s = Session::with_demo();
+    let stock = |exposure: f64| lightcraft_develop::Preset {
+        id: String::new(),
+        name: "Portra".into(),
+        group: crate::cmd::FILM_STOCKS.into(),
+        settings: json!({"negative": {"exposure": exposure}}),
+        favorite: false,
+        builtin: false,
+    };
+    let ids = s.add_presets(vec![stock(0.5), stock(-0.5)]);
+    s.execute("develop.negative", &json!({"stock": ids[1]})).unwrap();
+    assert_eq!(negative(&s).exposure, -0.5);
+}
+
+#[test]
 fn recomposing_a_frame_that_shows_its_film_edge_keeps_its_measurement() {
     let (dir, names) = exposure_roll("crop");
     let mut s = Session::new().with_fs();

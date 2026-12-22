@@ -37,7 +37,7 @@ mod merge;
 pub mod metadata;
 pub mod missing;
 pub(crate) mod negative;
-pub use negative::FILM_STOCKS;
+pub use negative::{BlurMeasure, FILM_STOCKS};
 mod organize;
 mod prefs;
 mod preset_files;

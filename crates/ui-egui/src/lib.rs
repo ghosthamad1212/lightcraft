@@ -96,6 +96,7 @@ mod app;
 mod auto_settings;
 mod caches;
 mod clock;
+mod measure_blur;
 mod services;
 
 #[cfg(test)]
