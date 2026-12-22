@@ -365,10 +365,10 @@ fn measure_scaled(frames: &[Samples], base: [f32; 3], process: Process, o: &Meas
 /// printer meters each frame, and a lab evens a roll out only partly.
 const KEY_OWN: f32 = 0.6;
 
-/// How far the paper grade a frame prints on follows its own meter reading rather than the roll's:
-/// one grade for the whole roll prints its thin frames too hard or its dense ones too flat, while a
-/// grade chosen from the frame alone swings with every misread subject. Two uncertain readings
-/// averaged miss by less than either.
+/// How far a frame's `grade` follows its own meter reading rather than the roll's. Most of what this
+/// does is in [`crate::print::Print::new`]'s dark-scene limit: a thin frame is judged a dark scene
+/// partly against its own reading, so fewer of them are held down as night. The paper's contrast
+/// follows the same value, which matters less.
 const GRADE_OWN: f32 = 0.5;
 
 /// The roll's key: per channel, the mean density of its frames' keys (on frames already brought
