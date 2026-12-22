@@ -275,6 +275,11 @@ impl Converter {
             }
             out
         };
+        // A picked grey sets the balance on its own: the automatic one corrects the same cast, and
+        // on top of the pick it would tint the picked spot itself. A pick without colour to read
+        // (bare film) is none.
+        let neutral = neutral.map(levelled).filter(|n| look::neutralise(*n).is_some());
+        let auto = if neutral.is_some() { [1.0; 3] } else { p.balance };
         // Brightness, the profile's mid-tone gamma and the per-channel balance as one exponent per
         // channel on the linear positive (a gamma in encoded space is close to the same gamma on
         // the linear value, after encoding).
@@ -283,8 +288,8 @@ impl Converter {
         // unequal gammas would tint it.
         // On the paper print the automatic balance takes out only part of a light's cast: a
         // printer leaves tungsten warm.
-        let strength = if p.tone == Tone::Paper && neutral.is_none() { PRINT_BALANCE } else { 1.0 };
-        let balance = if p.monochrome { [1.0; 3] } else { partial_balance(p.balance, strength) };
+        let strength = if p.tone == Tone::Paper { PRINT_BALANCE } else { 1.0 };
+        let balance = if p.monochrome { [1.0; 3] } else { partial_balance(auto, strength) };
         let mut gamma = [0.0; 3];
         let mut knee = [0.0; 3];
         for ch in 0..3 {
@@ -309,7 +314,7 @@ impl Converter {
             let key = p.key.map(metered).unwrap_or(DEFAULT_KEY);
             let print = print::Print::new(key, p.grade.map(metered), p.shadow.map(metered).unwrap_or(0.0), stops, p.surface)
                 .placed(p.placed.map_or(0.0, |v| metered(v) - key))
-                .lit(if p.monochrome { 0.0 } else { p.balance[0] - p.balance[2] });
+                .lit(if p.monochrome { 0.0 } else { auto[0] - auto[2] });
             // A printer's partial correction toward grey from the frame's own metered colour,
             // when no neutral was picked: the rest of a light's colour stays in the print.
             match (p.key, neutral, p.monochrome) {
@@ -326,7 +331,7 @@ impl Converter {
             factor,
             exponent,
             scale,
-            colour: look::Colour::new(p, neutral.map(levelled)),
+            colour: look::Colour::new(p, neutral),
             monochrome: p.monochrome,
             white_gain: libm::exp2f(finite(p.whites, 0.0).clamp(-50.0, 50.0) / 100.0),
             black_point: finite(p.blacks, 0.0).clamp(-50.0, 50.0) / 100.0 * 0.2,
@@ -819,6 +824,28 @@ mod tests {
         assert!(before[0] > before[1] + 0.02, "the cast shows: {before:?}");
         let after = Converter::new(&a, &neutral(), Encoding::Srgb, Some(scan_of(0.4))).convert(scan_of(0.4));
         assert!((after[0] - after[1]).abs() < 2e-3 && (after[1] - after[2]).abs() < 2e-3, "{after:?}");
+    }
+
+    #[test]
+    fn a_picked_grey_replaces_the_automatic_balance() {
+        // The measured balance corrects the same cast the pick does: applied on top of the pick, it
+        // would tint the very spot that was picked, and the darker greys more.
+        let a = Analysis::manual(BASE);
+        let cast = [1.0, 0.93, 0.8];
+        let scan_of = |s: f32| [0, 1, 2].map(|ch| Encoding::Srgb.encode(negative(s * cast[ch], ch)));
+        for tone in [Tone::Paper, Tone::Linear] {
+            let p = Params { balance: [1.2, 1.0, 0.8], tone, ..neutral() };
+            let c = Converter::new(&a, &p, Encoding::Srgb, Some(scan_of(0.6)));
+            for s in [0.6, 0.15] {
+                let out = c.convert(scan_of(s));
+                assert!((out[0] - out[1]).abs() < 0.02 && (out[1] - out[2]).abs() < 0.02, "{tone:?} {s}: {out:?}");
+            }
+        }
+        // A pick with no colour to read (bare film) leaves the automatic balance alone.
+        let p = Params { balance: [1.2, 1.0, 0.8], ..neutral() };
+        let bare = BASE.map(|v| Encoding::Srgb.encode(v));
+        let (with, without) = (Converter::new(&a, &p, Encoding::Srgb, Some(bare)), Converter::new(&a, &p, Encoding::Srgb, None));
+        assert_eq!(with.convert(scan_of(0.3)), without.convert(scan_of(0.3)));
     }
 
     #[test]
