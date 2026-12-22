@@ -20,7 +20,7 @@ pub(crate) use confirm::album_entries;
 pub use confirm::confirm_dialog;
 pub use cull::{MAX_BURST_GAP, clamp_cull_burst, cull_params, fmt_gap, parse_gap};
 use export::group_checklist;
-pub(crate) use export::preset_lzw_note;
+pub(crate) use export::{export_more_reset, preset_lzw_note};
 pub(crate) use frame::field_escape_closes;
 pub use frame::{ConfirmStyle, confirm_style, list_height, prompt};
 use frame::{
@@ -836,6 +836,7 @@ fn dialog_title(app: &LightcraftApp, dlg: &Dialog) -> String {
         Dialog::NewAlbum { .. } => "Create Album",
         Dialog::RenameAlbum { .. } => "Rename Album",
         Dialog::Rename { .. } => "Rename Photos",
+        Dialog::Import { .. } if app.ui.settings.film_only => "Import Scans",
         Dialog::Import { .. } => "Import Photos",
         Dialog::LightroomResult { .. } => "Lightroom Catalog Import",
         Dialog::LabelNames { .. } => "Edit Color Label Names",
@@ -933,7 +934,16 @@ fn cancel_label(dlg: &Dialog, sam: &SamState) -> &'static str {
 /// The label of a dialog's confirm button (empty: it has none).
 fn ok_label(app: &LightcraftApp, dlg: &Dialog, informational: bool, sam: &SamState) -> String {
     match dlg {
+        Dialog::Import { opts } if app.ui.settings.film_only && !opts.move_files => {
+            let n = opts.selected_paths().len();
+            let verb = if opts.convert { "Import and Convert" } else { "Import" };
+            crate::i18n::tr_format!("{verb} {n} Scan{}", crate::i18n::plural_s(n), verb = crate::i18n::tr(verb), n = n)
+        }
         Dialog::Import { opts } => import_ok_label(opts),
+        Dialog::Export { .. } if app.ui.settings.film_only => {
+            let n = app.session.selection.ids.len().max(1);
+            crate::i18n::tr_format!("Export {n} Frame{}", crate::i18n::plural_s(n), n = n)
+        }
         Dialog::Export { .. } => photos_ok_label("Export", app.session.selection.ids.len().max(1)),
         Dialog::SamModel { .. } => sam_ok_label(dlg, sam).to_string(),
         _ => fixed_ok_label(app, dlg, informational).to_string(),

@@ -187,6 +187,8 @@ pub struct AppSettings {
     pub appearance_mode: AppearanceMode,
     /// The app as a film-negative converter only ([`crate::film_mode`]); on by default on macOS.
     pub film_only: bool,
+    /// The film converter's import review: convert the scans as they come in (its last answer).
+    pub convert_on_import: bool,
     /// The theme of the dark appearance.
     pub dark_theme: DarkTheme,
     /// The theme of the light appearance.
@@ -265,6 +267,7 @@ impl Default for AppSettings {
             keymap: Default::default(),
             appearance_mode: AppearanceMode::Dark,
             film_only: cfg!(target_os = "macos"),
+            convert_on_import: true,
             dark_theme: DarkTheme::Charcoal,
             light_theme: LightTheme::Silver,
             favorite_themes: Vec::new(),

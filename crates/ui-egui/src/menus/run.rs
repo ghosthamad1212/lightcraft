@@ -1620,7 +1620,11 @@ fn ui_commands_10(app: &mut LightcraftApp, ctx: &egui::Context, id: &str, p: &Va
             // chosen in the dialog still brings its own, and Export with Previous repeats it.
             opts.rights = None;
             // no previous export: 2048 px long edge; a previous full-size export: full size
-            let full_size = opts.resize.is_none() && lightcraft_engine::export::ExportOptions::has_size_param(&prev);
+            // (the film converter: full size either way, a scan is exported to be the finished picture)
+            let sized = lightcraft_engine::export::ExportOptions::has_size_param(&prev);
+            let full_size = opts.resize.is_none() && (sized || app.ui.settings.film_only);
+            // settings the film converter's short dialog folds away are shown when they are in use
+            crate::dialogs::export_more_reset(ctx);
             let resize = opts.resize.unwrap_or_default();
             app.ui.dialog = Some(Dialog::Export { opts, full_size, resize, preset_name: String::new(), limit_kb: u("limitKb", 0) as u32, dir });
             Ok(Value::Null)

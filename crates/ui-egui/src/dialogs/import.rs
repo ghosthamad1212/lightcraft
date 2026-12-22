@@ -99,6 +99,10 @@ pub struct ImportDialog {
     /// What to do with those: `restore` (the default: the photo comes back with its edits), `fresh`
     /// (imported as a new photo, the old record deleted) or "" (leave them) — the `onDeleted` param.
     pub on_deleted: String,
+    /// The film converter's choice: convert the new scans as one roll once they are in the library.
+    pub convert: bool,
+    /// With `convert`: the film preset ("" = the film model's own default).
+    pub film: String,
     /// The scan's folder walk stopped at a depth or entry limit: there may be more photos than the
     /// review lists ([`ScanOutput::truncated`]; `scanLimited` in the `library.importPreview` reply).
     pub scan_limited: bool,

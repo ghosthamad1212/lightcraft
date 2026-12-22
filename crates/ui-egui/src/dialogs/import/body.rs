@@ -247,7 +247,11 @@ fn body_inner(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &mut ImportDialog) 
             }
         });
     }
-    thumb_size_slider(app, ui);
+    // (the film converter's review is a short one: its thumbnails keep the size last chosen)
+    let film = app.ui.settings.film_only;
+    if !film {
+        thumb_size_slider(app, ui);
+    }
     // candidate grid
     let cell = thumb_size(app.ui.import_thumb_size).min(ui.available_width().max(1.0));
     let avail = ui.available_width();
@@ -288,7 +292,62 @@ fn body_inner(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &mut ImportDialog) 
     // (in a measuring run too: see `note_dialog_bottom`)
     ui.ctx().data_mut(|m| m.insert_temp(egui::Id::unique((GRID_BOTTOM, controls::measuring(ui))), grid.inner_rect.bottom()));
     ui.add_space(4.0);
-    // options
+    let more = if film { film_rows(ui, &t, d) } else { true };
+    if more {
+        source_rows(app, ui, d);
+    }
+    trashed_row(ui, d);
+    if more {
+        detail_rows(app, ui, d);
+    }
+}
+
+/// The film converter's part of the review: convert the scans as they come in, the film they are on, and
+/// one line on what happens to the files, with everything else folded away. Says whether the rest is shown:
+/// unfolded, or a copy or move, whose destination must not be out of sight.
+fn film_rows(ui: &mut egui::Ui, t: &Tokens, d: &mut ImportDialog) -> bool {
+    use lightcraft_pipeline::negative::film::PRESETS;
+    controls::check(ui, "check:importConvert", "Convert negatives", &mut d.convert);
+    let note = if d.convert {
+        "The scans are converted together as one roll. Untick this for slides and finished pictures."
+    } else {
+        "The scans are imported as they are. You can convert them later."
+    };
+    ui.label(egui::RichText::new(crate::i18n::tr(note)).color(t.text_dim).small());
+    if d.convert {
+        field(ui, "Film", |ui| {
+            let films: Vec<(&str, &str)> = PRESETS.iter().map(|p| (p.name, p.name)).collect();
+            let shown = if d.film.is_empty() {
+                lightcraft_pipeline::negative::preset_of(&lightcraft_develop::Negative::default()).name
+            } else {
+                d.film.as_str()
+            };
+            if let Some(film) = controls::select(ui, "importFilm", "Film", shown, &films, false) {
+                d.film = film;
+            }
+        });
+    }
+    if d.copy {
+        return true;
+    }
+    let open_id = egui::Id::unique("import-film-more");
+    let mut open = ui.ctx().data(|m| m.get_temp::<bool>(open_id)).unwrap_or(false);
+    ui.horizontal(|ui| {
+        if choice(ui, "importMore", if open { "Fewer Options" } else { "More Options" }, open).clicked() {
+            open = !open;
+        }
+        let r = ui.label(egui::RichText::new(crate::i18n::tr("Your files stay where they are.")).color(t.text_dim).small());
+        register(ui, "label:importFilmFiles", r.rect);
+    });
+    if !controls::measuring(ui) {
+        ui.ctx().data_mut(|m| m.insert_temp(open_id, open));
+    }
+    open
+}
+
+/// Where the photos come from and whether they are added in place, copied or moved, with a copy's destination.
+fn source_rows(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &mut ImportDialog) {
+    let t = Tokens::get(ui.ctx());
     if !d.sources.is_empty() {
         field(ui, "Source", |ui| {
             // (whether each source is a folder is checked off the UI thread, once)
@@ -462,6 +521,10 @@ fn body_inner(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &mut ImportDialog) 
                 .small(),
         );
     }
+}
+
+/// What to do with the files whose photo is in Recently Deleted, when there are any.
+fn trashed_row(ui: &mut egui::Ui, d: &mut ImportDialog) {
     if d.trashed.iter().any(|t| *t) {
         field(ui, "In Recently Deleted", |ui| {
             if let Some(value) = controls::select(
@@ -482,6 +545,10 @@ fn body_inner(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &mut ImportDialog) 
             );
         });
     }
+}
+
+/// What the new photos get: an album, a preset, metadata, keywords and batch edits.
+fn detail_rows(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &mut ImportDialog) {
     let mut albums = crate::album_picker::entries_from(&app.session.catalog, |_| None);
     albums.retain(|a| a.folder || !a.smart);
     // Catalog changes while the review is open must not leave a hidden, unselectable destination.

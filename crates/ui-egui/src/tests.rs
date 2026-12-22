@@ -55,6 +55,7 @@ mod edit_layout;
 mod empty_library;
 mod error_kinds;
 mod export_dropdowns;
+mod film_flow;
 mod filmstrip;
 mod filmstrip_drag;
 mod find_similar;

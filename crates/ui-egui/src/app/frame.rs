@@ -52,6 +52,12 @@ impl LightcraftApp {
             && self.library_problem.as_ref().is_none_or(|p| p.dismissed)
             && let Some(dialog) = startup::open_at_startup(self.ui.seen_version.as_deref(), self.headless_host)
         {
+            if self.ui.settings.film_only && matches!(dialog, state::Dialog::Welcome { .. }) {
+                // the tour teaches the photo library and raw developer the film converter leaves
+                // out; its empty library says how to start
+                self.ui.record_startup_dialog_seen();
+                return;
+            }
             self.ui.dialog = Some(dialog);
             // a drop queued on this same frame (a delivered file, a host drop on the first pass)
             // arrived before the dialog did: mark it, so it waits behind the dialog and imports

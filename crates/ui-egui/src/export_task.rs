@@ -271,6 +271,13 @@ fn export_summary(files: &[Value], photos: Option<&Value>, total: usize, cancell
     m
 }
 
+/// The one folder every exported file is in, when there is one.
+fn common_folder(files: &[Value]) -> Option<String> {
+    let mut folders = files.iter().filter_map(|f| std::path::Path::new(f.get("path")?.as_str()?).parent());
+    let first = folders.next()?;
+    folders.all(|f| f == first).then(|| first.to_string_lossy().into_owned())
+}
+
 /// Per frame: keep the activity row up to date; when the batch finishes, report it.
 pub fn poll(app: &mut LightcraftApp, ctx: &egui::Context) {
     let Some(task) = &app.export else { return };
@@ -287,6 +294,11 @@ pub fn poll(app: &mut LightcraftApp, ctx: &egui::Context) {
             let msg = match r {
                 Ok((files, photos, _)) => {
                     let mut m = export_summary(&files, photos.as_ref(), total, cancelled);
+                    if app.ui.settings.film_only
+                        && let Some(folder) = common_folder(&files)
+                    {
+                        m += &crate::i18n::tr_format!(" · in {folder}", folder = folder);
+                    }
                     let mut last = json!({"files": files, "cancelled": cancelled, "applePhotos": photos});
                     if let Some(w) = &warning {
                         m += " · ";
