@@ -421,13 +421,13 @@ fn toward_yellow_blue(point: [f32; 3], to: [f32; 3], share: f32, base: [f32; 3])
 
 /// How far a frame's print exposure follows its own meter reading rather than the roll's: a
 /// printer meters each frame, and a lab evens a roll out only partly.
-const KEY_OWN: f32 = 0.6;
+pub(crate) const KEY_OWN: f32 = 0.6;
 
 /// How far a frame's `grade` follows its own meter reading rather than the roll's. Most of what this
 /// does is in [`crate::print::Print::new`]'s dark-scene limit: a thin frame is judged a dark scene
 /// partly against its own reading, so fewer of them are held down as night. The paper's contrast
 /// follows the same value, which matters less.
-const GRADE_OWN: f32 = 0.25;
+pub(crate) const GRADE_OWN: f32 = 0.25;
 
 /// The roll's key: per channel, the mean density of its frames' keys (on frames already brought
 /// to one scan level).

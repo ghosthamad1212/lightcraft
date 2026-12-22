@@ -127,6 +127,12 @@ const KEY_FOLLOW: f32 = 0.3;
 /// On a roll, the thinnest key that is not a dark scene is at most this many times the roll's
 /// key ([`LOW_KEY`] otherwise).
 const ROLL_NIGHT: f32 = 1.6;
+/// How much denser than its roll (stops of density, mean of the channels) a frame's metered key is
+/// when the dark-scene limit begins to give way, and when it is gone. Such a negative got more light
+/// than the roll's frames, so it is no night scene, however thin its key reads between the black and
+/// white points: ceiling lamps or a window in the picture stretch that range and push an ordinary
+/// room's key down it.
+const OVER_EXPOSED: (f32, f32) = (0.1, 0.3);
 /// Share of the colour gain lost between the key and the white point: highlights desaturate on
 /// their way to paper white.
 const HIGHLIGHT_COLOUR: f32 = 0.8;
@@ -225,6 +231,13 @@ impl Print {
     /// `grade` is the key that says when the frame is a dark scene, and that the contrast is chosen
     /// for: on a roll one between the roll's and the frame's own; `None` for a single frame.
     pub fn new(key: f32, grade: Option<f32>, shadow: f32, stops: f32, surface: Surface) -> Self {
+        Self::new_exposed(key, grade, shadow, stops, surface, 0.0)
+    }
+
+    /// [`Print::new`] for a frame of a roll whose metered key is `over` stops of density denser
+    /// than the roll's (negative: thinner). A denser one is not held down as a dark scene
+    /// ([`OVER_EXPOSED`]). A single frame (`grade` `None`) takes no notice.
+    pub fn new_exposed(key: f32, grade: Option<f32>, shadow: f32, stops: f32, surface: Surface, over: f32) -> Self {
         let dmax = surface.dmax();
         let stops = if stops.is_finite() { stops.clamp(1.0, 10.0) } else { crate::DISPLAY_STOPS };
         // A key thinner than LOW_KEY is a dark scene: it prints darker than mid-grey, more so the
@@ -239,14 +252,18 @@ impl Print {
         // it prints lighter than mid-grey.
         let grade_given = matches!(grade, Some(g) if g.is_finite());
         let dark = if grade_given { 0.0 } else { DARK_SCENE };
-        let guard = |k: f32| if k < low { low + dark * (low - k) } else { k.min(HIGH_KEY) };
+        let held = |k: f32, low: f32| if k < low { low + dark * (low - k) } else { k.min(HIGH_KEY) };
+        // a frame exposed more than its roll: the limit gives way for its key, toward the key itself
+        let release =
+            if grade_given && over.is_finite() { ((over - OVER_EXPOSED.0) / (OVER_EXPOSED.1 - OVER_EXPOSED.0)).clamp(0.0, 1.0) } else { 0.0 };
+        let key_low = if key < low { low - release * (low - key) } else { low };
         let lift = match grade {
-            Some(g) if g.is_finite() && key.is_finite() => KEY_FOLLOW * (key.clamp(0.05, 0.95).max(low) - LOW_KEY),
+            Some(g) if g.is_finite() && key.is_finite() => KEY_FOLLOW * (key.clamp(0.05, 0.95).max(key_low) - LOW_KEY),
             _ => 0.0,
         };
-        let key = if key.is_finite() { guard(key).clamp(0.05, 0.95) } else { 0.4 };
+        let key = if key.is_finite() { held(key, key_low).clamp(0.05, 0.95) } else { 0.4 };
         let grade = match grade {
-            Some(g) if g.is_finite() => guard(g).clamp(0.05, 0.95),
+            Some(g) if g.is_finite() => held(g, low).clamp(0.05, 0.95),
             _ => key,
         };
         // the picture's deep shadows, below the key
@@ -482,6 +499,20 @@ mod tests {
         // a night frame on an ordinary roll stays dark
         let night = Print::new(0.12, Some(0.3), 0.0, 3.0, Surface::Glossy).one([q(0.12); 3])[1];
         assert!(night < 0.5 * on_roll, "{night} {on_roll}");
+    }
+
+    #[test]
+    fn a_frame_denser_than_its_roll_is_not_printed_as_a_night_scene() {
+        // a lit room with ceiling lamps: the lamps stretch the range, so the key reads thin
+        // although the negative got more light than the roll's frames
+        let q = |u: f32| (libm::exp2f(u * 3.0) - 1.0) / 7.0;
+        let at = |grade: Option<f32>, over: f32| Print::new_exposed(0.2, grade, 0.0, 3.0, Surface::Glossy, over).one([q(0.2); 3])[1];
+        let night = at(Some(0.25), 0.0);
+        assert!(at(Some(0.25), 0.4) > 1.2 * night, "{night} {}", at(Some(0.25), 0.4));
+        // a frame thinner than its roll stays as dark as before
+        assert_eq!(at(Some(0.25), -0.4), night);
+        // a single frame has no roll to be denser than
+        assert_eq!(at(None, 0.4), at(None, 0.0));
     }
 
     #[test]
