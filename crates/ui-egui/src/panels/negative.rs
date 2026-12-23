@@ -488,6 +488,14 @@ fn save_stock(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &lightcraft_develop
             draft = Some(app.session.presets.iter().find(|p| has.as_ref() == Some(&p.id)).map(|p| p.name.clone()).unwrap_or_default());
             ui.ctx().data_mut(|d| d.insert_temp(egui::Id::unique("negative-stock-focus"), true));
         }
+        if draft.is_none() {
+            ui.add_space(6.0);
+            if step_button(ui, "negative-references", "Set Sliders from References…", false, true)
+                && let Err(e) = app.run("negative.chooseReferences", json!({}))
+            {
+                app.toast(ui.ctx(), e);
+            }
+        }
         let Some(text) = draft.as_mut() else { return };
         let mut close = false;
         ui.horizontal(|ui| {

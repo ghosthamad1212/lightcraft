@@ -763,6 +763,7 @@ fn ui_commands_3(app: &mut LightcraftApp, ctx: &egui::Context, id: &str, p: &Val
             app.toast(ctx, "Layout Image On");
             Ok(json!({"layoutImage": app.ui.layout_image}))
         }
+        "negative.chooseReferences" => negative_references_command(app, ctx, p),
         "view.layoutImage" => {
             let show = p.get("show").and_then(Value::as_bool).unwrap_or(!app.ui.layout_image.show);
             // nothing chosen yet: showing it chooses one first
@@ -2181,6 +2182,41 @@ fn find_missing_done(app: &mut LightcraftApp, ctx: &egui::Context, plan: Result<
             app.ui.last_find_missing_result = Some(Err(e));
         }
     }
+}
+
+/// The `negative.chooseReferences` command: `develop.negativeReferences` with the pictures chosen in
+/// a dialog, and how it went told in a toast.
+fn negative_references_command(app: &mut LightcraftApp, ctx: &egui::Context, p: &Value) -> Result<Value, String> {
+    let mut p = p.as_object().cloned().unwrap_or_default();
+    if !p.contains_key("paths") {
+        let req = PickRequest::files(
+            Some(crate::i18n::tr("Choose Reference Pictures").into()),
+            crate::i18n::tr("Photos"),
+            &["jpg", "jpeg", "png", "tif", "tiff", "webp", "heic"],
+        );
+        let asked = Value::Object(p.clone());
+        let paths = match crate::pick::ask(app, "negative.chooseReferences", &asked, "paths", req, |s| s.pick_files.as_mut().map(|f| f())) {
+            Picked::Now(paths) => paths,
+            Picked::Later => return Ok(Value::Null),
+            Picked::Unavailable => return Err("no file dialog on this platform; supply paths".into()),
+        };
+        if paths.is_empty() {
+            return Ok(Value::Null);
+        }
+        p.insert("paths".into(), json!(paths));
+    }
+    let r = app.run("develop.negativeReferences", Value::Object(p))?;
+    let references = r["references"].as_array().map_or(0, Vec::len);
+    let used = r["references"].as_array().map_or(0, |v| v.iter().filter(|v| v["skipped"].is_null()).count());
+    let mut text = crate::i18n::tr("Set the sliders of {n} frames from {k} reference pictures")
+        .replace("{n}", &r["changed"].to_string())
+        .replace("{k}", &used.to_string());
+    if used < references {
+        text.push_str(". ");
+        text.push_str(&crate::i18n::tr("{n} were left out: they show none of the selected frames").replace("{n}", &(references - used).to_string()));
+    }
+    app.toast(ctx, text);
+    Ok(r)
 }
 
 /// The `photo.locate` command.

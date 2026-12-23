@@ -68,7 +68,7 @@ pub(crate) const SCAN: SourceLevel = SourceLevel::Preview;
 
 /// Scans of a roll read and measured at once: a decoder keeps only part of a machine busy, and each
 /// one running holds a whole raw file in memory.
-const AT_ONCE: usize = 4;
+pub(crate) const AT_ONCE: usize = 4;
 
 /// The crop's box of photo `id`'s oriented scan (straightening left aside): what is measured.
 fn framed(src: &lightcraft_raster::Rgb32f, d: &DevelopSettings) -> lightcraft_raster::Rgb32f {

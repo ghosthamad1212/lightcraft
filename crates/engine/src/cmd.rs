@@ -37,6 +37,7 @@ mod merge;
 pub mod metadata;
 pub mod missing;
 pub(crate) mod negative;
+mod negative_refs;
 pub use negative::{BlurMeasure, FILM_STOCKS, STOCK_SLIDERS, base_warning, has_stock};
 mod organize;
 mod prefs;
@@ -164,6 +165,7 @@ pub fn command_specs() -> &'static [CommandSpec] {
         v.extend(library::specs());
         v.extend(develop::specs());
         v.extend(negative::specs());
+        v.extend(negative_refs::specs());
         v.extend(color::specs());
         v.extend(curves::specs());
         v.extend(masks::specs());

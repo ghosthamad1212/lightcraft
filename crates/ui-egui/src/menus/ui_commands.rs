@@ -178,6 +178,8 @@ pub const UI_COMMANDS: &[UiCommand] = &[
     ("panel.masking", "Masking", Some("M"), "Window"),
     ("panel.redeye", "Red Eye", None, "Window"),
     ("panel.negative", "Convert Negative", None, ""),
+    // {paths?, ids?}: asks for the pictures when `paths` is not given
+    ("negative.chooseReferences", "Set Sliders from References…", None, ""),
     ("panel.presets", "Presets", Some("Shift+P"), "Window"),
     ("panel.info", "Info", Some("I"), "Window"),
     ("panel.keywords", "Keywords", Some("K"), "Window"),
