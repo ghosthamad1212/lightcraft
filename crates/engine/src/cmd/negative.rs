@@ -162,22 +162,30 @@ pub(crate) fn keeping_measurement(d: &DevelopSettings, mut out: DevelopSettings)
     out
 }
 
-/// A scan's first conversion: the capture sharpening a raw file starts with sharpens the camera's
-/// noise, which inverting a dense negative lifts (most in the blue layer, under the orange mask),
-/// so the converted picture shows a crisp digital speckle over the film's grain. Turns that default
-/// sharpening off; sharpening the user set stays. Whether it changed anything.
-fn film_detail(d: &mut DevelopSettings) -> bool {
+/// A scan's first conversion: the detail defaults a raw file starts with are meant for a digital
+/// capture. On a negative the film's grain is the texture, so it gets less sharpening and less colour
+/// noise reduction (which smooths the grain's colour away). CineStill 800 stock is grainier, so it is
+/// sharpened less and keeps a little colour smoothing. Settings the user changed stay. Whether it
+/// changed anything.
+fn film_detail(d: &mut DevelopSettings, n: &Negative) -> bool {
+    let (sharpen, colour) = if lightcraft_pipeline::negative::preset_of(n).name == "CineStill 800" { (15.0, 10.0) } else { (30.0, 0.0) };
     let raw = DevelopSettings::for_raw(0.0, 0.0).detail;
     let t = &mut d.detail;
-    let untouched = t.sharpen_amount == raw.sharpen_amount
+    let mut changed = false;
+    let sharpening_untouched = t.sharpen_amount == raw.sharpen_amount
         && t.sharpen_radius == raw.sharpen_radius
         && t.sharpen_detail == raw.sharpen_detail
         && t.sharpen_masking == raw.sharpen_masking;
-    if untouched && t.sharpen_amount > 0.0 {
-        t.sharpen_amount = 0.0;
-        return true;
+    if sharpening_untouched && t.sharpen_amount > 0.0 {
+        t.sharpen_amount = sharpen;
+        changed = true;
     }
-    false
+    let colour_untouched = t.nr_color == raw.nr_color && t.nr_color_detail == raw.nr_color_detail && t.nr_color_smoothness == raw.nr_color_smoothness;
+    if colour_untouched && t.nr_color > 0.0 {
+        t.nr_color = colour;
+        changed = true;
+    }
+    changed
 }
 
 /// Measures one scan alone with the options `n` stores.
@@ -585,7 +593,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Convert Negative",
             [],
             None,
-            "{on?: bool (default true; false changes the other choices and leaves the conversion off), measure?: bool (measure the scan again, also while off), clearBase?: bool, clearGray?: bool (both gray points), advanced?: bool, preset?: film preset name, tone?, look?: names (\"\" = the preset's), paper?: glossy|lustre (the paper the `paper` tone prints on: lustre has softer blacks; \"\" = glossy), wb?: name (\"\" = As Shot: presets set none), presat?: 1..5 (null = the preset's), autoBalance?: neutral|warm|cool|average|blend|grey_line|off (grey_line fits a straight grey line in density over the frame, or the roll, and measures again), border?: 0..45 (% of each edge the measurement leaves out, default 15), whiteClip?, blackClip?: 0..5 (% of samples clipped, default 0.3 and 1), clipMethod?: channel|shared (shared keeps the colour balance), baseFromBorder?: bool (take the film base from unexposed film in the border strip when there is some; default true), exposure?: -5..5 (stops: the Exposure slider; on a roll, how light every frame prints), saturation?: -50..50 (the Saturation slider; on a roll, how colourful every frame prints), contrast?, temp?, tint?: -50..50 (the Contrast, Temp and Tint sliders; on a roll, every frame's), stock?: a film stock's name or id (negative.stocks: its saved Exposure, Contrast, Saturation, Temp and Tint and its red, green and blue curves; a slider given in the same call wins; unknown: an error)} — the photo is a film negative, converted to a positive; switching it on measures the scan, and so does changing what the measurement reads (border, clips, clip method) → the conversion; `measuredBase` says where the film base came from (border or image); a scan's first conversion turns off the capture sharpening a raw file starts with (it sharpens camera noise, not grain), saying so in `sharpening`",
+            "{on?: bool (default true; false changes the other choices and leaves the conversion off), measure?: bool (measure the scan again, also while off), clearBase?: bool, clearGray?: bool (both gray points), advanced?: bool, preset?: film preset name, tone?, look?: names (\"\" = the preset's), paper?: glossy|lustre (the paper the `paper` tone prints on: lustre has softer blacks; \"\" = glossy), wb?: name (\"\" = As Shot: presets set none), presat?: 1..5 (null = the preset's), autoBalance?: neutral|warm|cool|average|blend|grey_line|off (grey_line fits a straight grey line in density over the frame, or the roll, and measures again), border?: 0..45 (% of each edge the measurement leaves out, default 15), whiteClip?, blackClip?: 0..5 (% of samples clipped, default 0.3 and 1), clipMethod?: channel|shared (shared keeps the colour balance), baseFromBorder?: bool (take the film base from unexposed film in the border strip when there is some; default true), exposure?: -5..5 (stops: the Exposure slider; on a roll, how light every frame prints), saturation?: -50..50 (the Saturation slider; on a roll, how colourful every frame prints), contrast?, temp?, tint?: -50..50 (the Contrast, Temp and Tint sliders; on a roll, every frame's), stock?: a film stock's name or id (negative.stocks: its saved Exposure, Contrast, Saturation, Temp and Tint and its red, green and blue curves; a slider given in the same call wins; unknown: an error)} — the photo is a film negative, converted to a positive; switching it on measures the scan, and so does changing what the measurement reads (border, clips, clip method) → the conversion; `measuredBase` says where the film base came from (border or image); a scan's first conversion lowers the sharpening and colour noise reduction a raw file starts with so the film's grain shows, saying so in `sharpening`",
             has_active,
             |s, p| {
                 let c = "develop.negative";
@@ -610,7 +618,7 @@ pub fn specs() -> Vec<CommandSpec> {
                 let first = on && !current.enabled && current.measured.is_none();
                 let mut out = Value::Null;
                 super::develop::edit(s, c, "Convert Negative", |d: &mut DevelopSettings| {
-                    let grain = first && film_detail(d);
+                    let grain = first && film_detail(d, &next);
                     if on {
                         choices.apply_curves(d, c)?;
                     }
@@ -641,7 +649,7 @@ pub fn specs() -> Vec<CommandSpec> {
                         out["border"] = json!(n.border);
                     }
                     if grain {
-                        out["sharpening"] = json!("off: the film's grain is the texture");
+                        out["sharpening"] = json!("set for film grain");
                     }
                     Ok(())
                 })?;
@@ -743,7 +751,7 @@ pub fn specs() -> Vec<CommandSpec> {
                     .zip(measured.iter().zip(&spaces).zip(&films))
                     .filter_map(|(id, ((m, space), film))| {
                         let mut d = (*s.develop_of(*id)?).clone();
-                        if !d.negative.enabled && d.negative.measured.is_none() && film_detail(&mut d) {
+                        if !d.negative.enabled && d.negative.measured.is_none() && film_detail(&mut d, &template) {
                             sharpened += 1;
                         }
                         choices.apply_curves(&mut d, c).ok()?;
@@ -771,7 +779,7 @@ pub fn specs() -> Vec<CommandSpec> {
                 s.commit(label, Op::Batch { ops })?;
                 let mut out = json!({"changed": n, "process": process.name(), "frames": report});
                 if sharpened > 0 {
-                    out["sharpening"] = json!("off: the film's grain is the texture");
+                    out["sharpening"] = json!("set for film grain");
                 }
                 if let Some(w) = s.develop_of(lead).and_then(|d| base_warning(&d.negative)) {
                     out["baseWarning"] = json!(w);

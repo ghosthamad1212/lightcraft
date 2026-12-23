@@ -657,7 +657,7 @@ fn a_crop_that_leaves_the_film_edge_out_still_takes_the_base_from_it() {
 }
 
 #[test]
-fn a_raws_default_sharpening_goes_off_on_its_first_conversion_and_a_chosen_one_stays() {
+fn a_raws_default_detail_is_lowered_on_its_first_conversion_and_a_chosen_one_stays() {
     let mut s = Session::with_demo();
     let id = s.active().unwrap();
     let mut d = (*s.develop_of(id).unwrap()).clone();
@@ -666,7 +666,9 @@ fn a_raws_default_sharpening_goes_off_on_its_first_conversion_and_a_chosen_one_s
     s.commit("t", op).unwrap();
     let r = s.execute("develop.negative", &json!({})).unwrap();
     assert!(r["sharpening"].is_string(), "{r}");
-    assert_eq!(s.develop_of(id).unwrap().detail.sharpen_amount, 0.0);
+    let (got, raw) = (s.develop_of(id).unwrap().detail, d.detail);
+    assert!(got.sharpen_amount > 0.0 && got.sharpen_amount < raw.sharpen_amount, "{got:?}");
+    assert!(got.nr_color < raw.nr_color, "{got:?}");
     // sharpening set after converting is kept when the conversion goes off and on again
     s.execute("develop.set", &json!({"control": "detail.sharpenAmount", "value": 60})).unwrap();
     s.execute("develop.negative", &json!({"on": false})).unwrap();
@@ -797,7 +799,7 @@ fn sync_and_paste_leave_a_converted_frame_its_own_measurement() {
 }
 
 #[test]
-fn converting_a_roll_turns_off_a_raws_default_sharpening_too() {
+fn converting_a_roll_lowers_a_raws_default_detail_too() {
     let mut s = Session::with_demo();
     let ids: Vec<_> = s.visible_cloned().into_iter().take(2).collect();
     for id in &ids {
@@ -808,7 +810,9 @@ fn converting_a_roll_turns_off_a_raws_default_sharpening_too() {
     }
     let r = s.execute("develop.negativeRoll", &json!({"ids": ids.iter().map(|i| i.0).collect::<Vec<_>>()})).unwrap();
     assert!(r["sharpening"].is_string(), "{r}");
-    assert!(ids.iter().all(|id| s.develop_of(*id).unwrap().detail.sharpen_amount == 0.0));
+    let raw = lightcraft_develop::DevelopSettings::for_raw(0.0, 0.0).detail;
+    let detail = |s: &Session, id| s.develop_of(id).unwrap().detail;
+    assert!(ids.iter().all(|id| detail(&s, *id).sharpen_amount < raw.sharpen_amount && detail(&s, *id).nr_color < raw.nr_color));
 }
 
 /// A roll of negatives of different scenes, in PNGs, imported and converted together.
