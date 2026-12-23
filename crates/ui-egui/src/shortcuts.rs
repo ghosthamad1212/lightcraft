@@ -593,7 +593,12 @@ pub fn handle(app: &mut LightcraftApp, ctx: &egui::Context) {
     if keyboard_owned(app, ctx) || app.recording_shortcut.is_some() || app.ui.name_edit.is_some() {
         return;
     }
-    let (mut fire, aliased, h_press) = pressed_commands(app, ctx, clips);
+    let (mut fire, mut aliased, h_press) = pressed_commands(app, ctx, clips);
+    if app.ui.settings.film_only {
+        // film-only mode has no panel for these tools, so their keys must not edit the photo unseen
+        fire.retain(|f| answers_in_film_only(f));
+        aliased.retain(|(id, _)| answers_in_film_only(id));
+    }
     let in_map = app.ui.view == crate::state::ViewMode::Map && !app.ui.fullscreen;
     for (id, params) in aliased {
         // `+` sizes the grid's thumbnails; in the Map view it zooms the map, as `=` does there
@@ -612,6 +617,12 @@ pub fn handle(app: &mut LightcraftApp, ctx: &egui::Context) {
     for f in fire {
         fire_command(app, ctx, &f, rotate_fires);
     }
+}
+
+/// Whether film-only mode lets a key run the command `id`: what its menus leave out does not run,
+/// except the tools the film panel and crop use themselves.
+fn answers_in_film_only(id: &str) -> bool {
+    !crate::film_mode::hides_command(id) || matches!(id, "tool.done" | "tool.none" | "tool.negBase" | "tool.negGray")
 }
 
 /// The keys pressed this frame: the commands to fire, the aliases (command and params) to run, and

@@ -737,11 +737,15 @@ pub fn specs() -> Vec<CommandSpec> {
                 let films = roll::films(&frames);
                 choices.apply_curves(&mut DevelopSettings::default(), c)?;
                 let lead_film = films[lead_at];
+                let mut sharpened = 0usize;
                 let ops: Vec<Op> = ids
                     .iter()
                     .zip(measured.iter().zip(&spaces).zip(&films))
                     .filter_map(|(id, ((m, space), film))| {
                         let mut d = (*s.develop_of(*id)?).clone();
+                        if !d.negative.enabled && d.negative.measured.is_none() && film_detail(&mut d) {
+                            sharpened += 1;
+                        }
                         choices.apply_curves(&mut d, c).ok()?;
                         d.negative = Negative {
                             measured: Some(lightcraft_pipeline::negative::stored(m)),
@@ -766,6 +770,9 @@ pub fn specs() -> Vec<CommandSpec> {
                 let n = ops.len();
                 s.commit(label, Op::Batch { ops })?;
                 let mut out = json!({"changed": n, "process": process.name(), "frames": report});
+                if sharpened > 0 {
+                    out["sharpening"] = json!("off: the film's grain is the texture");
+                }
                 if let Some(w) = s.develop_of(lead).and_then(|d| base_warning(&d.negative)) {
                     out["baseWarning"] = json!(w);
                 }

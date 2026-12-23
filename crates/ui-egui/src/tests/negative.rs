@@ -369,3 +369,26 @@ fn choosing_a_film_first_leaves_the_scan_a_negative() {
     let n = negative(&h);
     assert_eq!((n.preset.as_str(), n.enabled), ("Gold 200", false));
 }
+
+/// Film-only mode has no panel for the brush, heal or white balance tools, so their keys do nothing;
+/// switched off, they work again.
+#[test]
+fn film_only_mode_keeps_hidden_tools_keys_quiet() {
+    let mut h = demo();
+    h.app.ui.settings.film_only = true;
+    h.request("ui.menu.invoke", json!({"command": "photo.convertNegative"}), T);
+    h.settle(SETTLE);
+    let press = |h: &mut Headless, key: &str| {
+        let r = h.request("ui.key", json!({"key": key}), T);
+        assert_eq!(r["ok"], true, "{r}");
+        h.settle(SETTLE);
+    };
+    for key in ["B", "H", "W", "M"] {
+        press(&mut h, key);
+        assert_eq!(h.app.ui.right, RightPanel::Negative, "{key}");
+        assert_eq!(h.app.ui.tool, "", "{key}");
+    }
+    h.app.ui.settings.film_only = false;
+    press(&mut h, "B");
+    assert_eq!(h.app.ui.tool, "brush");
+}

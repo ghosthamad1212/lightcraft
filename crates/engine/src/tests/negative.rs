@@ -795,3 +795,18 @@ fn sync_and_paste_leave_a_converted_frame_its_own_measurement() {
     }
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[test]
+fn converting_a_roll_turns_off_a_raws_default_sharpening_too() {
+    let mut s = Session::with_demo();
+    let ids: Vec<_> = s.visible_cloned().into_iter().take(2).collect();
+    for id in &ids {
+        let mut d = (*s.develop_of(*id).unwrap()).clone();
+        d.detail = lightcraft_develop::DevelopSettings::for_raw(0.0, 0.0).detail;
+        let op = s.develop_op(*id, d, "t").unwrap();
+        s.commit("t", op).unwrap();
+    }
+    let r = s.execute("develop.negativeRoll", &json!({"ids": ids.iter().map(|i| i.0).collect::<Vec<_>>()})).unwrap();
+    assert!(r["sharpening"].is_string(), "{r}");
+    assert!(ids.iter().all(|id| s.develop_of(*id).unwrap().detail.sharpen_amount == 0.0));
+}
