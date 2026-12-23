@@ -256,6 +256,36 @@ fn picker_row(
     });
 }
 
+/// This frame's own white balance: click something neutral in the picture. It is applied after
+/// the conversion, so converting the roll again keeps it.
+fn white_balance_row(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &lightcraft_develop::DevelopSettings) {
+    labelled_row(ui, "White Balance", 28.0, |ui| {
+        let t = Tokens::get(ui.ctx());
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            let active = app.ui.tool == "wbPicker";
+            let tip = crate::i18n::tr("White Balance Selector");
+            if crate::widgets::icon_button(ui, "wbPicker", Icon::Picker, vec2(28.0, 28.0), active, true, tip).clicked() {
+                if active {
+                    app.ui.tool.clear();
+                } else if let Err(e) = app.run("tool.wbPicker", json!({})) {
+                    app.toast(ui.ctx(), e);
+                }
+            }
+            let picked = d.wb.mode != lightcraft_develop::WbMode::AsShot;
+            if picked
+                && flat_button(ui, "negative-clearWb", "Clear", 0.0, false, true)
+                && let Err(e) = app.run("develop.wb", json!({"mode": "asShot"}))
+            {
+                app.toast(ui.ctx(), e);
+            }
+            let source = crate::i18n::tr(if picked { "Picked" } else { "As Shot" });
+            ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                ui.add(egui::Label::new(egui::RichText::new(source).font(t.font(12.0)).color(t.text_label)).truncate());
+            });
+        });
+    });
+}
+
 /// Under the border selector, while the picked film base is not clear film: what is wrong, and the
 /// way back to the measured one.
 fn base_pick_warning(app: &mut LightcraftApp, ui: &mut egui::Ui, n: &lightcraft_develop::Negative) {
@@ -831,6 +861,9 @@ pub fn show(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) {
     if n.enabled {
         for c in PRINT {
             control(app, ui, &d, c, !(mono && c == "negative.saturation"));
+        }
+        if !mono {
+            white_balance_row(app, ui, &d);
         }
         ui.add_space(10.0);
     } else {

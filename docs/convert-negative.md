@@ -21,6 +21,10 @@ back and keeps the imported scans.
 2. **Simple** shows the film preset (Standard, Portra 160 / 400, Ektar 100, Gold 200, ColorPlus 200,
    UltraMax 400, Superia 400, C200, Pro 400H, CineStill 800, Monochrome) and six sliders: Exposure,
    Brightness, Contrast, Temp, Tint and Saturation.
+   **White Balance** under them fixes one frame: click the selector, then something light grey or
+   white in the picture (a near-black spot has no colour to read). It applies after the conversion, so
+   converting the roll again keeps it. **Clear** goes back to As Shot. For a cast that differs between
+   shadows and highlights, use the Color Balance fold.
 3. **Advanced** adds:
    - **Film Base**: click the selector, then click the unexposed border of the film on the photo. The
      picked colour is the film base over the measured one; the picture's measured black and white

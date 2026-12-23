@@ -1437,7 +1437,10 @@ fn ui_commands_8(app: &mut LightcraftApp, _ctx: &egui::Context, id: &str, p: &Va
                     return Some(app.session.execute("mask.add", &json!({"kind": tool})).map_err(|e| e.to_string()));
                 }
                 "wbPicker" => {
-                    app.ui.right = RightPanel::Edit;
+                    // the film panel has its own button for it
+                    if app.ui.right != RightPanel::Negative {
+                        app.ui.right = RightPanel::Edit;
+                    }
                     app.ui.view = ViewMode::Detail;
                     app.ui.tool = "wbPicker".into();
                 }
