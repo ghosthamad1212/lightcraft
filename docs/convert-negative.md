@@ -7,6 +7,12 @@ saved in a preset and undone, and previews and exports convert with the same num
 
 ## Using it
 
+In film-only mode (View ▸ Film Only) the import review has **Convert negatives**, ticked at first and
+remembered: the new scans are converted together as one roll (with the film chosen beside it) and left
+selected, so the next step is Export. Untick it for slides and finished pictures. Export opens with format,
+quality, size (full size) and folder; the rest is under **More Options**. Undo once takes the conversion
+back and keeps the imported scans.
+
 1. Select the scan and choose **Photo ▸ Convert Negative**. The conversion goes on and the **Convert
    Negative** panel opens. Switching it on measures the scan once: the film base (the unexposed film,
    orange on colour negative film), each channel's black and white point, and a balance that makes the

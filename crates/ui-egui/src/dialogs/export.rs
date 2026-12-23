@@ -2,6 +2,7 @@ use self::core::{check, choice_combo, num};
 use super::{ControlSpec, LightcraftApp, Section, SettingsGroup, Tokens, Track};
 
 mod core;
+pub(crate) use self::core::export_more_reset;
 
 /// SDK export settings over the existing dialog draft. Measuring never mutates the live draft.
 pub(super) fn export_body(app: &mut LightcraftApp, ui: &mut egui::Ui, tokens: &Tokens, dialog: &mut super::Dialog) {
@@ -275,8 +276,8 @@ pub(super) const START_NUMBER: ControlSpec = spec("export.startNumber", "Start n
 
 const PPI: ControlSpec = spec("export.ppi", "Resolution (ppi)", 1.0, 1200.0, 240.0, 1.0);
 
-/// Image Sizing: full size, or a resize mode and its value(s), don't enlarge, ppi.
-pub(super) fn export_size(ui: &mut egui::Ui, full: &mut bool, r: &mut lightcraft_engine::export::Resize, ppi: &mut u16) {
+/// Image Sizing: full size, or a resize mode and its value(s), don't enlarge.
+pub(super) fn export_size(ui: &mut egui::Ui, full: &mut bool, r: &mut lightcraft_engine::export::Resize) {
     use lightcraft_engine::export::ResizeMode as R;
     const MODES: [(R, &str, &str); 8] = [
         (R::LongEdge, "Long Edge", "longEdge"),
@@ -322,6 +323,10 @@ pub(super) fn export_size(ui: &mut egui::Ui, full: &mut bool, r: &mut lightcraft
         }
         check(ui, "check:exportDontEnlarge", "Don't enlarge", &mut r.dont_enlarge);
     }
+}
+
+/// The resolution written in the file.
+pub(super) fn export_ppi(ui: &mut egui::Ui, ppi: &mut u16) {
     let mut p = *ppi as f64;
     if num(ui, &PPI, &mut p) {
         *ppi = p as u16;

@@ -26,6 +26,8 @@ pub struct ImportTask {
     /// The library photos the skipped duplicates match (shown when nothing new was added).
     existing: Vec<u64>,
     pub failed: usize,
+    /// The film converter: convert the new scans as one roll once they are all in.
+    convert: Option<RollConvert>,
     /// Move: originals moved, and sources left in place (reported by the engine with a reason).
     pub moved: usize,
     pub kept: usize,
@@ -54,6 +56,21 @@ pub struct ImportTask {
     /// The import's row in the activity stack (its ✕ and `activity.cancel` set the run's cancel flag).
     guard: Option<lightcraft_engine::activity::TaskGuard>,
 }
+
+/// The conversion an import in the film converter ends with.
+#[derive(Debug, Default)]
+struct RollConvert {
+    /// The film preset ("" = the default).
+    film: String,
+    /// The scans this import added, in order.
+    ids: Vec<u64>,
+    /// Frames drawn since the import ended: the note that it converts must be on screen before the
+    /// measurement, which holds up the window while it reads the roll.
+    waited: Option<u8>,
+}
+
+/// Frames the "Converting" note gets before the measurement starts.
+const NOTE_FRAMES: u8 = 3;
 
 impl ImportTask {
     /// Whether it has its row in the activity list yet (it gets one on its first tick).
@@ -274,6 +291,10 @@ pub fn start(app: &mut LightcraftApp, d: &ImportDialog) -> Result<Value, String>
     }
     let total = queue.len();
     let mut task = ImportTask::new(queue, params, undo0, false);
+    if app.ui.settings.film_only {
+        app.ui.settings.convert_on_import = d.convert;
+        task.convert = d.convert.then(|| RollConvert { film: d.film.clone(), ..Default::default() });
+    }
     task.listed = app.review_listed.take();
     app.import = Some(task);
     app.renderer.forget_imports();
@@ -288,7 +309,10 @@ pub fn start_paths(app: &mut LightcraftApp, paths: Vec<String>) -> Result<Value,
     }
     let undo0 = app.session.undo.len();
     let total = paths.len();
-    app.import = Some(ImportTask::new(paths, json!({"mode": "add"}), undo0, false));
+    let mut task = ImportTask::new(paths, json!({"mode": "add"}), undo0, false);
+    // no review to ask in: as its last answer was
+    task.convert = (app.ui.settings.film_only && app.ui.settings.convert_on_import).then(RollConvert::default);
+    app.import = Some(task);
     Ok(json!({"importing": total}))
 }
 
@@ -296,6 +320,16 @@ pub fn start_paths(app: &mut LightcraftApp, paths: Vec<String>) -> Result<Value,
 /// has readied to the catalog.
 pub fn tick(app: &mut LightcraftApp, ctx: &egui::Context) {
     let Some(mut task) = app.import.take() else { return };
+    if let Some(waited) = task.convert.as_mut().and_then(|c| c.waited.as_mut()) {
+        if *waited < NOTE_FRAMES {
+            *waited += 1;
+            app.import = Some(task);
+            ctx.request_repaint();
+        } else {
+            convert_roll(app, ctx, task);
+        }
+        return;
+    }
     if task.run.is_none() {
         let mut p = task.params.clone();
         p["paths"] = json!(task.queue);
@@ -380,6 +414,9 @@ fn commit_batch(app: &mut LightcraftApp, task: &mut ImportTask, prepared: lightc
             // a new album (named in the params) is created with the first photos; later batches join it
             if let (Some(a), Some(run)) = (v["album"].as_u64(), task.run.as_mut()) {
                 run.album = Some(a);
+            }
+            if let Some(convert) = &mut task.convert {
+                convert.ids.extend(v["imported"].as_array().into_iter().flatten().filter_map(Value::as_u64));
             }
             let len = |k: &str| v[k].as_array().map_or(0, Vec::len);
             task.imported += len("imported");
@@ -477,7 +514,7 @@ fn undo_label(task: &ImportTask) -> String {
 
 /// The import is done (or cancelled): one undo step, show and select the first photo (unless the
 /// user chose another meanwhile), say what happened.
-fn finish(app: &mut LightcraftApp, ctx: &egui::Context, task: ImportTask) {
+fn finish(app: &mut LightcraftApp, ctx: &egui::Context, mut task: ImportTask) {
     let steps = app.session.undo.len().saturating_sub(task.undo0);
     app.session.merge_undo(steps, &undo_label(&task));
     if task.auto || task.browse {
@@ -492,6 +529,19 @@ fn finish(app: &mut LightcraftApp, ctx: &egui::Context, task: ImportTask) {
         }
         let _ = app.run("library.select", json!({"ids": [f]}));
     }
+    if let Some(convert) = task.convert.as_mut() {
+        // a scan whose sidecar already converts it keeps that conversion
+        let develop = |id: &u64| app.session.develop_of(lightcraft_catalog::PhotoId(*id));
+        convert.ids.retain(|id| develop(id).is_some_and(|d| !d.negative.enabled));
+        if !convert.ids.is_empty() && !task.cancelled {
+            convert.waited = Some(0);
+            let n = convert.ids.len();
+            app.toast(ctx, crate::i18n::tr_format!("Converting {n} negative{}…", crate::i18n::plural_s(n), n = n));
+            app.import = Some(task);
+            ctx.request_repaint();
+            return;
+        }
+    }
     // nothing new, only files the library already has: show where they are (Recently Deleted is
     // easy to miss, and the side panel that lists it starts collapsed)
     if task.imported == 0
@@ -503,7 +553,12 @@ fn finish(app: &mut LightcraftApp, ctx: &egui::Context, task: ImportTask) {
     {
         return;
     }
-    let mut msg = import_summary(app, &task);
+    let msg = import_summary(app, &task);
+    say_finished(app, ctx, &task, msg);
+}
+
+/// The import's last toast, with what it has to warn about.
+fn say_finished(app: &mut LightcraftApp, ctx: &egui::Context, task: &ImportTask, mut msg: String) {
     if task.warnings.is_empty() {
         app.toast(ctx, msg);
     } else {
@@ -511,6 +566,30 @@ fn finish(app: &mut LightcraftApp, ctx: &egui::Context, task: ImportTask) {
         msg.push_str(&xmp_warnings_text(&task.warnings));
         app.toast_for(ctx, msg, 8.0);
     }
+}
+
+/// The film converter's last step: the new scans converted as one roll (an undo step of its own, so undoing it
+/// leaves the negatives imported) and all selected, ready to match and export together.
+fn convert_roll(app: &mut LightcraftApp, ctx: &egui::Context, task: ImportTask) {
+    let Some(convert) = &task.convert else { return };
+    let mut p = json!({"ids": convert.ids, "on": true, "advanced": true});
+    if !convert.film.is_empty() {
+        p["preset"] = json!(convert.film);
+    }
+    let mut msg = import_summary(app, &task);
+    match app.run("develop.negativeRoll", p) {
+        Ok(_) => {
+            msg.push_str(&crate::i18n::tr_format!(" · {n} converted", n = convert.ids.len()));
+            if !task.moved_on {
+                let _ = app.run("library.select", json!({"ids": convert.ids}));
+            }
+        }
+        Err(e) => {
+            log::warn!("import: converting the roll: {e}");
+            msg.push_str(&crate::i18n::tr_format!(" · not converted: {e}", e = e));
+        }
+    }
+    say_finished(app, ctx, &task, msg);
 }
 
 /// The end of an automatic import or of one that only browses: a toast only when there is something to warn about.

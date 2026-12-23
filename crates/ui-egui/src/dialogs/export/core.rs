@@ -12,7 +12,7 @@ use lightcraft_engine::export::{ExportOptions, Resize};
 use serde_json::json;
 
 use super::{LIMIT_KB, QUALITY, START_NUMBER, WM_IMAGE_WIDTH, WM_INSET_X, WM_INSET_Y, WM_OPACITY, WM_POSITIONS, WM_SIZE};
-use super::{LightcraftApp, Tokens, export_dialog_params, export_size, preset_lzw_note, tiff_lzw_note, watermark_preview};
+use super::{LightcraftApp, Tokens, export_dialog_params, export_ppi, export_size, preset_lzw_note, tiff_lzw_note, watermark_preview};
 use crate::dialogs::frame::trailing_button_row;
 use crate::state::Dialog;
 
@@ -177,6 +177,9 @@ pub(super) fn body(app: &mut LightcraftApp, ui: &mut egui::Ui, t: &Tokens, dlg: 
     if craft::ui::runtime::measure::active(ui.ctx()) {
         ui.disable();
     }
+    if app.ui.settings.film_only {
+        return film_body(app, ui, t, dlg);
+    }
     let Dialog::Export { opts, full_size, resize, preset_name, limit_kb, dir } = dlg else { return };
     let n = app.session.selection.ids.len().max(1);
     ui.label(egui::RichText::new(crate::i18n::tr_format!("{n} photo{}", if n == 1 { "" } else { "s" }, n = n)).color(t.text_dim));
@@ -184,14 +187,85 @@ pub(super) fn body(app: &mut LightcraftApp, ui: &mut egui::Ui, t: &Tokens, dlg: 
     ui.add_space(4.0);
     export_format_rows(ui, t, opts);
     export_color_rows(ui, t, opts);
-    export_quality_rows(ui, opts, limit_kb);
+    export_quality_rows(ui, opts);
+    export_limit_row(ui, opts, limit_kb);
     if opts.format.is_rendered() {
-        export_size(ui, full_size, resize, &mut opts.ppi);
+        export_size(ui, full_size, resize);
+        export_ppi(ui, &mut opts.ppi);
         export_output_rows(app, ui, opts, *full_size, *resize);
     }
     ui.add_space(4.0);
     export_naming_rows(ui, opts);
-    export_destination_rows(app, ui, t, opts, dir);
+    export_destination_mode(ui, opts);
+    export_folder_row(app, ui, opts, dir);
+    export_destination_rows(app, ui, t, opts);
+    export_save_preset_row(app, ui, opts, *full_size, resize, *limit_kb, preset_name);
+}
+
+/// Whether the film converter's dialog shows the settings it folds away (`None` until its first pass decides).
+const MORE: &str = "export-film-more";
+
+/// A newly opened dialog decides again whether it shows the folded settings ([`film_body`]).
+pub(crate) fn export_more_reset(ctx: &egui::Context) {
+    ctx.data_mut(|m| m.remove::<bool>(egui::Id::unique(MORE)));
+}
+
+/// Whether a setting the film converter's dialog folds away differs from its default, so that the
+/// export would do something the short dialog doesn't say.
+fn folded_in_use(opts: &ExportOptions, limit_kb: u32) -> bool {
+    let default = ExportOptions::default();
+    // what the short dialog shows itself
+    let shown = ExportOptions {
+        format: default.format,
+        quality: default.quality,
+        resize: default.resize,
+        bit_depth: default.bit_depth,
+        limit_kb: default.limit_kb,
+        jxl_lossless: default.jxl_lossless,
+        jxl_effort: default.jxl_effort,
+        jxl_progressive: default.jxl_progressive,
+        ..opts.clone()
+    };
+    shown != default || limit_kb > 0
+}
+
+/// The film converter's Export: format, quality, size and folder, and the rest under More Options.
+fn film_body(app: &mut LightcraftApp, ui: &mut egui::Ui, t: &Tokens, dlg: &mut Dialog) {
+    use lightcraft_engine::export::DestinationMode as D;
+    let Dialog::Export { opts, full_size, resize, preset_name, limit_kb, dir } = dlg else { return };
+    export_format_rows(ui, t, opts);
+    export_quality_rows(ui, opts);
+    if opts.format.is_rendered() {
+        export_size(ui, full_size, resize);
+    }
+    if opts.destination_mode == D::SpecificFolder {
+        export_folder_row(app, ui, opts, dir);
+    }
+    ui.add_space(4.0);
+    let key = egui::Id::unique(MORE);
+    let mut open = ui.ctx().data(|m| m.get_temp::<bool>(key)).unwrap_or_else(|| folded_in_use(opts, *limit_kb));
+    let more =
+        Button::new(crate::i18n::tr(if open { "Fewer Options" } else { "More Options" }).to_owned()).id_salt("exportMore").selected(open).show(ui);
+    register("button:exportMore", &more.response);
+    if !craft::ui::runtime::measure::active(ui.ctx()) {
+        if more.clicked() {
+            open = !open;
+        }
+        ui.ctx().data_mut(|m| m.insert_temp(key, open));
+    }
+    if !open {
+        return;
+    }
+    export_preset_row(app, ui, opts, full_size, resize, limit_kb);
+    export_color_rows(ui, t, opts);
+    export_limit_row(ui, opts, limit_kb);
+    if opts.format.is_rendered() {
+        export_ppi(ui, &mut opts.ppi);
+        export_output_rows(app, ui, opts, *full_size, *resize);
+    }
+    export_naming_rows(ui, opts);
+    export_destination_mode(ui, opts);
+    export_destination_rows(app, ui, t, opts);
     export_save_preset_row(app, ui, opts, *full_size, resize, *limit_kb, preset_name);
 }
 
@@ -348,7 +422,7 @@ fn export_color_rows(ui: &mut egui::Ui, t: &Tokens, opts: &mut ExportOptions) {
 }
 
 /// Export dialog: quality and the other options of a lossy or JPEG XL file.
-fn export_quality_rows(ui: &mut egui::Ui, opts: &mut ExportOptions, limit_kb: &mut u32) {
+fn export_quality_rows(ui: &mut egui::Ui, opts: &mut ExportOptions) {
     use lightcraft_engine::export::ExportFormat as F;
     if opts.format == F::Jxl {
         let tip = "Mathematically lossless: every pixel is kept exactly (larger files)";
@@ -366,7 +440,11 @@ fn export_quality_rows(ui: &mut egui::Ui, opts: &mut ExportOptions, limit_kb: &m
         let tip = "Shows a coarse version first and refines it as the file loads";
         check(ui, "check:exportJxlProgressive", "Progressive", &mut opts.jxl_progressive).on_hover_text(crate::i18n::tr(tip));
     }
-    if opts.format == F::Jpeg {
+}
+
+/// Export dialog: the largest a JPEG file may be.
+fn export_limit_row(ui: &mut egui::Ui, opts: &ExportOptions, limit_kb: &mut u32) {
+    if opts.format == lightcraft_engine::export::ExportFormat::Jpeg {
         let mut k = *limit_kb as f64;
         if num(ui, &LIMIT_KB, &mut k) {
             *limit_kb = k as u32;
@@ -574,8 +652,8 @@ fn export_naming_rows(ui: &mut egui::Ui, opts: &mut ExportOptions) {
     }
 }
 
-/// Export dialog: where the files go and what happens when one exists.
-fn export_destination_rows(app: &mut LightcraftApp, ui: &mut egui::Ui, t: &Tokens, opts: &mut ExportOptions, dir: &mut String) {
+/// Export dialog: one folder, or each photo's own.
+fn export_destination_mode(ui: &mut egui::Ui, opts: &mut ExportOptions) {
     // like Lightroom Classic's Export To: one folder, or each photo's own folder (not on
     // the web, where originals live in the browser's storage, not in folders)
     use lightcraft_engine::export::DestinationMode as D;
@@ -588,7 +666,11 @@ fn export_destination_rows(app: &mut LightcraftApp, ui: &mut egui::Ui, t: &Token
             &mut opts.destination_mode,
         );
     }
-    if opts.destination_mode == D::SpecificFolder {
+}
+
+/// Export dialog: the folder the files go to, when it is one folder.
+fn export_folder_row(app: &mut LightcraftApp, ui: &mut egui::Ui, opts: &ExportOptions, dir: &mut String) {
+    if opts.destination_mode == lightcraft_engine::export::DestinationMode::SpecificFolder {
         field(ui, "Folder", |ui| {
             trailing_button_row(ui, |ui| {
                 if app.services.pick_folder.is_some()
@@ -602,6 +684,10 @@ fn export_destination_rows(app: &mut LightcraftApp, ui: &mut egui::Ui, t: &Token
             });
         });
     }
+}
+
+/// Export dialog: the subfolder, what happens when a file exists, and Apple Photos.
+fn export_destination_rows(app: &mut LightcraftApp, ui: &mut egui::Ui, t: &Tokens, opts: &mut ExportOptions) {
     let subfolder_widget = "field:exportSubfolder";
     let subfolder_id = crate::text_field::id(subfolder_widget);
     field(ui, "Subfolder", |ui| {

@@ -1,0 +1,120 @@
+//! The film converter's way from scans to files (View ▸ Film Only): the import review converts the new
+//! scans as one roll and leaves them selected, and Export opens short, at full size, without hiding a
+//! setting that is in use.
+
+use std::path::PathBuf;
+use std::time::Duration;
+
+use serde_json::json;
+
+use crate::headless::Headless;
+use crate::state::{Dialog, ViewMode};
+use crate::{LightcraftApp, Services};
+
+const T: Duration = Duration::from_secs(20);
+const SETTLE: Duration = Duration::from_secs(120);
+
+/// A folder of three small orange scans, each a little denser than the last.
+fn roll(tag: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("lc-ui-film-flow-{tag}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    for i in 0..3u32 {
+        let data = (0..96 * 64u32)
+            .map(|k| {
+                let v = 40 + (k % 96) + (k / 96) - i * 10;
+                [(v + 60) as u8, v as u8, (v / 2) as u8, 255]
+            })
+            .collect();
+        let img = lightcraft_raster::Rgba8 { width: 96, height: 64, data };
+        let png = lightcraft_codecs::encode_png(&lightcraft_codecs::EncodeImage::rgba8(&img), &lightcraft_codecs::EncodeMeta::default()).unwrap();
+        std::fs::write(dir.join(format!("scan{i}.png")), png).unwrap();
+    }
+    dir
+}
+
+/// The film converter with an empty library and the import review open on the roll.
+fn review(tag: &str) -> (Headless, PathBuf) {
+    let dir = roll(tag);
+    let app = LightcraftApp::new(lightcraft_engine::Session::new().with_fs(), Services { png: None, ..Default::default() });
+    let mut h = Headless::new(app, [1400.0, 1000.0], 1.0);
+    h.app.ui.view = ViewMode::PhotoGrid;
+    run(&mut h, "view.filmOnly", json!({"on": true}));
+    run(&mut h, "file.addPhotos", json!({"paths": [dir.to_string_lossy()]}));
+    assert!(h.step_until(SETTLE, |h| matches!(h.app.ui.dialog, Some(Dialog::Import { .. }))), "the review opens");
+    h.settle(SETTLE);
+    (h, dir)
+}
+
+fn run(h: &mut Headless, command: &str, params: serde_json::Value) {
+    let r = h.request("engine.execute", json!({"command": command, "params": params}), T);
+    assert_eq!(r["ok"], true, "{command}: {r}");
+}
+
+fn click(h: &mut Headless, id: &str) {
+    let r = h.request("ui.clickWidget", json!({"id": id}), T);
+    assert_eq!(r["ok"], true, "{id}: {r}");
+    h.settle(SETTLE);
+}
+
+fn shown(h: &Headless, id: &str) -> bool {
+    h.app.widgets.iter().any(|(w, _)| w == id)
+}
+
+fn import(h: &mut Headless) {
+    let r = h.request("ui.dialog.confirm", json!({}), T);
+    assert_eq!(r["ok"], true, "{r}");
+    assert!(h.step_until(SETTLE, |h| h.app.import.is_none() && h.app.session.catalog.len() == 3), "the import ends");
+    h.settle(SETTLE);
+}
+
+/// How many photos are converted, and how many are not.
+fn converted(h: &Headless) -> (usize, usize) {
+    let on = h.app.session.catalog.photos().filter(|p| h.app.session.develop_of(p.id).unwrap().negative.enabled).count();
+    (on, h.app.session.catalog.len() - on)
+}
+
+#[test]
+fn imported_scans_arrive_converted_as_one_roll_and_selected() {
+    let (mut h, dir) = review("convert");
+    assert!(shown(&h, "check:importConvert") && !shown(&h, "field:importKeywords"), "the review opens short");
+    click(&mut h, "button:importMore");
+    assert!(shown(&h, "field:importKeywords"), "the rest is one click away");
+    import(&mut h);
+    assert_eq!(converted(&h), (3, 0), "{:?}", h.app.ui.toast);
+    assert!(h.app.session.catalog.photos().all(|p| h.app.session.develop_of(p.id).unwrap().negative.roll == "roll"), "measured together");
+    assert_eq!(h.app.session.selection.ids.len(), 3, "the roll is selected, to export at once");
+    // the conversion is a step of its own: undoing it leaves the negatives imported
+    run(&mut h, "edit.undo", json!({}));
+    assert_eq!(converted(&h), (0, 3));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn unticking_convert_imports_the_scans_as_they_are_and_is_remembered() {
+    let (mut h, dir) = review("plain");
+    click(&mut h, "check:importConvert");
+    import(&mut h);
+    assert_eq!(converted(&h), (0, 3));
+    assert!(!h.app.ui.settings.convert_on_import, "the next review opens unticked");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn film_export_opens_short_at_full_size_and_shows_folded_settings_in_use() {
+    let services = Services { png: None, write_shared: Some(std::sync::Arc::new(|_: &str, _: &[u8]| Ok(()))), ..Default::default() };
+    let mut h = Headless::new(LightcraftApp::new(lightcraft_engine::Session::with_demo(), services), [1600.0, 1000.0], 1.0);
+    run(&mut h, "view.filmOnly", json!({"on": true}));
+    run(&mut h, "dialog.export", json!({}));
+    h.settle(SETTLE);
+    assert!(matches!(h.app.ui.dialog, Some(Dialog::Export { full_size: true, .. })), "never shrunk unasked");
+    assert!(shown(&h, "field:exportFolder") && !shown(&h, "check:exportWatermark"), "the short dialog");
+    click(&mut h, "button:exportMore");
+    assert!(shown(&h, "check:exportWatermark"));
+    h.request("ui.dialog.cancel", json!({}), T);
+    // the last export had a watermark: the next one must not add it out of sight
+    h.app.session.last_export = Some(json!({"format": "jpeg", "watermark": {"text": "mine"}}));
+    run(&mut h, "dialog.export", json!({}));
+    h.settle(SETTLE);
+    assert!(shown(&h, "check:exportWatermark"), "a setting in use is shown");
+}

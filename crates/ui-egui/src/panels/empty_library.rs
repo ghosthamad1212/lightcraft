@@ -62,6 +62,8 @@ pub fn no_photos_body(keymap: &Keymap, mac: bool) -> String {
 }
 
 const IMPORT_PHOTOS: EmptyAction = EmptyAction { command: "file.addPhotos", label: "Import Photos…", widget: "button:emptyImportPhotos" };
+/// The film converter's way in: the same command, named for what it brings in there.
+const IMPORT_SCANS: EmptyAction = EmptyAction { command: "file.addPhotos", label: "Import Scans…", widget: "button:emptyImportPhotos" };
 const IMPORT_LIGHTROOM: EmptyAction =
     EmptyAction { command: "file.importLightroom", label: "Import Lightroom Catalog…", widget: "button:emptyImportLightroom" };
 
@@ -69,17 +71,22 @@ const IMPORT_LIGHTROOM: EmptyAction =
 /// menu item does; a refusal shows as a toast.
 pub fn show(app: &mut LightcraftApp, ui: &mut egui::Ui, rect: Rect) {
     // the browser build can't read a Lightroom catalog from disk: only offer what works there
-    let actions: &[EmptyAction] = if cfg!(target_arch = "wasm32") { &[IMPORT_PHOTOS] } else { &[IMPORT_PHOTOS, IMPORT_LIGHTROOM] };
+    let film = app.ui.settings.film_only;
+    let actions: &[EmptyAction] = if film {
+        &[IMPORT_SCANS]
+    } else if cfg!(target_arch = "wasm32") {
+        &[IMPORT_PHOTOS]
+    } else {
+        &[IMPORT_PHOTOS, IMPORT_LIGHTROOM]
+    };
     let mac = ui.ctx().os() == egui::os::OperatingSystem::Mac;
     let hint = hint(&app.ui.settings.keymap, mac);
-    let clicked = super::empty_state(
-        ui,
-        rect,
-        "Your library is empty",
-        "Photos you import show up here. Nothing is copied or moved unless you choose to.",
-        actions,
-        Some(&hint),
-    );
+    let (title, body) = if film {
+        ("Import a roll to start", "Choose the folder with your scanned negatives. Your files stay where they are.")
+    } else {
+        ("Your library is empty", "Photos you import show up here. Nothing is copied or moved unless you choose to.")
+    };
+    let clicked = super::empty_state(ui, rect, title, body, actions, Some(&hint));
     if let Some(command) = clicked
         && let Err(e) = app.run(command, json!({}))
     {
