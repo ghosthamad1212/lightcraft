@@ -608,21 +608,7 @@ const DETAIL: &str = "neg-detail";
 const SETUP: &str = "neg-setup";
 const FOLDS: [&str; 5] = [LOOK, TONE, COLOR, DETAIL, SETUP];
 
-/// A section title: small spaced capitals between two hairlines.
-fn section_title(ui: &mut egui::Ui, title: &str) {
-    let t = Tokens::get(ui.ctx());
-    ui.add_space(8.0);
-    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 36.0), Sense::hover());
-    let p = ui.painter();
-    p.hline(r.x_range(), r.top(), egui::Stroke::new(1.0, t.divider));
-    p.hline(r.x_range(), r.bottom(), egui::Stroke::new(1.0, t.divider));
-    let galley = egui::WidgetText::from(egui::RichText::new(crate::i18n::tr(title).to_uppercase()).font(t.semibold(11.0)).extra_letter_spacing(2.0))
-        .into_galley(ui, Some(egui::TextWrapMode::Truncate), r.width() - 32.0, egui::TextStyle::Body);
-    ui.painter().galley(egui::pos2(r.left() + 16.0, r.center().y - galley.size().y / 2.0), galley, t.text);
-    ui.add_space(6.0);
-}
-
-/// [`section_title`] that folds its section shut and open (`section:{id}`, kept in
+/// A section title, small spaced capitals, that folds its section shut and open (`section:{id}`, kept in
 /// [`crate::state::UiState::folded_sections`]). Says whether the section is open.
 fn fold_section_title(app: &mut LightcraftApp, ui: &mut egui::Ui, id: &str, title: &str) -> bool {
     let t = Tokens::get(ui.ctx());
@@ -720,13 +706,12 @@ fn crop_section(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &lightcraft_devel
             app.toast(ui.ctx(), e);
         }
     };
-    section_title(ui, "Auto");
+    ui.add_space(10.0);
     padded(ui, |ui| {
         if step_button(ui, "negative-autoStraighten", "Straighten Automatically", false, true) {
             run(app, ui, "crop.autoStraighten", json!({}));
         }
     });
-    section_title(ui, "Aspect and Rotation");
     let shown = match d.crop.aspect {
         None => crate::i18n::tr("Free").to_string(),
         Some((w, h)) => ASPECTS
@@ -920,18 +905,22 @@ fn convert_buttons(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId, d: &
         // a frame of a converted roll showing its negative goes back as it was converted: converting
         // the roll again would give every frame this one's sliders
         let converted = |x: &PhotoId| app.session.develop_of(*x).is_some_and(|d| d.negative.enabled);
-        if !n.enabled && n.measured.is_some() && roll.iter().any(converted) {
-            if step_button(ui, "negative-showPositive", "Show the Positive", false, true) {
+        // so the way back is the next step, and converting is offered beside it, named for what it does
+        let peeking = !n.enabled && n.measured.is_some() && roll.iter().any(converted);
+        if peeking {
+            if step_button(ui, "negative-showPositive", "Show the Positive", true, true) {
                 set(app, ui, json!({"on": true}));
             }
             ui.add_space(4.0);
         }
-        let label = if roll.len() == 1 {
+        let label = if peeking {
+            crate::i18n::tr("Convert All {n} Again").replace("{n}", &roll.len().to_string())
+        } else if roll.len() == 1 {
             crate::i18n::tr("Convert").to_string()
         } else {
             crate::i18n::tr("Convert {n} Negatives").replace("{n}", &roll.len().to_string())
         };
-        if step_button(ui, "negative-convert", &label, true, true) {
+        if step_button(ui, "negative-convert", &label, !peeking, true) {
             let mut p = json!({"on": true, "advanced": true, "border": border_of(ui, id, n)});
             if let Some(stock) = stock_of(app, ui, d) {
                 p["stock"] = json!(stock);
