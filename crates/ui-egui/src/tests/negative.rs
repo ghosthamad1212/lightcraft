@@ -235,6 +235,32 @@ fn the_roll_converts_together_and_syncs_the_film() {
     assert_eq!(h.app.session.active().map(|x| x.0), Some(ids[0]));
 }
 
+/// A click on something neutral balances one frame from the film panel: the panel stays and
+/// converting the roll again keeps the frame's balance.
+#[test]
+fn a_click_on_a_neutral_spot_balances_the_frame_from_the_film_panel() {
+    let mut h = demo();
+    h.app.ui.settings.film_only = true;
+    h.request("ui.menu.invoke", json!({"command": "panel.negative"}), T);
+    h.settle(SETTLE);
+    click(&mut h, "button:negative-convert");
+    let id = h.app.session.active().unwrap();
+    let wb = |h: &Headless| h.app.session.develop_of(id).unwrap().wb;
+    let as_shot = wb(&h);
+    click(&mut h, "icon:wbPicker");
+    assert_eq!((h.app.ui.tool.as_str(), h.app.ui.right), ("wbPicker", RightPanel::Negative));
+    let r = h.request("ui.clickWidget", json!({"id": "canvas:image", "fx": 0.3, "fy": 0.6}), T);
+    assert_eq!(r["ok"], true, "{r}");
+    h.settle(SETTLE);
+    assert_eq!(h.app.ui.tool, "");
+    let picked = wb(&h);
+    assert_ne!((picked.temp, picked.tint), (as_shot.temp, as_shot.tint));
+    h.request("engine.execute", json!({"command": "develop.negativeRoll", "params": {}}), T);
+    assert_eq!(wb(&h), picked);
+    click(&mut h, "button:negative-clearWb");
+    assert_eq!(wb(&h).mode, as_shot.mode);
+}
+
 /// Film Only gives the film panel its room, also once the dock has laid the panels out.
 #[test]
 fn film_only_widens_a_narrow_film_panel() {
