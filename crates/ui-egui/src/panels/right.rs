@@ -69,7 +69,10 @@ pub fn show(app: &mut LightcraftApp, ui: &mut egui::Ui) {
             ui.allocate_rect(r, egui::Sense::hover());
             // every tab (Edit, Info, Versions…) says it: nothing to show until photos come in
             if super::empty_library::shown(&app.session) {
-                super::empty_message(ui, r, "No photos yet", "Import photos to get started");
+                // the film converter's middle already says how to start
+                if !app.ui.settings.film_only {
+                    super::empty_message(ui, r, "No photos yet", "Import photos to get started");
+                }
             } else {
                 super::empty_message(ui, r, "No photo selected", "Select a photo to edit");
             }
