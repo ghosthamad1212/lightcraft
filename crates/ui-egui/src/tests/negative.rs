@@ -97,7 +97,7 @@ fn a_film_base_picked_in_the_picture_is_called_out_and_one_click_takes_it_back()
     h.settle(SETTLE);
     assert!(!shown(&h), "no pick, no warning");
 
-    click(&mut h, "icon:negSampleBorder");
+    click(&mut h, "icon:negBase");
     let r = h.request("ui.clickWidget", json!({"id": "canvas:image", "fx": x, "fy": y}), T);
     assert_eq!(r["ok"], true, "{r}");
     h.settle(SETTLE);
