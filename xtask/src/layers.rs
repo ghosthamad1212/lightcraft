@@ -62,7 +62,6 @@ pub const TABLE: &[(&str, Class)] = &[
     ("segment", Class::Layer(3)),
     ("engine", Class::Layer(4)),
     ("ui-egui", Class::Layer(5)),
-    ("ui-touch", Class::Layer(5)),
     ("mcp", Class::Layer(5)),
     ("testkit", Class::Testkit),
     // L6 apps and tooling
@@ -76,7 +75,6 @@ pub const TABLE: &[(&str, Class)] = &[
 /// L0: `raster` builds on `color` and `geom`; `color` uses `geom` for matrices.
 /// L1: `raw` and `codecs` read metadata through `meta`; `develop` uses `meta` for XMP.
 /// L3: `gpu` runs the SAM 3 backbone of `segment` (its `sam` feature).
-/// L5: `ui-touch` uses `ui-egui`'s theme tokens, fonts and translations.
 pub const INTRA_LAYER_ORDER: &[&[&str]] = &[
     &["geom", "color", "raster"],
     &["denoise-core", "denoise"],
@@ -86,8 +84,6 @@ pub const INTRA_LAYER_ORDER: &[&[&str]] = &[
     &["develop", "scenes"],
     &["codecs", "raw"],
     &["segment", "gpu"],
-    // L5: the touch UI takes its theme, fonts and translations from the desktop UI crate
-    &["ui-egui", "ui-touch"],
 ];
 
 fn intra_layer_allowed(from: &str, to: &str) -> bool {
