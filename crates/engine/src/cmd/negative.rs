@@ -797,9 +797,8 @@ pub fn specs() -> Vec<CommandSpec> {
                     .collect();
                 let edits: Vec<_> = ids.iter().map(|id| s.develop_of(*id).unwrap_or_default()).collect();
                 let keys: Vec<String> = edits.iter().zip(&spaces).map(|(d, space)| samples_key(d, &template, *space)).collect();
-                let mut frames: Vec<Option<Arc<Samples>>> = (0..ids.len())
-                    .map(|i| files[i].as_deref().and_then(|f| s.media.kept_samples(ids[i], f, &keys[i])))
-                    .collect();
+                let mut frames: Vec<Option<Arc<Samples>>> =
+                    (0..ids.len()).map(|i| files[i].as_deref().and_then(|f| s.media.kept_samples(ids[i], f, &keys[i]))).collect();
                 let missing: Vec<usize> = (0..ids.len()).filter(|i| frames[*i].is_none() && sources[*i].is_none()).collect();
                 let missing_ids: Vec<crate::PhotoId> = missing.iter().map(|i| ids[*i]).collect();
                 for (i, (src, _)) in missing.into_iter().zip(scans(s, &missing_ids, c)?) {
@@ -1036,9 +1035,8 @@ pub fn specs() -> Vec<CommandSpec> {
                             out
                         })
                         .collect();
-                    let short: Vec<usize> = (0..some.len())
-                        .filter(|&i| chunk[i].picked.is_none() || (!rolled(&some[i].1) && chunk[i].samples.is_none()))
-                        .collect();
+                    let short: Vec<usize> =
+                        (0..some.len()).filter(|&i| chunk[i].picked.is_none() || (!rolled(&some[i].1) && chunk[i].samples.is_none())).collect();
                     let short_ids: Vec<crate::PhotoId> = short.iter().map(|&i| some[i].0).collect();
                     for (i, (src, info)) in short.into_iter().zip(scans(s, &short_ids, c)?) {
                         let (id, d) = &some[i];
