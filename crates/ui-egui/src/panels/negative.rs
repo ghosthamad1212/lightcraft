@@ -313,7 +313,7 @@ fn swatch(ui: &mut egui::Ui, c: [f64; 3]) {
 
 /// Puts away an armed Film Base or Gray Point selector (its row is gone, or the conversion is off).
 fn put_selector_away(app: &mut LightcraftApp) {
-    if matches!(app.ui.tool.as_str(), "negBase" | "negGray") {
+    if matches!(app.ui.tool.as_str(), "negBase" | "negGray" | "wbPicker") {
         app.ui.tool.clear();
     }
 }

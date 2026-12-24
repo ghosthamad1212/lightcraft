@@ -615,7 +615,8 @@ pub fn specs() -> Vec<CommandSpec> {
                 } else {
                     None
                 };
-                let first = on && !current.enabled && current.measured.is_none();
+                // (picking the film border measures too, so a measurement alone is not a conversion)
+                let first = on && !current.enabled;
                 let mut out = Value::Null;
                 super::develop::edit(s, c, "Convert Negative", |d: &mut DevelopSettings| {
                     let grain = first && film_detail(d, &next);
@@ -751,7 +752,7 @@ pub fn specs() -> Vec<CommandSpec> {
                     .zip(measured.iter().zip(&spaces).zip(&films))
                     .filter_map(|(id, ((m, space), film))| {
                         let mut d = (*s.develop_of(*id)?).clone();
-                        if !d.negative.enabled && d.negative.measured.is_none() && film_detail(&mut d, &template) {
+                        if !d.negative.enabled && film_detail(&mut d, &template) {
                             sharpened += 1;
                         }
                         choices.apply_curves(&mut d, c).ok()?;
@@ -876,7 +877,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Match Frames",
             [],
             None,
-            "{ids?: photo ids (default the selection)} — make the selected frames look like the active one: each takes the active photo's conversion settings and keeps its roll measurement (a frame not converted with its roll is measured on its own), then its Exposure, Temp and Tint are set so its converted picture (inside the border buffer) has the active one's overall brightness and colour; one undo step → {changed, frames: [{id, exposure, temp, tint, error, applied} or {id, skipped}]} (`error`: the largest channel's remaining difference in stops; `applied`: false for a frame that cannot be matched, or only by a strong colour change, as another scene needs: it takes the active photo's settings alone, and `exposure`, `temp` and `tint` say what the match would have needed; a frame that cannot be measured is left as it is, with the reason)",
+            "{ids?: photo ids (default the selection)} — make the selected frames look like the active one: each takes the active photo's conversion settings and keeps its roll measurement (a frame not converted with its roll is measured on its own), then it takes the active photo's white balance and its Exposure, Temp and Tint are set so its converted picture (inside the border buffer) has the active one's overall brightness and colour; one undo step → {changed, frames: [{id, exposure, temp, tint, error, applied} or {id, skipped}]} (`error`: the largest channel's remaining difference in stops; `applied`: false for a frame that cannot be matched, or only by a strong colour change, as another scene needs: it takes the active photo's settings alone, and `exposure`, `temp` and `tint` say what the match would have needed; a frame that cannot be measured is left as it is, with the reason)",
             has_selection,
             |s, p| {
                 let c = "develop.negativeMatch";
@@ -938,7 +939,8 @@ pub fn specs() -> Vec<CommandSpec> {
                     let near = (n.temp - from.temp).abs() <= MATCH_LEAN && (n.tint - from.tint).abs() <= MATCH_LEAN;
                     let applied = error < MATCHED && near;
                     report.push(json!({"id": id.0, "exposure": n.exposure, "temp": n.temp, "tint": n.tint, "error": error, "applied": applied}));
-                    ops.extend(s.develop_op(id, if applied { matched } else { d }, label));
+                    // (the white balance applies after the conversion: the same one on both keeps them matched)
+                    ops.extend(s.develop_op(id, if applied { DevelopSettings { wb: rd.wb, ..matched } } else { d }, label));
                 }
                 let n = ops.len();
                 if n > 0 {

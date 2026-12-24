@@ -259,6 +259,10 @@ fn a_click_on_a_neutral_spot_balances_the_frame_from_the_film_panel() {
     assert_eq!(wb(&h), picked);
     click(&mut h, "button:negative-clearWb");
     assert_eq!(wb(&h).mode, as_shot.mode);
+    // showing the negative puts the selector away: a click on the scan must not balance by the orange mask
+    click(&mut h, "icon:wbPicker");
+    click(&mut h, "button:negative-revert");
+    assert_eq!(h.app.ui.tool, "");
 }
 
 /// Film Only gives the film panel its room, also once the dock has laid the panels out.

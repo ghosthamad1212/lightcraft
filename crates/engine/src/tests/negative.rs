@@ -910,3 +910,36 @@ fn a_reference_that_shows_no_frame_is_left_out_and_alone_changes_nothing() {
     assert_eq!(*s.develop_of(ids[0]).unwrap(), *before);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn picking_the_film_border_first_still_lowers_a_raws_default_detail() {
+    let mut s = Session::with_demo();
+    let id = s.active().unwrap();
+    let raw = lightcraft_develop::DevelopSettings::for_raw(0.0, 0.0).detail;
+    let mut d = (*s.develop_of(id).unwrap()).clone();
+    d.detail = raw;
+    let op = s.develop_op(id, d, "t").unwrap();
+    s.commit("t", op).unwrap();
+    s.execute("develop.negativePick", &json!({"x": 0.03, "y": 0.5})).unwrap();
+    s.execute("develop.negative", &json!({})).unwrap();
+    let got = s.develop_of(id).unwrap().detail;
+    assert!(got.sharpen_amount < raw.sharpen_amount && got.nr_color < raw.nr_color, "{got:?}");
+}
+
+#[test]
+fn matching_takes_the_active_frames_white_balance() {
+    let (dir, _) = exposure_roll("matchwb");
+    let mut s = Session::new().with_fs();
+    let r = s.execute("library.import", &json!({"paths": [dir.to_string_lossy()]})).unwrap();
+    let ids: Vec<crate::PhotoId> = r["imported"].as_array().unwrap().iter().filter_map(|v| v.as_u64()).map(crate::PhotoId).collect();
+    let all: Vec<u64> = ids.iter().map(|i| i.0).collect();
+    s.selection = crate::Selection::single(ids[0]);
+    s.execute("develop.negativeRoll", &json!({"ids": all})).unwrap();
+    s.execute("develop.set", &json!({"control": "wb.temp", "value": 8000})).unwrap();
+    let want = s.develop_of(ids[0]).unwrap().wb;
+    let r = s.execute("develop.negativeMatch", &json!({"ids": all})).unwrap();
+    let applied: Vec<_> = r["frames"].as_array().unwrap().iter().filter(|f| f["applied"] == true).collect();
+    assert!(!applied.is_empty(), "{r}");
+    assert!(applied.iter().all(|f| s.develop_of(crate::PhotoId(f["id"].as_u64().unwrap())).unwrap().wb == want), "{r}");
+    let _ = std::fs::remove_dir_all(dir);
+}
