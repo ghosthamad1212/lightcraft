@@ -48,18 +48,15 @@ fn positive_normal(bits: u32) -> bool {
     bits.wrapping_sub(SMALLEST) < INFINITE - SMALLEST
 }
 
+/// `log2(x)` as `t1 + t2`, the first half of `x^y`, which is the same for every `y`. Not a number
+/// for an `x` that is not ordinary, which makes every power of it not a number too.
 #[inline(always)]
-fn pow_one(x: f32, y: f32) -> f32 {
+fn pow_log(x: f32) -> (f32, f32) {
     const L: [f32; 6] = [6.000_000_2e-1, 4.285_714_3e-1, 3.333_333_4e-1, 2.727_281_2e-1, 2.306_607_5e-1, 2.069_750_1e-1];
-    const P: [f32; 5] = [1.666_666_7e-1, -2.777_777_8e-3, 6.613_756e-5, -1.653_390_2e-6, 4.138_137e-8];
     let (cp, cp_h, cp_l) = (f32::from_bits(0x3f76_384f), f32::from_bits(0x3f76_4000), f32::from_bits(0xb8f6_23c6));
-    let (lg2, lg2_h, lg2_l) = (f32::from_bits(0x3f31_7218), f32::from_bits(0x3f31_7200), f32::from_bits(0x35bf_be8c));
     let bits = x.to_bits();
-    let ay = y.to_bits() & 0x7fff_ffff;
-    // (0, 1, 2 and a half have their own results; 2^27 is where another reduction starts)
-    let ordinary = positive_normal(bits) & (ay <= 0x4d00_0000) & (ay != 0) & (y.abs() != 1.0) & (y != 2.0) & (y != 0.5);
 
-    // log2(x) as t1 + t2, about 1 or 1.5
+    // about 1 or 1.5
     let j = bits & 0x007f_ffff;
     let (middle, upper) = ((j > 0x1c_c471) & (j < 0x5d_b3d7), j >= 0x5d_b3d7);
     let n = (bits >> 23) as i32 - 0x7f + i32::from(upper);
@@ -91,6 +88,18 @@ fn pow_one(x: f32, y: f32) -> f32 {
     let t1 = high(((z_h + z_l) + dp_h) + t);
     let t2 = z_l - (((t1 - t) - dp_h) - z_h);
 
+    (pick(positive_normal(bits), t1, f32::NAN), t2)
+}
+
+/// `x^y` from `x`'s [`pow_log`].
+#[inline(always)]
+fn pow_exp((t1, t2): (f32, f32), y: f32) -> f32 {
+    const P: [f32; 5] = [1.666_666_7e-1, -2.777_777_8e-3, 6.613_756e-5, -1.653_390_2e-6, 4.138_137e-8];
+    let (lg2, lg2_h, lg2_l) = (f32::from_bits(0x3f31_7218), f32::from_bits(0x3f31_7200), f32::from_bits(0x35bf_be8c));
+    let ay = y.to_bits() & 0x7fff_ffff;
+    // (0, 1, 2 and a half have their own results; 2^27 is where another reduction starts)
+    let ordinary = (ay <= 0x4d00_0000) & (ay != 0) & (y.abs() != 1.0) & (y != 2.0) & (y != 0.5);
+
     // y · log2(x) as p_h + p_l
     let y1 = high(y);
     let p_l = (y - y1) * t1 + y * t2;
@@ -112,6 +121,11 @@ fn pow_one(x: f32, y: f32) -> f32 {
     let r = (z * t1) / (t1 - 2.0) - (w + z * w);
     let z = 1.0 - (r - z);
     pick(ordinary, scaled(z, n), f32::NAN)
+}
+
+#[inline(always)]
+fn pow_one(x: f32, y: f32) -> f32 {
+    pow_exp(pow_log(x), y)
 }
 
 /// `x − 1` for `x = 2^k · (1 + f)` with `1 + f` in √½..√2, and `k`; what both logarithms start from.
@@ -212,21 +226,60 @@ macro_rules! each_lane {
 
 /// `x^y` per lane, one exponent for all.
 pub fn powf<const N: usize>(x: &[f32; N], y: f32) -> [f32; N] {
+    // (`x^1` is `x`, which the lanes would leave to `libm` one at a time)
+    if y == 1.0 && x.iter().all(|v| !v.is_nan()) {
+        return *x;
+    }
     each_lane!(x, |v| pow_one(v, y), if v == 0.0 && y > 0.0 { 0.0 } else { libm::powf(v, y) })
 }
 
-/// `x^y` per lane, each with its own exponent.
-pub fn powf_each<const N: usize>(x: &[f32; N], y: &[f32; N]) -> [f32; N] {
-    let mut out = [0.0; N];
-    for i in 0..N {
-        out[i] = pow_one(x[i], y[i]);
-    }
-    for i in 0..N {
-        if out[i].is_nan() {
-            out[i] = libm::powf(x[i], y[i]);
+/// Lanes whose logarithms are taken once, for more than one power of them.
+pub struct Powers<const N: usize> {
+    x: [f32; N],
+    t1: [f32; N],
+    t2: [f32; N],
+}
+
+impl<const N: usize> Powers<N> {
+    pub fn of(x: &[f32; N]) -> Self {
+        let (mut t1, mut t2) = ([0.0; N], [0.0; N]);
+        for i in 0..N {
+            (t1[i], t2[i]) = pow_log(x[i]);
         }
+        Self { x: *x, t1, t2 }
     }
-    out
+
+    /// [`powf`].
+    pub fn powf(&self, y: f32) -> [f32; N] {
+        if y == 1.0 && self.x.iter().all(|v| !v.is_nan()) {
+            return self.x;
+        }
+        let mut out = [0.0; N];
+        for i in 0..N {
+            out[i] = pow_exp((self.t1[i], self.t2[i]), y);
+        }
+        for i in 0..N {
+            if out[i].is_nan() {
+                let v = self.x[i];
+                out[i] = if v == 0.0 && y > 0.0 { 0.0 } else { libm::powf(v, y) };
+            }
+        }
+        out
+    }
+
+    /// `x^y` per lane, each with its own exponent.
+    pub fn powf_each(&self, y: &[f32; N]) -> [f32; N] {
+        let mut out = [0.0; N];
+        for i in 0..N {
+            out[i] = pow_exp((self.t1[i], self.t2[i]), y[i]);
+        }
+        for i in 0..N {
+            if out[i].is_nan() {
+                out[i] = libm::powf(self.x[i], y[i]);
+            }
+        }
+        out
+    }
 }
 
 /// `b^x` per lane.
@@ -298,7 +351,8 @@ mod tests {
         same(STEP, |x| pow_of(10.0, x), |v| libm::powf(10.0, v));
         for y in [0.0, 0.5, 1.0, 2.0, -1.0, 1.0 / 2.4, 2.4, 1.6, 0.87, 1.13, -2.3, 3.0, -0.01, 40.0, 1e9, f32::NAN, f32::INFINITY] {
             same(STEP * 16, |x| powf(x, y), |v| libm::powf(v, y));
-            same(STEP * 16, |x| powf_each(x, &[y; LANES]), |v| libm::powf(v, y));
+            same(STEP * 16, |x| Powers::of(x).powf(y), |v| libm::powf(v, y));
+            same(STEP * 16, |x| Powers::of(x).powf_each(&[y; LANES]), |v| libm::powf(v, y));
         }
     }
 

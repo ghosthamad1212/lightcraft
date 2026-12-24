@@ -485,7 +485,9 @@ impl Converter {
     /// The paper mixes the channels (tone and colour apart), so it has no per-channel table.
     fn printed<const N: usize>(&self, print: &print::Print, p: &[[f32; N]; 3], neg: &[[f32; N]; 3]) -> [[f32; N]; 3] {
         let positive = [0, 1, 2].map(|ch| lanes::map(&p[ch], |v| v.max(0.0)));
-        let mut density = [0, 1, 2].map(|ch| print.density(&lanes::powf(&positive[ch], self.gamma[ch])));
+        // (their logarithms taken once: the shadows' warmth raises them to a second set of gammas)
+        let powers = [0, 1, 2].map(|ch| lanes::Powers::of(&positive[ch]));
+        let mut density = [0, 1, 2].map(|ch| print.density(&powers[ch].powf(self.gamma[ch])));
         if self.auto_balance {
             // Below the key, part of the balance's correction of a warm light is taken back: the
             // shadows keep some of the light's warmth.
@@ -500,7 +502,7 @@ impl Converter {
                 for (ch, density) in density.iter_mut().enumerate() {
                     let ease = lanes::map(&warm, |w| d[ch] - if ch == 2 { -2.0 * w / 3.0 } else { w / 3.0 });
                     let gamma = lanes::map(&lanes::expf(&ease), |e| g0 * e);
-                    let eased = print.density(&lanes::powf_each(&positive[ch], &gamma));
+                    let eased = print.density(&powers[ch].powf_each(&gamma));
                     for ((v, e), w) in density.iter_mut().zip(eased).zip(warm) {
                         *v = if w > 0.0 { e } else { *v };
                     }
