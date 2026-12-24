@@ -372,6 +372,12 @@ pub fn handle(app: &mut LightcraftApp, ctx: &egui::Context, req: &ControlRequest
                 ctx.request_repaint();
                 return started;
             }
+            if let Some(command) = [crate::negative_job::ROLL, crate::negative_job::MATCH].into_iter().find(|c| *c == id) {
+                // answered when the scans are read, with what the command says
+                let started = crate::negative_job::ask(app, command, &params, req.reply.clone());
+                ctx.request_repaint();
+                return started;
+            }
             let r = app.run(id, params);
             ctx.request_repaint();
             wrap(r)

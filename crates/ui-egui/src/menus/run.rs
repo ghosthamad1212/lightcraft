@@ -287,6 +287,10 @@ pub fn run_ui_command(app: &mut LightcraftApp, id: &str, p: &Value) -> Option<Re
     if id == "develop.negativeMeasureBlur" {
         return Some(crate::measure_blur::command(app, p));
     }
+    if let Some(command) = [crate::negative_job::ROLL, crate::negative_job::MATCH].into_iter().find(|c| *c == id) {
+        // a roll's scans are decoded in the background (seconds on a full roll)
+        return Some(crate::negative_job::command(app, command, p));
+    }
     if id == "photo.reload" {
         // the files are read in the background (a raw's decode takes a second or more)
         return crate::reload::command(app, p);
