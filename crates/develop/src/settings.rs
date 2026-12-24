@@ -436,6 +436,7 @@ impl Default for NegativeMeasurement {
             shadow: None,
             placed: None,
             ends: None,
+            frame: None,
         }
     }
 }
@@ -504,6 +505,12 @@ impl Negative {
             shadow: m.shadow.map(unit),
             placed: m.placed.map(unit),
             ends: m.ends.map(|e| e.map(unit)),
+            frame: m.frame.map(|f| NegativeFrame {
+                black: unit(f.black),
+                white: unit(f.white),
+                knots: unit(f.knots),
+                balance: f.balance.map(|v| if v.is_finite() { v.clamp(0.4, 2.5) } else { 1.0 }),
+            }),
         });
         n
     }
@@ -545,6 +552,23 @@ pub struct NegativeMeasurement {
     /// frame measured alone, which print on the paper alone.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ends: Option<[[f64; 3]; 2]>,
+    /// What the `per_frame` tone converts with, always the frame's own. Absent in older settings
+    /// and on a roll with fixed points.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub frame: Option<NegativeFrame>,
+}
+
+/// One frame's own levels, curve and balance for the `per_frame` tone.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct NegativeFrame {
+    /// Black and white: scan values, as [`NegativeMeasurement::black`].
+    pub black: [f64; 3],
+    pub white: [f64; 3],
+    /// Where the curve bends, as positions between black and white: the dark bulk end, the median
+    /// and the light bulk end.
+    pub knots: [f64; 3],
+    /// Per-channel mid-tone gammas (1 = none).
+    pub balance: [f64; 3],
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

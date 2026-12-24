@@ -14,7 +14,8 @@
 //! the same numbers.
 
 use lightcraft_color::{Mat3, REC2020, SRGB};
-use lightcraft_develop::{DevelopSettings, Negative, NegativeMeasurement};
+use lightcraft_develop::{DevelopSettings, Negative, NegativeFrame, NegativeMeasurement};
+use lightcraft_film::frame::{Fit, Knots};
 use lightcraft_film::{
     Analysis, AutoBalance, ClipMethod, Converter, Encoding, Look, MeasureOptions, Measurement, Params, Preset, Samples, Sliders, Tables, Tone,
     WbPreset,
@@ -179,13 +180,27 @@ pub fn params(n: &Negative) -> (Params, Analysis) {
     if measured.is_some() {
         p.temp += auto.temp();
     }
-    let analysis = match measured {
+    let mut analysis = match measured {
         Some((a, balance)) => {
             p.balance = balance;
             a
         }
         None => Analysis::from_base(picked.unwrap_or_else(|| preset.base_linear()), p.film_gamma),
     };
+    // The per-frame tone takes its levels, balance and curve from the frame alone. Without them
+    // (a roll with fixed points) it keeps the measurement's levels.
+    if p.tone == Tone::PerFrame
+        && let Some(own) = n.measured.and_then(|m| m.frame)
+    {
+        let (black, white) = (f32x3(own.black), f32x3(own.white));
+        let (base, black) = picked.map_or((black, black), |b| (b, [0, 1, 2].map(|c| black[c].min(b[c]))));
+        if let Some(a) = Analysis::from_scan_values(base, black, white, Encoding::Linear) {
+            analysis = a;
+            p.balance = if auto == AutoBalance::Off { [1.0; 3] } else { f32x3(own.balance) };
+            let [low, mid, high] = f32x3(own.knots);
+            p.frame = Some(Knots { low, mid, high });
+        }
+    }
     (p, analysis)
 }
 
@@ -217,6 +232,12 @@ fn measurement_of(m: &NegativeMeasurement) -> Measurement {
         shadow: m.shadow.map(f32x3),
         placed: m.placed.map(f32x3),
         ends: m.ends.map(|e| e.map(f32x3)),
+        frame: m.frame.map(|f| Fit {
+            black: f32x3(f.black),
+            white: f32x3(f.white),
+            knots: Knots { low: f.knots[0] as f32, mid: f.knots[1] as f32, high: f.knots[2] as f32 },
+            balance: f32x3(f.balance),
+        }),
     }
 }
 
@@ -396,6 +417,12 @@ pub fn stored(m: &Measurement) -> NegativeMeasurement {
         shadow: m.shadow.map(d),
         placed: m.placed.map(d),
         ends: m.ends.map(|e| e.map(d)),
+        frame: m.frame.map(|f| NegativeFrame {
+            black: d(f.black),
+            white: d(f.white),
+            knots: d([f.knots.low, f.knots.mid, f.knots.high]),
+            balance: d(f.balance),
+        }),
     }
 }
 
@@ -770,6 +797,12 @@ mod tests {
                 shadow: Some([-1.0, 1e300, f64::NAN]),
                 placed: Some([1e300, -1.0, f64::NAN]),
                 ends: Some([[f64::NAN, -1.0, 1e300], [f64::NEG_INFINITY, 0.0, 1.0]]),
+                frame: Some(NegativeFrame {
+                    black: [f64::NAN, -1.0, 1e300],
+                    white: [1e300, 0.0, f64::INFINITY],
+                    knots: [f64::NAN, 1e300, -1.0],
+                    balance: [f64::INFINITY, 0.0, f64::NAN],
+                }),
             }),
             presat: Some(f64::NAN),
             auto_balance: "blend".into(),
@@ -798,6 +831,10 @@ mod tests {
         };
         let s = DevelopSettings { negative, ..DevelopSettings::default() };
         deblur(&mut img, &s, 1.0);
+        apply(&mut img, &s);
+        assert!(img.data.iter().flatten().all(|v| v.is_finite()), "{:?}", &img.data[..6]);
+        // and through the per-frame tone, which reads the hostile frame numbers
+        let s = DevelopSettings { negative: Negative { tone: "per_frame".into(), ..s.negative }, ..s };
         apply(&mut img, &s);
         assert!(img.data.iter().flatten().all(|v| v.is_finite()), "{:?}", &img.data[..6]);
         assert!(measure(&Rgb32f::new(0, 0), 0.08).is_err());

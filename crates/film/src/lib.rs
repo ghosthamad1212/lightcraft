@@ -35,6 +35,7 @@
 pub mod analysis;
 pub mod color;
 pub mod film;
+pub mod frame;
 pub mod greyline;
 pub mod hues;
 mod lanes;
@@ -157,6 +158,8 @@ pub struct Params {
     /// The frame's ends for the second print ([`Measurement::ends`]) that [`Tone::Paper`] mixes in.
     /// `None` prints on the paper alone.
     pub ends: Option<second::Ends>,
+    /// Where [`Tone::PerFrame`]'s curve bends ([`Measurement::frame`]). `None`: typical places.
+    pub frame: Option<frame::Knots>,
     /// The paper [`Tone::Paper`] prints on: how deep its black goes.
     pub surface: print::Surface,
 }
@@ -202,6 +205,7 @@ impl Default for Params {
             shadow: None,
             placed: None,
             ends: None,
+            frame: None,
             surface: print::Surface::Glossy,
         }
     }
@@ -235,6 +239,8 @@ pub struct Converter {
     /// [`color::encode_pow_knee`] of each `gamma`.
     knee: [f32; 3],
     curve: tone::Curve,
+    /// For [`Tone::PerFrame`]: the frame's curve, and the stops between the points.
+    frame: Option<(frame::Curve, f32)>,
     /// The print, for [`Tone::Paper`]: replaces the encoding gamma and lifts the clip at white.
     print: Option<print::Print>,
     /// Where the points clip the linear positive: 1, or [`LEVELS_CAP`] for a print, whose paper
@@ -348,6 +354,7 @@ impl Converter {
             gamma,
             knee,
             curve: tone::Curve::new(p),
+            frame: (p.tone == Tone::PerFrame).then(|| (frame::Curve::new(p.frame.unwrap_or_default()), stops)),
             ceiling: if print.is_some() { LEVELS_CAP } else { 1.0 },
             print,
             toning: look::Toning::new(p),
@@ -477,7 +484,15 @@ impl Converter {
     /// Channel `ch` of a linear positive (after the points) as the sRGB-encoded sample before
     /// toning: brightness (a gamma) and the tone curve, which act in sRGB-encoded space.
     fn encoded(&self, p: f32, ch: usize) -> f32 {
-        self.curve.apply(color::srgb_encode_pow(p, self.gamma[ch], self.knee[ch]))
+        let x = match &self.frame {
+            // the frame's curve reads the position in density between the points
+            Some((frame, stops)) => {
+                let q = libm::powf(p.max(0.0), self.gamma[ch]);
+                frame.apply(libm::log2f(1.0 + q * (libm::exp2f(*stops) - 1.0)) / stops)
+            }
+            None => color::srgb_encode_pow(p, self.gamma[ch], self.knee[ch]),
+        };
+        self.curve.apply(x)
     }
 
     /// Levelled positives (after the points, unclipped) of the scan samples `neg` printed:
@@ -583,7 +598,7 @@ impl Converter {
         if let Some(print) = &self.print {
             return self.printed_one(print, p, neg);
         }
-        if self.enc == Encoding::Linear && self.curve.is_identity() && self.toning.is_identity {
+        if self.frame.is_none() && self.enc == Encoding::Linear && self.curve.is_identity() && self.toning.is_identity {
             // Encoding and decoding again would cancel: a gamma on the linear value.
             return [libm::powf(p[0], self.gamma[0]), libm::powf(p[1], self.gamma[1]), libm::powf(p[2], self.gamma[2])];
         }

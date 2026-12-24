@@ -60,7 +60,7 @@ const TONE_ADVANCED: [&str; 7] =
 
 /// Menu labels of the tone profiles, colour looks and white-balance presets, by the film model's
 /// names.
-const TONES: [(&str, &str); 14] = [
+const TONES: [(&str, &str); 15] = [
     ("lab_standard", "Lab Standard"),
     ("lab_soft", "Lab Soft"),
     ("lab_hard", "Lab Hard"),
@@ -75,6 +75,7 @@ const TONES: [(&str, &str); 14] = [
     ("cinematic_flat", "Cinematic Flat"),
     ("cinematic_rich", "Cinematic Rich"),
     ("paper", "Paper Print"),
+    ("per_frame", "Automatic per Frame"),
 ];
 const LOOKS: [(&str, &str); 7] = [
     ("neutral", "Neutral"),

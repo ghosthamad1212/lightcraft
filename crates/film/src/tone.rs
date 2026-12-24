@@ -31,6 +31,9 @@ pub enum Tone {
     /// The print of the negative on colour paper ([`crate::print::Paper`]): the paper's own
     /// characteristic curve in place of a profile.
     Paper,
+    /// The automatic curve each frame fits to itself ([`crate::frame`]), with its own levels and
+    /// colour balance.
+    PerFrame,
 }
 
 /// A profile's shape: logistic steepness on the shadow and highlight sides (0 = straight),
@@ -46,7 +49,7 @@ struct Profile {
 
 impl Tone {
     /// Every profile with its parameter name, in menu order.
-    pub const ALL: [(Tone, &'static str); 14] = [
+    pub const ALL: [(Tone, &'static str); 15] = [
         (Tone::Linear, "linear"),
         (Tone::LinearDeep, "linear_deep"),
         (Tone::LinearFlat, "linear_flat"),
@@ -61,6 +64,7 @@ impl Tone {
         (Tone::LabShadowSoft, "lab_shadow_soft"),
         (Tone::LabShadowHard, "lab_shadow_hard"),
         (Tone::Paper, "paper"),
+        (Tone::PerFrame, "per_frame"),
     ];
 
     pub fn parse(s: &str) -> Option<Self> {
@@ -94,6 +98,8 @@ impl Tone {
             Self::LabShadowHard => p(6.5, 4.0, 0.0, 1.0, 1.0),
             // the paper's curve does the shaping ([`crate::print::Paper`])
             Self::Paper => p(0.0, 0.0, 0.0, 1.0, 1.0),
+            // likewise the frame's ([`crate::frame::Curve`])
+            Self::PerFrame => p(0.0, 0.0, 0.0, 1.0, 1.0),
         }
     }
 }
@@ -333,8 +339,9 @@ mod tests {
             let lo = c.apply(0.0);
             let hi = c.apply(1.0);
             assert!((0.0..=0.07).contains(&lo) && (0.96..=1.0).contains(&hi), "{name}: ends {lo} {hi}");
-            // (Paper shapes in linear light, with the paper's curve, not here)
-            if tone != Tone::Linear && tone != Tone::LinearDeep && tone != Tone::Paper {
+            // (Paper shapes in linear light, with the paper's curve, not here, and PerFrame with the
+            // frame's curve)
+            if tone != Tone::Linear && tone != Tone::LinearDeep && tone != Tone::Paper && tone != Tone::PerFrame {
                 assert!(!c.is_identity(), "{name}");
             }
         }

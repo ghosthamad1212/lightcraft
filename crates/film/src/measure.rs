@@ -117,6 +117,8 @@ pub struct Measurement {
     pub placed: Option<[f32; 3]>,
     /// The frame's thin and dense ends for the second print ([`crate::second`]), on a roll only.
     pub ends: Option<crate::second::Ends>,
+    /// What [`crate::Tone::PerFrame`] converts with: always the frame's own, also on a roll.
+    pub frame: Option<crate::frame::Fit>,
 }
 
 /// The share of the picture the print takes into the paper's black.
@@ -552,6 +554,7 @@ pub(crate) fn measure_binned(s: &Samples, hist: &ValueHistogram, base: Option<[f
         shadow: quantiles(hist, 1.0 - SHADOW_SHARE),
         placed: None,
         ends: None,
+        frame: crate::frame::fit(px, hist, crate::DISPLAY_STOPS),
     };
     for ch in 0..3 {
         if m.white[ch] >= m.black[ch] {
