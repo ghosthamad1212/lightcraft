@@ -28,6 +28,7 @@ pub use lightcraft_raw::dcp::DcpProfile;
 use serde::{Deserialize, Serialize};
 
 mod cache;
+mod kept;
 mod quick;
 mod render;
 mod session;
@@ -61,6 +62,8 @@ pub struct MediaCache {
     full_capacity: usize,
     /// The photo the loupe shows ([`Self::set_on_screen`]): its original is not evicted for the budget.
     on_screen: Option<PhotoId>,
+    /// What negative conversion read from scans no longer decoded ([`kept`]).
+    kept: kept::KeptScans,
     /// How many previews to keep (LRU).
     pub preview_capacity: usize,
     /// Bytes all decoded sources and rendered previews in memory may take together (the cache
