@@ -943,3 +943,26 @@ fn matching_takes_the_active_frames_white_balance() {
     assert!(applied.iter().all(|f| s.develop_of(crate::PhotoId(f["id"].as_u64().unwrap())).unwrap().wb == want), "{r}");
     let _ = std::fs::remove_dir_all(dir);
 }
+
+/// Converting a roll again, and Match, use what was kept of scans that are no longer decoded. A
+/// scan whose file changed meanwhile is read again, not answered from what was kept.
+#[test]
+fn a_scan_changed_on_disk_is_read_again_when_the_roll_is_converted_again() {
+    let (dir, names) = exposure_roll("kept");
+    let paths: Vec<_> = names.iter().take(4).map(|n| dir.join(n)).collect();
+    let mut s = Session::new().with_fs();
+    // room for one decoded preview, so the earlier frames' are gone after a conversion
+    s.media.preview_capacity = 1;
+    let r = s.execute("library.import", &json!({"paths": paths.iter().map(|p| p.to_string_lossy()).collect::<Vec<_>>()})).unwrap();
+    let ids: Vec<u64> = r["imported"].as_array().unwrap().iter().filter_map(|v| v.as_u64()).collect();
+    let convert = |s: &mut Session| {
+        s.execute("develop.negativeRoll", &json!({"ids": ids, "process": "frame"})).unwrap();
+        s.develop_of(crate::PhotoId(ids[0])).unwrap().negative.measured.unwrap()
+    };
+    let first = convert(&mut s);
+    assert_eq!(convert(&mut s), first, "the same scans measure the same");
+    let changed = std::fs::read(dir.join(names[3])).unwrap();
+    std::fs::write(&paths[0], changed).unwrap();
+    assert_ne!(convert(&mut s), first, "the new picture is measured");
+    let _ = std::fs::remove_dir_all(&dir);
+}

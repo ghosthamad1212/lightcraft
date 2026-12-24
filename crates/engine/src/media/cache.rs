@@ -56,6 +56,7 @@ impl Default for MediaCache {
             settings_hashes: SettingsHashes::default(),
             thumbs: Lru::new(THUMB_SOURCE_BYTES.min(budget)),
             previews: Vec::new(),
+            kept: Default::default(),
             full: Vec::new(),
             full_capacity: 1,
             on_screen: None,
@@ -114,6 +115,7 @@ impl MediaCache {
         self.thumbs = Lru::new(THUMB_SOURCE_BYTES.min(self.budget));
         self.previews.clear();
         self.full.clear();
+        self.kept.clear();
     }
 
     /// How many full-resolution originals to keep at once (at least one). Compare and Reference
@@ -152,13 +154,14 @@ impl MediaCache {
         self.budget = bytes;
         self.thumbs.set_budget(THUMB_SOURCE_BYTES.min(bytes));
         self.rendered.set_mem_budget(rendered_budget(bytes));
+        self.kept.trim(bytes / 2);
         self.enforce_budget();
     }
 
     /// Bytes held by decoded sources and rendered previews in memory.
     pub fn held(&self) -> usize {
         let (t, p, f) = self.usage();
-        t.bytes + p.bytes + f.bytes + self.rendered.mem_usage().1
+        t.bytes + p.bytes + f.bytes + self.kept.bytes() + self.rendered.mem_usage().1
     }
 
     /// Evict least recently used entries across the source caches and the rendered previews
@@ -269,6 +272,7 @@ impl MediaCache {
         self.thumbs.remove(&id);
         self.previews.retain(|e| e.0 != id);
         self.full.retain(|e| e.0 != id);
+        self.kept.remove(id);
     }
 
     /// (decoded thumbnail sources, bytes).
