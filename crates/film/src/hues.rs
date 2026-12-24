@@ -121,9 +121,48 @@ pub const PRINT: HueMap = HueMap {
     lightness: [-2.953, 3.847, 2.615, -3.544, -3.962],
 };
 
+/// How light (the mean of the largest and smallest display channel) a colour of the print is when
+/// it starts to be taken to white.
+const LAMP_KNEE: f32 = 0.89;
+/// The lightness from which it is white: paper white as the tone map after the print shows it.
+const LAMP_WHITE: f32 = 0.965;
+
+/// Takes the lightest tones of a print (display encoded, after [`PRINT`]) on to display white.
+///
+/// The tone map that follows the print shows paper white at about 96 % of display white, so lamp
+/// centres came out grey and pink where the scanner software's exports have them white. Only near
+/// white is touched, and by the middle of the channels, so bright colours and walls keep theirs.
+/// The two constants were chosen against the exports like [`PRINT`], with the same restriction
+/// (module docs).
+pub fn lift_paper_white(e: [f32; 3]) -> [f32; 3] {
+    let lightness = 0.5 * (e[0].max(e[1]).max(e[2]) + e[0].min(e[1]).min(e[2]));
+    let x = ((lightness - LAMP_KNEE) / (LAMP_WHITE - LAMP_KNEE)).clamp(0.0, 1.0);
+    let t = x * x * (3.0 - 2.0 * x);
+    e.map(|v| v + t * (1.0 - v))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_lamp_prints_white_while_mid_tones_and_bright_colours_keep_theirs() {
+        // paper white, as the tone map after the print shows it, and a pinkish lamp centre just under it
+        let white = lift_paper_white([0.964; 3]);
+        assert!(white[0] > 0.99, "{white:?}");
+        let lamp = [0.96, 0.93, 0.935];
+        let o = lift_paper_white(lamp);
+        assert!(o[1] > lamp[1] && o[0] - o[1] < 0.6 * (lamp[0] - lamp[1]), "lighter and less pink: {o:?}");
+        for same in [[0.5, 0.5, 0.5], [0.85, 0.85, 0.85], [0.98, 0.75, 0.35]] {
+            assert_eq!(lift_paper_white(same), same);
+        }
+        let mut last = 0.0;
+        for i in 0..=100 {
+            let v = lift_paper_white([0.85 + i as f32 * 0.0015; 3])[0];
+            assert!(v >= last && v <= 1.0, "{i}: {v}");
+            last = v;
+        }
+    }
 
     #[test]
     fn greys_stay_grey_and_keep_their_order_while_colours_change() {
