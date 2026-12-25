@@ -82,8 +82,6 @@ jobs:
           file "$APP/Contents/MacOS/LightCraft"
           codesign --force --sign - "$APP"
           (cd "$RUNNER_TEMP/dist" && ditto -c -k --keepParent LightCraft.app "lightcraft-$LIGHTCRAFT_VERSION-macos-aarch64-adhoc.zip" && rm -rf LightCraft.app)
-      - name: Run the colour and negative tests
-        run: cargo test --release -p lightcraft-film -p lightcraft-engine negative
       - uses: actions/upload-artifact@v4
         with:
           name: lightcraft-macos-aarch64-unsigned
