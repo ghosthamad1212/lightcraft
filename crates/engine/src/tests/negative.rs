@@ -1000,3 +1000,17 @@ fn a_roll_read_apart_keeps_newer_edits_and_refuses_changed_frames() {
     }
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[test]
+fn a_roll_read_apart_with_the_per_frame_tone_measures_every_frame() {
+    let (dir, mut s, ids) = scene_roll("apart-per-frame");
+    let all = json!({"ids": ids.iter().map(|i| i.0).collect::<Vec<_>>(), "tone": "per_frame"});
+    let done = crate::cmd::NegativeJob::prepare(&mut s, "develop.negativeRoll", &all).unwrap().run(None).unwrap();
+    assert!(done.apply(&mut s).unwrap().is_some());
+    for id in ids {
+        let n = s.develop_of(id).unwrap().negative.clone();
+        assert_eq!(n.tone, "per_frame");
+        assert!(n.measured.unwrap().frame.is_some(), "the frame's own numbers are measured");
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}
