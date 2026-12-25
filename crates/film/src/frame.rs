@@ -13,7 +13,8 @@
 //!   median and white. Beyond the bulk ends it flattens into a toe and a shoulder. The median is
 //!   drawn part of the way to the middle, so thin and dense negatives come out usably exposed and a
 //!   mostly dark scene stays darker than a mostly light one.
-//! - **Cast.** A mid-tone gamma per channel that makes the frame's near-grey pixels grey.
+//! - **Cast.** A mid-tone gamma per channel that makes the frame's near-grey pixels grey. The
+//!   converter applies part of it, so a warm light stays warm.
 //!
 //! The constants are our own choices, checked on synthetic negatives.
 
