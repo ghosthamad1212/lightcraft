@@ -286,22 +286,57 @@ pub fn prints(s: &DevelopSettings) -> bool {
 }
 
 /// The paper print's colour rendering by hue as a 3D table on the display-encoded output colour
-/// (sRGB-encoded, red fastest), the form the finishing stage applies a look in on the CPU and the
-/// GPU alike, with the lightest tones taken on to white
-/// ([`lightcraft_film::hues::lift_paper_white`]). Built once.
-pub fn print_look() -> std::sync::Arc<crate::lut::Lut3d> {
-    static LUT: std::sync::OnceLock<std::sync::Arc<crate::lut::Lut3d>> = std::sync::OnceLock::new();
-    LUT.get_or_init(|| {
-        const N: usize = 33;
-        let data = (0..N * N * N)
-            .map(|i| {
-                let e = [i % N, (i / N) % N, i / (N * N)].map(|k| k as f32 / (N - 1) as f32);
-                lightcraft_film::hues::lift_paper_white(lightcraft_film::hues::PRINT.apply_srgb(e))
-            })
-            .collect();
-        std::sync::Arc::new(crate::lut::Lut3d { size: N, data, domain_min: [0.0; 3], domain_max: [1.0; 3], title: None })
-    })
-    .clone()
+/// (red fastest), the form the finishing stage applies a look in on the CPU and the GPU alike,
+/// with the lightest tones taken on to white ([`lightcraft_film::hues::lift_paper_white`]).
+///
+/// The rendering is defined on sRGB colours, and the finishing stage works in the primaries of
+/// what it writes, so there is a table for each: `to_working` is the output's linear RGB →
+/// linear Rec.2020 ([`OutputSpace::rgb_space`](crate::OutputSpace::rgb_space), or a display's).
+/// A colour sRGB holds then prints the same whatever it is written in; what is outside sRGB takes
+/// the change of the nearest sRGB colour. Built once for each.
+pub fn print_look(to_working: Mat3) -> std::sync::Arc<crate::lut::Lut3d> {
+    use std::sync::{Arc, Mutex, PoisonError};
+    /// An output's matrix, bit for bit, and its table.
+    type Built = ([u64; 9], Arc<crate::lut::Lut3d>);
+    static LUTS: Mutex<Vec<Built>> = Mutex::new(Vec::new());
+    // the output spaces and a few displays
+    const KEPT: usize = 8;
+    let to_srgb_linear = REC2020.to_space(&SRGB).mul(&to_working);
+    let key: [u64; 9] = std::array::from_fn(|i| to_srgb_linear.0[i / 3][i % 3].to_bits());
+    let mut luts = LUTS.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some((_, lut)) = luts.iter().find(|(k, _)| *k == key) {
+        return lut.clone();
+    }
+    let lut = Arc::new(print_table(to_srgb_linear));
+    if luts.len() >= KEPT {
+        luts.remove(0);
+    }
+    luts.push((key, lut.clone()));
+    lut
+}
+
+/// The table of [`print_look`] for an output whose linear RGB `m` takes to linear sRGB.
+fn print_table(m: Mat3) -> crate::lut::Lut3d {
+    use lightcraft_color::transfer::{linear_to_srgb, srgb_to_linear};
+    let look = |e: [f32; 3]| lightcraft_film::hues::lift_paper_white(lightcraft_film::hues::PRINT.apply_srgb(e));
+    let srgb = m.0.iter().enumerate().all(|(i, r)| r.iter().enumerate().all(|(j, v)| (v - f64::from(u8::from(i == j))).abs() < 1e-4));
+    let back = m.inverse().filter(|_| !srgb);
+    // sRGB takes up only part of a wider space's table: a finer grid keeps as many points in it
+    let n: usize = if back.is_some() { 65 } else { 33 };
+    let (m, back) = (m.to_f32(), back.map(|b| b.to_f32()));
+    let mul = |m: &[[f32; 3]; 3], v: [f32; 3]| m.map(|r| r[0] * v[0] + r[1] * v[1] + r[2] * v[2]);
+    let data = (0..n * n * n)
+        .map(|i| {
+            let e = [i % n, (i / n) % n, i / (n * n)].map(|k| k as f32 / (n - 1) as f32);
+            let Some(back) = &back else { return look(e) };
+            let lin = mul(&m, e.map(srgb_to_linear));
+            let held = lin.map(|v| v.clamp(0.0, 1.0));
+            let printed = look(held.map(linear_to_srgb)).map(srgb_to_linear);
+            let out: [f32; 3] = std::array::from_fn(|c| printed[c] + (lin[c] - held[c]));
+            mul(back, out).map(|v| linear_to_srgb(v.clamp(0.0, 1.0)))
+        })
+        .collect();
+    crate::lut::Lut3d { size: n, data, domain_min: [0.0; 3], domain_max: [1.0; 3], title: None }
 }
 
 /// Converts `img` (linear Rec.2020) in place when the settings convert a negative.
@@ -600,6 +635,50 @@ mod tests {
             }
         }
         img
+    }
+
+    #[test]
+    fn a_print_exports_the_same_colours_in_a_wider_colour_space() {
+        use crate::{OutputDepth, OutputSpace, RenderRequest, SourceInfo};
+        // a negative with many colours: the grey ramp, each channel pushed its own way by row
+        let mut img = scan(96, 64);
+        for y in 8..56 {
+            let k = y as f32 / 64.0;
+            for x in 10..86 {
+                let p = &mut img.data[y * 96 + x];
+                *p = [p[0] * (0.6 + 0.8 * k), p[1], p[2] * (1.4 - 0.8 * k)];
+            }
+        }
+        let mut s = DevelopSettings::default();
+        s.negative.enabled = true;
+        s.negative.measured = Some(measure(&img, 0.12).unwrap());
+        assert!(prints(&s), "the default conversion is a paper print");
+        let render = |space: OutputSpace| {
+            let req = RenderRequest { space, depth: OutputDepth::U16, ..RenderRequest::fit(96, 64) };
+            let deep = crate::render(&img, &SourceInfo::default(), &s, &req).deep.unwrap();
+            let crate::DeepSamples::U16(v) = deep.samples else { panic!("16-bit") };
+            v
+        };
+        let srgb = render(OutputSpace::Srgb);
+        for space in [OutputSpace::DisplayP3, OutputSpace::AdobeRgb, OutputSpace::ProPhoto] {
+            let m = space.rgb_space().to_space(&SRGB).to_f32();
+            let trc = space.trc();
+            let (mut sum, mut n) = (0.0f32, 0);
+            for (a, b) in srgb.as_chunks::<3>().0.iter().zip(render(space).as_chunks::<3>().0) {
+                let a = a.map(|v| f32::from(v) / 65535.0);
+                // only colours sRGB holds well inside its range
+                if a.iter().any(|v| !(0.05..0.95).contains(v)) {
+                    continue;
+                }
+                let lin = b.map(|v| trc.decode(f32::from(v) / 65535.0));
+                let b = m.map(|r| lightcraft_color::transfer::linear_to_srgb((r[0] * lin[0] + r[1] * lin[1] + r[2] * lin[2]).clamp(0.0, 1.0)));
+                sum += (0..3).map(|c| (a[c] - b[c]).abs()).sum::<f32>() * 255.0 / 3.0;
+                n += 1;
+            }
+            assert!(n > 500, "{n}");
+            let mean = sum / n as f32;
+            assert!(mean < 0.6, "{space:?}: {mean} levels of 255 from the sRGB export");
+        }
     }
 
     #[test]
