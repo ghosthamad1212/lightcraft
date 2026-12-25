@@ -11,9 +11,10 @@ use std::sync::{Arc, Weak, atomic::AtomicBool, atomic::Ordering};
 pub(crate) const ROLL: &str = "develop.negativeRoll";
 pub(crate) const MATCH: &str = "develop.negativeMatch";
 
-/// The frames of each job still running, with its cancel flag (gone once the job is).
+/// The frames of each job still running, with its cancel flag (gone once the job is) and the
+/// library its photo ids belong to.
 #[derive(Default)]
-pub(crate) struct Running(Vec<(Weak<AtomicBool>, Vec<PhotoId>)>);
+pub(crate) struct Running(Vec<(Weak<AtomicBool>, u64, Vec<PhotoId>)>);
 
 /// How a job ended: the command's answer or why it failed; `None` when it was stopped.
 pub(crate) type End = Option<Result<Value, String>>;
@@ -29,8 +30,10 @@ pub(crate) fn start(
     let job = NegativeJob::prepare(&mut app.session, command, params).map_err(|e| e.to_string())?;
     let targets = job.targets();
     // a stopped job sets nothing, so its frames are free at once
-    app.negative_jobs.0.retain(|(flag, _)| flag.upgrade().is_some_and(|f| !f.load(Ordering::Relaxed)));
-    if app.negative_jobs.0.iter().any(|(_, ids)| ids.iter().any(|id| targets.contains(id))) {
+    app.negative_jobs.0.retain(|(flag, ..)| flag.upgrade().is_some_and(|f| !f.load(Ordering::Relaxed)));
+    // (another library numbers its photos the same way: a job left from it holds none of these)
+    let library = app.session.library_generation();
+    if app.negative_jobs.0.iter().any(|(_, of, ids)| *of == library && ids.iter().any(|id| targets.contains(id))) {
         return Err(crate::i18n::tr("These frames are already being converted or matched").to_string());
     }
     let (label, kind, stale) = if command == ROLL {
@@ -40,7 +43,7 @@ pub(crate) fn start(
     };
     let cancel = Arc::new(AtomicBool::new(false));
     let count = targets.len();
-    let running = (Arc::downgrade(&cancel), targets);
+    let running = (Arc::downgrade(&cancel), library, targets);
     let flag = cancel.clone();
     crate::tasks::spawn_tracked(
         app,
@@ -156,6 +159,18 @@ mod tests {
         app.run("edit.undo", json!({})).unwrap();
         app.run("edit.undo", json!({})).unwrap();
         assert_eq!(converted(&app, &ids), 0, "one undo step each");
+    }
+
+    #[test]
+    fn a_job_left_from_another_library_holds_no_frames_of_this_one() {
+        let (mut app, ids) = app();
+        app.run(ROLL, json!({})).unwrap();
+        // another library, whose photos have the same ids
+        let (mut other, _) = self::app();
+        std::mem::swap(&mut app.session, &mut other.session);
+        app.run(ROLL, json!({})).unwrap();
+        finish(&mut app);
+        assert_eq!(converted(&app, &ids), ids.len());
     }
 
     #[test]
