@@ -399,6 +399,7 @@ pub fn measure_options(n: &Negative) -> MeasureOptions {
         base_from_border: n.base_from_border,
         clip: ClipMethod::parse(&n.clip_method).unwrap_or_default(),
         grey_line: AutoBalance::parse(&n.auto_balance) == Some(AutoBalance::GreyLine),
+        grey_axis: AutoBalance::parse(&n.auto_balance) == Some(AutoBalance::GreyAxis),
         // on a roll, frames follow their own exposure only part of the way (night frames stay
         // dark): better neutrals on the spectral model's rolls (3.26 to 2.69), so always on
         partial_exposure: true,

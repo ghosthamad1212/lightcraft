@@ -56,19 +56,24 @@ pub enum AutoBalance {
     /// the frame or the whole roll with coloured areas left out ([`crate::greyline`]): takes out
     /// casts that change with tone too, and keeps part of a warm light's cast.
     GreyLine,
+    /// Experimental: black and white points moved, per channel, so that the probably-grey samples
+    /// of the frame or the whole roll come out grey from shadows to highlights
+    /// ([`crate::MeasureOptions::grey_axis`]). No mid-tone balance on top.
+    GreyAxis,
     /// No automatic balance: the levels alone, for a stock whose colour should be kept as the
     /// film rendered it, or a balance set by hand.
     Off,
 }
 
 impl AutoBalance {
-    pub const ALL: [(AutoBalance, &'static str); 7] = [
+    pub const ALL: [(AutoBalance, &'static str); 8] = [
         (AutoBalance::Neutral, "neutral"),
         (AutoBalance::Warm, "warm"),
         (AutoBalance::Cool, "cool"),
         (AutoBalance::Average, "average"),
         (AutoBalance::Blend, "blend"),
         (AutoBalance::GreyLine, "grey_line"),
+        (AutoBalance::GreyAxis, "grey_axis"),
         (AutoBalance::Off, "off"),
     ];
 
@@ -80,7 +85,7 @@ impl AutoBalance {
     pub fn balance(self, median: [f32; 3], mean: [f32; 3]) -> [f32; 3] {
         let ok = |v: f32| if v.is_finite() { v.clamp(0.4, 2.5) } else { 1.0 };
         match self {
-            Self::Neutral | Self::Warm | Self::Cool | Self::GreyLine => median.map(ok),
+            Self::Neutral | Self::Warm | Self::Cool | Self::GreyLine | Self::GreyAxis => median.map(ok),
             Self::Average => mean.map(ok),
             Self::Blend => [0, 1, 2].map(|ch| libm::sqrtf(ok(median[ch]) * ok(mean[ch]))),
             Self::Off => [1.0; 3],

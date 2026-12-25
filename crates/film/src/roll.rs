@@ -13,7 +13,8 @@ use crate::{
     MeasureOptions, Measurement, Samples, ValueHistogram,
     film::MIN_TRANSMITTANCE,
     measure::{
-        grey_balance, greys, histogram, lamp_room, measure_binned, measure_samples, neutral_balance, quantiles, raise_white, red_green_cast, typical,
+        apply_grey_axis, grey_axis, grey_balance, greys, histogram, lamp_room, measure_binned, measure_samples, neutral_balance, quantiles,
+        raise_white, red_green_cast, typical,
     },
 };
 
@@ -307,13 +308,18 @@ fn measure_scaled(frames: &[Samples], base: [f32; 3], process: Process, o: &Meas
     if roll.white.iter().zip(roll.black).any(|(w, b)| *w >= b) {
         return Err("the roll has no tonal range between black and white".into());
     }
-    let lined = if o.neutral && o.grey_line {
+    // The grey-axis balance: one fit over every frame's samples, so a frame full of one colour
+    // takes its balance from the others.
+    let axis = if o.neutral && o.grey_axis { grey_axis(&roll, &frames.iter().map(|f| f.inner.as_slice()).collect::<Vec<_>>()) } else { None };
+    let lined = if o.neutral && o.grey_line && axis.is_none() {
         let all: Vec<&[[f32; 3]]> = frames.iter().map(|f| f.inner.as_slice()).collect();
         crate::greyline::fit(&all, &roll)
     } else {
         None
     };
-    if let Some(fit) = lined {
+    if let Some(fit) = axis {
+        roll = apply_grey_axis(&roll, fit);
+    } else if let Some(fit) = lined {
         // one grey line for the whole roll, pooled over every frame's grey samples
         roll = fit.apply(&roll);
         // then the roll's near-grey colours made grey: the bend the line leaves in the mid-tones
@@ -355,7 +361,7 @@ fn measure_scaled(frames: &[Samples], base: [f32; 3], process: Process, o: &Meas
     }
     // A frame too flat to measure alone takes the roll's points.
     let slope = slopes(&roll);
-    let colour_own = o.neutral && !o.grey_line;
+    let colour_own = o.neutral && !o.grey_line && axis.is_none();
     let out: Vec<(Measurement, f32)> = each(frames, |i, f| match &own[i] {
         Some(m) => {
             // with the grey line, the lab's partial exposure correction; otherwise each frame

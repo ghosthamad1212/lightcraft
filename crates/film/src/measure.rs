@@ -60,6 +60,10 @@ pub struct MeasureOptions {
     /// balance then comes from the grey candidates. Falls back to the plain balance when the
     /// samples do not fix a line.
     pub grey_line: bool,
+    /// Fit the balance to the probably-grey pixels (offset and crossover, applied to the black
+    /// and white points) instead of the mid-tone balance. Falls back to the plain balance when
+    /// too few samples are near any grey axis.
+    pub grey_axis: bool,
     /// On a roll (Adaptive): frames follow their own exposure only part of the way, so night
     /// frames stay dark.
     pub partial_exposure: bool,
@@ -77,6 +81,7 @@ impl Default for MeasureOptions {
             base_from_border: true,
             clip: ClipMethod::Channel,
             grey_line: false,
+            grey_axis: false,
             partial_exposure: false,
         }
     }
@@ -562,6 +567,12 @@ pub(crate) fn measure_binned(s: &Samples, hist: &ValueHistogram, base: Option<[f
         }
     }
     if o.neutral
+        && o.grey_axis
+        && let Some(fit) = grey_axis(&m, &[px])
+    {
+        return Ok(apply_grey_axis(&m, fit));
+    }
+    if o.neutral
         && o.grey_line
         && let Some(fit) = crate::greyline::fit(&[s.inner.as_slice()], &m)
     {
@@ -576,6 +587,46 @@ pub(crate) fn measure_binned(s: &Samples, hist: &ValueHistogram, base: Option<[f
         m.balance_mean = neutral_balance(&m, log_mean(px));
     }
     Ok(m)
+}
+
+/// Samples the grey-axis fit looks at.
+const GREY_AXIS_SAMPLES: usize = 40_000;
+
+/// [`crate::grey::fit`] over the frames of `frames` pooled, in the levels of `m`.
+pub(crate) fn grey_axis(m: &Measurement, frames: &[&[[f32; 3]]]) -> Option<[[f32; 2]; 3]> {
+    let step = frames.iter().map(|f| f.len()).sum::<usize>().div_ceil(GREY_AXIS_SAMPLES).max(1);
+    // Where each sample's density sits between black (0) and white (1); samples clipped or far
+    // outside them (border, dust, holder) say nothing.
+    let levelled = |p: &[f32; 3]| {
+        let mut u = [0.0; 3];
+        for (ch, v) in u.iter_mut().enumerate() {
+            let black = m.black[ch].max(crate::film::MIN_TRANSMITTANCE);
+            let t = p[ch].max(crate::film::MIN_TRANSMITTANCE);
+            *v = libm::logf(black / t) / libm::logf(black / m.white[ch].max(crate::film::MIN_TRANSMITTANCE));
+            if !(-0.02..=1.02).contains(v) {
+                return None;
+            }
+        }
+        Some(u)
+    };
+    let samples: Vec<[f32; 3]> = frames.iter().flat_map(|f| f.iter().step_by(step)).filter_map(levelled).collect();
+    crate::grey::fit(&samples)
+}
+
+/// `m` with each channel's black and white points moved to where [`grey_axis`] found them, and no
+/// mid-tone balance. Exact, because the correction and the levels are both straight lines in
+/// density.
+pub(crate) fn apply_grey_axis(m: &Measurement, fit: [[f32; 2]; 3]) -> Measurement {
+    let mut out = Measurement { balance: [1.0; 3], balance_mean: [1.0; 3], ..*m };
+    for (ch, [at, span]) in fit.into_iter().enumerate() {
+        let black = m.black[ch].max(crate::film::MIN_TRANSMITTANCE);
+        let ratio = m.white[ch].max(crate::film::MIN_TRANSMITTANCE) / black;
+        out.black[ch] = black * libm::powf(ratio, at);
+        out.white[ch] = black * libm::powf(ratio, at + span);
+        // no picture is thinner than the film it is on
+        out.base[ch] = m.base[ch].max(out.black[ch]);
+    }
+    out
 }
 
 /// The geometric mean of linear samples, per channel: their mean density.

@@ -36,6 +36,7 @@ pub mod analysis;
 pub mod color;
 pub mod film;
 pub mod frame;
+mod grey;
 pub mod greyline;
 pub mod hues;
 mod lanes;
