@@ -64,13 +64,7 @@ struct RollConvert {
     film: String,
     /// The scans this import added, in order.
     ids: Vec<u64>,
-    /// Frames drawn since the import ended: the note that it converts must be on screen before the
-    /// measurement, which holds up the window while it reads the roll.
-    waited: Option<u8>,
 }
-
-/// Frames the "Converting" note gets before the measurement starts.
-const NOTE_FRAMES: u8 = 3;
 
 impl ImportTask {
     /// Whether it has its row in the activity list yet (it gets one on its first tick).
@@ -320,16 +314,6 @@ pub fn start_paths(app: &mut LightcraftApp, paths: Vec<String>) -> Result<Value,
 /// has readied to the catalog.
 pub fn tick(app: &mut LightcraftApp, ctx: &egui::Context) {
     let Some(mut task) = app.import.take() else { return };
-    if let Some(waited) = task.convert.as_mut().and_then(|c| c.waited.as_mut()) {
-        if *waited < NOTE_FRAMES {
-            *waited += 1;
-            app.import = Some(task);
-            ctx.request_repaint();
-        } else {
-            convert_roll(app, ctx, task);
-        }
-        return;
-    }
     if task.run.is_none() {
         let mut p = task.params.clone();
         p["paths"] = json!(task.queue);
@@ -534,11 +518,7 @@ fn finish(app: &mut LightcraftApp, ctx: &egui::Context, mut task: ImportTask) {
         let develop = |id: &u64| app.session.develop_of(lightcraft_catalog::PhotoId(*id));
         convert.ids.retain(|id| develop(id).is_some_and(|d| !d.negative.enabled));
         if !convert.ids.is_empty() && !task.cancelled {
-            convert.waited = Some(0);
-            let n = convert.ids.len();
-            app.toast(ctx, crate::i18n::tr_format!("Converting {n} negative{}…", crate::i18n::plural_s(n), n = n));
-            app.import = Some(task);
-            ctx.request_repaint();
+            convert_roll(app, ctx, &task);
             return;
         }
     }
@@ -554,42 +534,53 @@ fn finish(app: &mut LightcraftApp, ctx: &egui::Context, mut task: ImportTask) {
         return;
     }
     let msg = import_summary(app, &task);
-    say_finished(app, ctx, &task, msg);
+    say_finished(app, ctx, &task.warnings, msg);
 }
 
 /// The import's last toast, with what it has to warn about.
-fn say_finished(app: &mut LightcraftApp, ctx: &egui::Context, task: &ImportTask, mut msg: String) {
-    if task.warnings.is_empty() {
+fn say_finished(app: &mut LightcraftApp, ctx: &egui::Context, warnings: &[ImportWarning], mut msg: String) {
+    if warnings.is_empty() {
         app.toast(ctx, msg);
     } else {
         msg.push_str("\n\n");
-        msg.push_str(&xmp_warnings_text(&task.warnings));
+        msg.push_str(&xmp_warnings_text(warnings));
         app.toast_for(ctx, msg, 8.0);
     }
 }
 
-/// The film converter's last step: the new scans converted as one roll (an undo step of its own, so undoing it
-/// leaves the negatives imported) and all selected, ready to match and export together.
-fn convert_roll(app: &mut LightcraftApp, ctx: &egui::Context, task: ImportTask) {
+/// The film converter's last step: the new scans converted as one roll in the background (an undo step of its
+/// own, so undoing it leaves the negatives imported) and then all selected, ready to match and export together,
+/// unless the user chose another photo or view meanwhile.
+fn convert_roll(app: &mut LightcraftApp, ctx: &egui::Context, task: &ImportTask) {
     let Some(convert) = &task.convert else { return };
-    let mut p = json!({"ids": convert.ids, "on": true, "advanced": true});
+    let ids = convert.ids.clone();
+    let mut p = json!({"ids": ids, "on": true, "advanced": true});
     if !convert.film.is_empty() {
         p["preset"] = json!(convert.film);
     }
-    let mut msg = import_summary(app, &task);
-    match app.run("develop.negativeRoll", p) {
-        Ok(_) => {
-            msg.push_str(&crate::i18n::tr_format!(" · {n} converted", n = convert.ids.len()));
-            if !task.moved_on {
-                let _ = app.run("library.select", json!({"ids": convert.ids}));
+    let (summary, warnings, moved_on) = (import_summary(app, task), task.warnings.clone(), task.moved_on);
+    let at = (app.session.selection.clone(), app.session.source);
+    let failed = |e: String| {
+        log::warn!("import: converting the roll: {e}");
+        crate::i18n::tr_format!(" · not converted: {e}", e = e)
+    };
+    let (mut msg, said) = (summary.clone(), warnings.clone());
+    let started = crate::negative_job::start(app, crate::negative_job::ROLL, &p, move |app, ctx, end| {
+        match end {
+            Some(Ok(_)) => {
+                msg.push_str(&crate::i18n::tr_format!(" · {n} converted", n = ids.len()));
+                if !moved_on && at == (app.session.selection.clone(), app.session.source) {
+                    let _ = app.run("library.select", json!({"ids": ids}));
+                }
             }
+            Some(Err(e)) => msg.push_str(&failed(e)),
+            None => msg.push_str(&failed(crate::i18n::tr("Cancelled").to_string())),
         }
-        Err(e) => {
-            log::warn!("import: converting the roll: {e}");
-            msg.push_str(&crate::i18n::tr_format!(" · not converted: {e}", e = e));
-        }
+        say_finished(app, ctx, &said, msg);
+    });
+    if let Err(e) = started {
+        say_finished(app, ctx, &warnings, summary + &failed(e));
     }
-    say_finished(app, ctx, &task, msg);
 }
 
 /// The end of an automatic import or of one that only browses: a toast only when there is something to warn about.

@@ -38,7 +38,7 @@ pub mod metadata;
 pub mod missing;
 pub(crate) mod negative;
 mod negative_refs;
-pub use negative::{BlurMeasure, FILM_STOCKS, STOCK_SLIDERS, base_warning, has_stock};
+pub use negative::{BlurMeasure, FILM_STOCKS, NegativeJob, Read, STOCK_SLIDERS, base_warning, has_stock};
 mod organize;
 mod prefs;
 mod preset_files;

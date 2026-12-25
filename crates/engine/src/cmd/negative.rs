@@ -4,15 +4,15 @@
 
 use lightcraft_catalog::Op;
 use lightcraft_develop::{DevelopSettings, Negative};
-use std::sync::Arc;
 
-use lightcraft_pipeline::SourceInfo;
-use lightcraft_pipeline::negative::film::{AutoBalance, ClipMethod, Look, Preset, Samples, Tone, WbPreset, print::Surface, roll};
-use lightcraft_raster::Rgb32f;
+use lightcraft_pipeline::negative::film::{AutoBalance, ClipMethod, Look, Preset, Samples, Tone, WbPreset, print::Surface};
 use serde_json::{Value, json};
 
 use super::{CommandSpec, always, bad, cmd, f64_req, has_active, has_selection, str_param};
 use crate::{Result, Session, media::SourceLevel};
+
+mod jobs;
+pub use jobs::{NegativeJob, Read};
 
 /// What is wrong with the film base picked for `n`, if anything, for the user to read (an English
 /// key for the panel's translation).
@@ -81,31 +81,6 @@ fn compact(mut smp: Samples) -> Samples {
     smp
 }
 
-/// What Match reads of one frame's scan.
-#[derive(Default)]
-struct Matched {
-    file: Option<String>,
-    picked: Option<Arc<Rgb32f>>,
-    /// For a frame measured again: its samples and the scan space they are in.
-    samples: Option<Result<Arc<Samples>>>,
-    space: Space,
-}
-
-/// [`overall`] of photo `id` as `d` frames it, from what was kept of its scan or from the scan.
-fn picked_of(s: &mut Session, id: crate::PhotoId, d: &DevelopSettings, c: &str) -> Result<Arc<Rgb32f>> {
-    let (file, key) = (scan_file(s, id), picked_key(d, d.negative.border));
-    if let Some(p) = file.as_deref().and_then(|f| s.media.kept_picked(id, f, &key)) {
-        return Ok(p);
-    }
-    let (src, info) = scans(s, &[id], c)?.pop().ok_or_else(|| bad(c, "the scan could not be read"))?;
-    let picked = Arc::new(overall(&src, d));
-    if let Some(f) = &file {
-        s.media.keep_info(id, f, &info);
-        s.media.keep_picked(id, f, key, picked.clone());
-    }
-    Ok(picked)
-}
-
 /// The crop's box of photo `id`'s oriented scan (straightening left aside): what is measured.
 fn framed(src: &lightcraft_raster::Rgb32f, d: &DevelopSettings) -> lightcraft_raster::Rgb32f {
     let o = src.oriented(d.orientation);
@@ -170,23 +145,6 @@ fn samples_of(
         }
     }
     Ok(smp)
-}
-
-/// The preview-size scan of each of `ids` with its decoder's facts, a few decoded at once.
-fn scans(s: &mut Session, ids: &[crate::PhotoId], c: &str) -> Result<Vec<(Arc<Rgb32f>, SourceInfo)>> {
-    let mut out = Vec::with_capacity(ids.len());
-    for some in ids.chunks(AT_ONCE) {
-        for (_, loaded) in s.sources_now(some, SCAN) {
-            out.push(loaded.map_err(|e| bad(c, e))?);
-        }
-    }
-    Ok(out)
-}
-
-/// [`crate::media::MediaCache::scan_file`] of photo `id`.
-fn scan_file(s: &mut Session, id: crate::PhotoId) -> Option<String> {
-    let photo = s.catalog.photo(id)?.clone();
-    s.media.scan_file(&photo)
 }
 
 /// What of the settings the samples of a scan are read with ([`samples_of`]).
@@ -746,159 +704,7 @@ pub fn specs() -> Vec<CommandSpec> {
             None,
             "{ids?: photo ids (default the selection), process?: roll|roll_fixed|frame (default roll: one film base and colour for the roll, each frame's own density range; roll_fixed: one measurement for every frame; frame: each alone; frames whose film bases differ in colour are measured as separate films), advanced?: bool, preset?: film preset name, tone?, look?: names (\"\" = the preset's; tone `per_frame` takes levels, balance, brightness and curve from each frame alone), paper?: glossy|lustre (the paper the `paper` tone prints on: lustre has softer blacks; \"\" = glossy), wb?: name (\"\" = As Shot: presets set none), presat?: 1..5 (null = the preset's), autoBalance?: neutral|warm|cool|average|blend|grey_line|off (grey_line fits a straight grey line in density over the frame, or the roll, and measures again), border?: 0..45 (% of each edge the measurement leaves out, default 15), whiteClip?, blackClip?: 0..5 (% of samples clipped, default 0.3 and 1), clipMethod?: channel|shared (shared keeps the colour balance), baseFromBorder?: bool (take the film base from unexposed film in the border strip when there is some; default true), exposure?: -5..5 (stops: the Exposure slider; on a roll, how light every frame prints), saturation?: -50..50 (the Saturation slider; on a roll, how colourful every frame prints), contrast?, temp?, tint?: -50..50 (the Contrast, Temp and Tint sliders; on a roll, every frame's), stock?: a film stock's name or id (negative.stocks: its saved Exposure, Contrast, Saturation, Temp and Tint and its red, green and blue curves; a slider given in the same call wins; unknown: an error)} — convert the frames of one roll together: the active photo's conversion settings (with these choices) go to every frame, measured as `process` says, in one undo step → {changed, process, frames: [{id, measuredBase, baseFrom, film}], baseWarning?} (baseWarning: the picked film base is not clear film, see develop.negativePick; baseFrom: picked, border or image: a film base picked on the active photo goes to every frame of its film; film: which film of the selection the frame is on, from 0)",
             has_selection,
-            |s, p| {
-                let c = "develop.negativeRoll";
-                let process = match str_param(p, "process") {
-                    Some(name) => {
-                        roll::Process::parse(name).ok_or_else(|| bad(c, format!("unknown roll process `{name}` (roll, roll_fixed or frame)")))?
-                    }
-                    None if p.get("process").is_some_and(|v| !v.is_null()) => return Err(bad(c, "`process` must be a name")),
-                    None => roll::Process::default(),
-                };
-                let choices = Choices::read(p, c)?.with_stock(s, p, c)?;
-                let ids = s.targets(p).map_err(|e| bad(c, e.to_string()))?;
-                if ids.is_empty() {
-                    return Err(bad(c, "no photos to convert"));
-                }
-                // The template: the active photo's conversion if it is one of the frames, else the first's.
-                let lead = s.active().filter(|a| ids.contains(a)).unwrap_or(ids[0]);
-                let mut template = s.develop_of(lead).unwrap_or_default().negative.clone();
-                choices.apply(&mut template);
-                template.enabled = true;
-                // A film edge picked on the lead frame is the roll's white, as the film and the light
-                // are the same: it goes to every frame on the lead's film read as the lead is. Gray
-                // points belong to one frame's scene.
-                let picked = if template.advanced { template.base.map(|b| (b, template.scan_space)) } else { None };
-                template.base = None;
-                template.gray = None;
-                // the second gray point only means something beside the first
-                template.gray2 = None;
-                // The frames are measured in the camera's channels under one white balance, the roll's:
-                // the camera's automatic balance moves from frame to frame, the film's base does not.
-                // A scan read before is not decoded again for what was kept of it.
-                let files: Vec<Option<String>> = ids.iter().map(|id| scan_file(s, *id)).collect();
-                let mut infos: Vec<Option<SourceInfo>> =
-                    ids.iter().zip(&files).map(|(id, f)| f.as_deref().and_then(|f| s.media.kept_info(*id, f))).collect();
-                let mut sources: Vec<Option<Arc<Rgb32f>>> = vec![None; ids.len()];
-                let unread: Vec<usize> = (0..ids.len()).filter(|i| infos[*i].is_none()).collect();
-                let unread_ids: Vec<crate::PhotoId> = unread.iter().map(|i| ids[*i]).collect();
-                for (i, (src, info)) in unread.into_iter().zip(scans(s, &unread_ids, c)?) {
-                    if let Some(f) = &files[i] {
-                        s.media.keep_info(ids[i], f, &info);
-                    }
-                    sources[i] = Some(src);
-                    infos[i] = Some(info);
-                }
-                let infos: Vec<SourceInfo> = infos.into_iter().map(Option::unwrap_or_default).collect();
-                let wb = lightcraft_pipeline::negative::roll_wb(&infos);
-                let spaces: Vec<Space> = infos
-                    .iter()
-                    .map(|info| match wb {
-                        Some(wb) => lightcraft_pipeline::negative::scan_space_balanced(info, wb),
-                        None => lightcraft_pipeline::negative::scan_space_of(info),
-                    })
-                    .collect();
-                let edits: Vec<_> = ids.iter().map(|id| s.develop_of(*id).unwrap_or_default()).collect();
-                let keys: Vec<String> = edits.iter().zip(&spaces).map(|(d, space)| samples_key(d, &template, *space)).collect();
-                let mut frames: Vec<Option<Arc<Samples>>> =
-                    (0..ids.len()).map(|i| files[i].as_deref().and_then(|f| s.media.kept_samples(ids[i], f, &keys[i]))).collect();
-                let missing: Vec<usize> = (0..ids.len()).filter(|i| frames[*i].is_none() && sources[*i].is_none()).collect();
-                let missing_ids: Vec<crate::PhotoId> = missing.iter().map(|i| ids[*i]).collect();
-                for (i, (src, _)) in missing.into_iter().zip(scans(s, &missing_ids, c)?) {
-                    sources[i] = Some(src);
-                }
-                let unsampled: Vec<usize> = (0..ids.len()).filter(|i| frames[*i].is_none()).collect();
-                for some in unsampled.chunks(AT_ONCE) {
-                    use rayon::prelude::*;
-                    let read: Vec<Result<_>> = some
-                        .par_iter()
-                        .filter_map(|&i| Some((i, sources[i].as_ref()?)))
-                        .map(|(i, src)| Ok((i, Arc::new(compact(samples_of(src, &edits[i], &template, spaces[i], c)?)))))
-                        .collect();
-                    for r in read {
-                        let (i, smp) = r?;
-                        if let Some(f) = &files[i] {
-                            s.media.keep_samples(ids[i], f, keys[i].clone(), smp.clone());
-                        }
-                        frames[i] = Some(smp);
-                    }
-                }
-                // what Match compares, while the scans are here
-                let compared: Vec<(usize, DevelopSettings, Arc<Rgb32f>)> = {
-                    use rayon::prelude::*;
-                    (0..ids.len())
-                        .into_par_iter()
-                        .filter_map(|i| {
-                            let src = sources[i].as_ref()?;
-                            let mut d = (*edits[i]).clone();
-                            d.negative.border = template.border;
-                            let picked = Arc::new(overall(src, &d));
-                            Some((i, d, picked))
-                        })
-                        .collect()
-                };
-                for (i, d, picked) in compared {
-                    if let Some(f) = &files[i] {
-                        s.media.keep_picked(ids[i], f, picked_key(&d, template.border), picked);
-                    }
-                }
-                drop(sources);
-                let frames: Vec<Samples> = frames.into_iter().flatten().map(Arc::unwrap_or_clone).collect();
-                if frames.len() != ids.len() {
-                    return Err(bad(c, "a frame could not be read"));
-                }
-                let o = lightcraft_pipeline::negative::measure_options(&template);
-                let measured = roll::measure_roll(&frames, process, &o).map_err(|e| bad(c, e))?;
-                let label = "Convert Roll";
-                // the picked film edge, as it reads in the space the roll was measured in: under a shared
-                // white balance that is one colour on every raw frame
-                let lead_at = ids.iter().position(|id| *id == lead).unwrap_or(0);
-                let picked = picked.map(|(b, at)| lightcraft_pipeline::negative::recoloured(b, at, spaces[lead_at]));
-                let mut report = Vec::with_capacity(ids.len());
-                let films = roll::films(&frames);
-                choices.apply_curves(&mut DevelopSettings::default(), c)?;
-                let lead_film = films[lead_at];
-                let mut sharpened = 0usize;
-                let ops: Vec<Op> = ids
-                    .iter()
-                    .zip(measured.iter().zip(&spaces).zip(&films))
-                    .filter_map(|(id, ((m, space), film))| {
-                        let mut d = (*s.develop_of(*id)?).clone();
-                        if !d.negative.enabled && film_detail(&mut d, &template) {
-                            sharpened += 1;
-                        }
-                        choices.apply_curves(&mut d, c).ok()?;
-                        d.negative = Negative {
-                            measured: Some(lightcraft_pipeline::negative::stored(m)),
-                            scan_space: *space,
-                            roll: if process == roll::Process::Frame { String::new() } else { process.name().to_string() },
-                            ..template.clone()
-                        };
-                        let from = match picked {
-                            Some(b) if *film == lead_film && (*space == spaces[lead_at] || (wb.is_some() && space.is_some())) => {
-                                d.negative.base = Some(b);
-                                "picked"
-                            }
-                            _ if m.base_from_border => "border",
-                            _ => "image",
-                        };
-                        report.push(
-                            json!({"id": id.0, "measuredBase": if m.base_from_border { "border" } else { "image" }, "baseFrom": from, "film": film}),
-                        );
-                        s.develop_op(*id, d, label)
-                    })
-                    .collect();
-                let n = ops.len();
-                s.commit(label, Op::Batch { ops })?;
-                let mut out = json!({"changed": n, "process": process.name(), "frames": report});
-                if sharpened > 0 {
-                    out["sharpening"] = json!("set for film grain");
-                }
-                if let Some(w) = s.develop_of(lead).and_then(|d| base_warning(&d.negative)) {
-                    out["baseWarning"] = json!(w);
-                }
-                Ok(out)
-            }
+            |s, p| NegativeJob::run_now(s, "develop.negativeRoll", p)
         ),
         cmd!(
             "negative.saveStock",
@@ -991,125 +797,7 @@ pub fn specs() -> Vec<CommandSpec> {
             None,
             "{ids?: photo ids (default the selection)} — make the selected frames look like the active one: each takes the active photo's conversion settings and keeps its roll measurement (a frame not converted with its roll is measured on its own), then it takes the active photo's white balance and its Exposure, Temp and Tint are set so its converted picture (inside the border buffer) has the active one's overall brightness and colour; one undo step → {changed, frames: [{id, exposure, temp, tint, error, applied} or {id, skipped}]} (`error`: the largest channel's remaining difference in stops; `applied`: false for a frame that cannot be matched, or only by a strong colour change, as another scene needs: it takes the active photo's settings alone, and `exposure`, `temp` and `tint` say what the match would have needed; a frame that cannot be measured is left as it is, with the reason)",
             has_selection,
-            |s, p| {
-                let c = "develop.negativeMatch";
-                let reference = s.active().ok_or_else(|| bad(c, "no active photo"))?;
-                let rd = s.develop_of(reference).unwrap_or_default();
-                if !lightcraft_pipeline::negative::enabled(&rd) {
-                    return Err(bad(c, "the active photo is not a converted negative"));
-                }
-                let reference_picked = picked_of(s, reference, &rd, c)?;
-                let want = mean_of(&reference_picked, &rd).ok_or_else(|| bad(c, "the active photo has nothing to measure inside its border"))?;
-                let ids: Vec<crate::PhotoId> = s.targets(p).map_err(|e| bad(c, e.to_string()))?.into_iter().filter(|x| *x != reference).collect();
-                if ids.is_empty() {
-                    return Err(bad(c, "select the frames to match besides the active one"));
-                }
-                let template = Negative { base: None, gray: None, gray2: None, measured: None, roll: String::new(), ..rd.negative.clone() };
-                let label = "Match Frames";
-                let (mut ops, mut report) = (Vec::new(), Vec::new());
-                // (the frames without an edit are left out before their scans are read)
-                let frames: Vec<(crate::PhotoId, DevelopSettings)> =
-                    ids.into_iter().filter_map(|id| Some((id, (*s.develop_of(id)?).clone()))).collect();
-                // Frames converted with their roll share its film base and colour: measuring one
-                // again on its own would lose that, and move it away from the active frame.
-                let rolled = |d: &DevelopSettings| {
-                    d.negative.measured.is_some()
-                        && lightcraft_pipeline::negative::enabled(d)
-                        && !rd.negative.roll.is_empty()
-                        && d.negative.roll == rd.negative.roll
-                        && lightcraft_pipeline::negative::measure_options(&d.negative) == lightcraft_pipeline::negative::measure_options(&template)
-                };
-                let mut read = Vec::with_capacity(frames.len());
-                for some in frames.chunks(AT_ONCE) {
-                    // what was kept of each scan; a frame short of anything is decoded
-                    let mut chunk: Vec<Matched> = some
-                        .iter()
-                        .map(|(id, d)| {
-                            let file = scan_file(s, *id);
-                            let mut out = Matched { file, ..Default::default() };
-                            let Some(f) = out.file.as_deref() else { return out };
-                            out.picked = s.media.kept_picked(*id, f, &picked_key(d, template.border));
-                            if !rolled(d) {
-                                // a new measurement takes the frame's own scan space, as converting it alone would
-                                out.space = s.media.kept_info(*id, f).and_then(|i| lightcraft_pipeline::negative::scan_space_of(&i));
-                                let key = samples_key(d, &template, out.space);
-                                out.samples = s.media.kept_samples(*id, f, &key).map(Ok);
-                            }
-                            out
-                        })
-                        .collect();
-                    let short: Vec<usize> =
-                        (0..some.len()).filter(|&i| chunk[i].picked.is_none() || (!rolled(&some[i].1) && chunk[i].samples.is_none())).collect();
-                    let short_ids: Vec<crate::PhotoId> = short.iter().map(|&i| some[i].0).collect();
-                    for (i, (src, info)) in short.into_iter().zip(scans(s, &short_ids, c)?) {
-                        let (id, d) = &some[i];
-                        let out = &mut chunk[i];
-                        let mut at = d.clone();
-                        at.negative.border = template.border;
-                        let picked = Arc::new(overall(&src, &at));
-                        let file = out.file.clone();
-                        if let Some(f) = &file {
-                            s.media.keep_info(*id, f, &info);
-                            s.media.keep_picked(*id, f, picked_key(d, template.border), picked.clone());
-                        }
-                        out.picked = Some(picked);
-                        if !rolled(d) {
-                            out.space = lightcraft_pipeline::negative::scan_space_of(&info);
-                            let smp = samples_of(&src, d, &template, out.space, c).map(|x| Arc::new(compact(x)));
-                            if let (Some(f), Ok(smp)) = (&file, &smp) {
-                                s.media.keep_samples(*id, f, samples_key(d, &template, out.space), smp.clone());
-                            }
-                            out.samples = Some(smp);
-                        }
-                    }
-                    read.extend(chunk);
-                }
-                // each frame is solved on its own: all of them at once
-                use rayon::prelude::*;
-                let solved: Vec<_> = frames
-                    .into_par_iter()
-                    .zip(read)
-                    .map(|((id, mut d), read)| {
-                        let measured = match d.negative.measured.filter(|_| rolled(&d)) {
-                            Some(m) => Ok((m, d.negative.scan_space, d.negative.roll.clone())),
-                            None => match read.samples {
-                                Some(x) => x.and_then(|x| measure_one(&x, &template, c)).map(|m| (m, read.space, String::new())),
-                                None => Err(bad(c, "the scan could not be read")),
-                            },
-                        };
-                        // a frame that cannot be measured (blank, flat) is left as it is and said so
-                        let (m, scan_space, roll) = match measured {
-                            Ok(m) => m,
-                            Err(e) => return (id, Err(e.to_string())),
-                        };
-                        // (a film edge picked for the roll belongs to its measurement)
-                        let base = d.negative.base.filter(|_| rolled(&d));
-                        d.negative = Negative { base, measured: Some(m), scan_space, roll, ..template.clone() };
-                        let matched = read.picked.and_then(|picked| solve_match(&picked, &d, want));
-                        (id, matched.map(|m| (m, d)).ok_or_else(|| "nothing to measure inside its border".to_string()))
-                    })
-                    .collect();
-                for (id, outcome) in solved {
-                    let ((matched, error), d) = match outcome {
-                        Ok(o) => o,
-                        Err(e) => {
-                            report.push(json!({"id": id.0, "skipped": e}));
-                            continue;
-                        }
-                    };
-                    let (n, from) = (&matched.negative, &template);
-                    let near = (n.temp - from.temp).abs() <= MATCH_LEAN && (n.tint - from.tint).abs() <= MATCH_LEAN;
-                    let applied = error < MATCHED && near;
-                    report.push(json!({"id": id.0, "exposure": n.exposure, "temp": n.temp, "tint": n.tint, "error": error, "applied": applied}));
-                    // (the white balance applies after the conversion: the same one on both keeps them matched)
-                    ops.extend(s.develop_op(id, if applied { DevelopSettings { wb: rd.wb, ..matched } } else { d }, label));
-                }
-                let n = ops.len();
-                if n > 0 {
-                    s.commit(label, Op::Batch { ops })?;
-                }
-                Ok(json!({"changed": n, "frames": report}))
-            }
+            |s, p| NegativeJob::run_now(s, "develop.negativeMatch", p)
         ),
         cmd!(
             "develop.negativePick",

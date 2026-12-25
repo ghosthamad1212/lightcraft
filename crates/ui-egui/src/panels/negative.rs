@@ -404,7 +404,8 @@ fn frames(app: &LightcraftApp, id: PhotoId) -> Vec<PhotoId> {
 
 /// Converts the active photo (`develop.negative`), or, with `frames` selected, the roll together
 /// (`develop.negativeRoll`: one film base and colour for the roll, each frame's own exposure,
-/// unless `p` names another process), in one undo step. Tells the user how it went.
+/// unless `p` names another process), in one undo step. A roll is converted in the background and
+/// its toast says how it went.
 fn convert(app: &mut LightcraftApp, ui: &egui::Ui, frames: usize, p: Value) {
     if frames <= 1 {
         let mut p = p;
@@ -415,22 +416,8 @@ fn convert(app: &mut LightcraftApp, ui: &egui::Ui, frames: usize, p: Value) {
         set(app, ui, p);
         return;
     }
-    match app.run("develop.negativeRoll", p) {
-        Ok(r) => {
-            let n = r["changed"].as_u64().unwrap_or(0);
-            let from_border = r["frames"].as_array().map_or(0, |f| f.iter().filter(|f| f["measuredBase"] == "border").count());
-            let text = if let Some(w) = r["baseWarning"].as_str() {
-                crate::i18n::tr(w).to_string()
-            } else if from_border > 0 {
-                crate::i18n::tr("Converted {n} frames as one roll, the film base taken from the border on {b}")
-                    .replace("{n}", &n.to_string())
-                    .replace("{b}", &from_border.to_string())
-            } else {
-                crate::i18n::tr("Converted {n} frames as one roll").replace("{n}", &n.to_string())
-            };
-            app.toast(ui.ctx(), text);
-        }
-        Err(e) => app.toast(ui.ctx(), e),
+    if let Err(e) = app.run("develop.negativeRoll", p) {
+        app.toast(ui.ctx(), e);
     }
 }
 
@@ -809,17 +796,11 @@ fn action_bar(app: &mut LightcraftApp, ui: &mut egui::Ui, n: &lightcraft_develop
             // Match Frames: each frame's converted brightness and colour to this one's (a camera-scanned roll
             // has the same exposure details on every frame, so matching those would change nothing)
             let tip = "Match the other selected frames' brightness and colour to this frame";
-            if several && button(ui, "negative-match", "Match", tip, n.enabled) {
-                match app.run("develop.negativeMatch", json!({})) {
-                    Ok(r) => {
-                        let left = r["frames"].as_array().map_or(0, |f| f.iter().filter(|f| f["applied"] != true).count());
-                        if left > 0 {
-                            let text = "{n} frames could not be matched: too different from this one, or nothing to measure";
-                            app.toast(ui.ctx(), crate::i18n::tr(text).replace("{n}", &left.to_string()));
-                        }
-                    }
-                    Err(e) => app.toast(ui.ctx(), e),
-                }
+            if several
+                && button(ui, "negative-match", "Match", tip, n.enabled)
+                && let Err(e) = app.run("develop.negativeMatch", json!({}))
+            {
+                app.toast(ui.ctx(), e);
             }
             if button(ui, "negative-reset", "Reset", "Reset this photo's edits (Undo brings them back)", true)
                 && let Err(e) = app.run("develop.reset", json!({"ids": [roll[0].0]}))

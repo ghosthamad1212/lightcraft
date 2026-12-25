@@ -97,6 +97,7 @@ mod auto_settings;
 mod caches;
 mod clock;
 mod measure_blur;
+mod negative_job;
 mod services;
 
 #[cfg(test)]
@@ -395,6 +396,7 @@ pub struct LightcraftApp {
     pub export: Option<export_task::ExportTask>,
     /// Background file-system work of other commands (Find Missing Photos, auto import…).
     pub tasks: tasks::Tasks,
+    negative_jobs: negative_job::Running,
     /// The files of the last finished background export (`ui.inspect` → `export.last`).
     pub last_export_result: Option<Value>,
     /// The last slideshow export's end has been told (a toast).

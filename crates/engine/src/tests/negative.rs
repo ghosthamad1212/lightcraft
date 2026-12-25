@@ -966,3 +966,37 @@ fn a_scan_changed_on_disk_is_read_again_when_the_roll_is_converted_again() {
     assert_ne!(convert(&mut s), first, "the new picture is measured");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// The app reads a roll on a worker: what was edited meanwhile stays, and a frame whose conversion
+/// changed or that was deleted meanwhile stops the whole job.
+#[test]
+fn a_roll_read_apart_keeps_newer_edits_and_refuses_changed_frames() {
+    let (dir, mut s, ids) = scene_roll("apart");
+    let all = json!({"ids": ids.iter().map(|i| i.0).collect::<Vec<_>>(), "preset": "Gold 200"});
+    let read = |s: &mut Session, command: &str| crate::cmd::NegativeJob::prepare(s, command, &all).unwrap().run(None).unwrap();
+    for command in ["develop.negativeRoll", "develop.negativeMatch"] {
+        let done = read(&mut s, command);
+        s.execute("develop.set", &json!({"control": "light.exposure", "value": 0.7})).unwrap();
+        let before = s.commits();
+        assert!(done.apply(&mut s).unwrap().is_some(), "{command}");
+        assert_eq!(s.commits(), before + 1, "one undo step");
+        assert_eq!(s.develop_of(ids[0]).unwrap().light.exposure, 0.7, "{command}");
+
+        let done = read(&mut s, command);
+        s.selection = crate::Selection::single(ids[1]);
+        s.execute("develop.set", &json!({"control": "negative.exposure", "value": 0.4})).unwrap();
+        s.selection = crate::Selection::single(ids[0]);
+        let before = s.commits();
+        assert!(done.apply(&mut s).unwrap().is_none(), "{command}: a changed conversion");
+        assert_eq!(s.commits(), before);
+
+        let done = read(&mut s, command);
+        s.execute("photo.delete", &json!({"ids": [ids[2].0]})).unwrap();
+        let before = s.commits();
+        assert!(done.apply(&mut s).unwrap().is_none(), "{command}: a deleted frame");
+        assert_eq!(s.commits(), before);
+        s.execute("edit.undo", &json!({})).unwrap();
+        s.selection = crate::Selection::single(ids[0]);
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}

@@ -19,6 +19,13 @@ pub(crate) struct KeptScans {
     tick: u64,
 }
 
+/// A photo's kept reads, each under the settings it was read with.
+pub(crate) struct Kept {
+    pub info: SourceInfo,
+    pub samples: Option<(String, Arc<Samples>)>,
+    pub picked: Option<(String, Arc<Rgb32f>)>,
+}
+
 struct Scan {
     file: String,
     info: SourceInfo,
@@ -80,16 +87,9 @@ impl MediaCache {
         Some(format!("{path}|{}|{modified:?}|{max_edge}|{profile:?}|{outliers}|{denoise:?}", meta.len()))
     }
 
-    pub(crate) fn kept_info(&mut self, id: PhotoId, file: &str) -> Option<SourceInfo> {
-        self.kept.scan(id, file).map(|s| s.info.clone())
-    }
-
-    pub(crate) fn kept_samples(&mut self, id: PhotoId, file: &str, key: &str) -> Option<Arc<Samples>> {
-        self.kept.scan(id, file)?.samples.as_ref().filter(|(k, _)| k == key).map(|(_, s)| s.clone())
-    }
-
-    pub(crate) fn kept_picked(&mut self, id: PhotoId, file: &str, key: &str) -> Option<Arc<Rgb32f>> {
-        self.kept.scan(id, file)?.picked.as_ref().filter(|(k, _)| k == key).map(|(_, p)| p.clone())
+    /// What was kept of photo `id`'s scan, read from `file`.
+    pub(crate) fn kept(&mut self, id: PhotoId, file: &str) -> Option<Kept> {
+        self.kept.scan(id, file).map(|s| Kept { info: s.info.clone(), samples: s.samples.clone(), picked: s.picked.clone() })
     }
 
     /// Note what photo `id`'s decoder said of its colour, before keeping what was read from it.
