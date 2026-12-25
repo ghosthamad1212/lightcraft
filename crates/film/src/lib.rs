@@ -35,6 +35,7 @@
 pub mod analysis;
 pub mod color;
 pub mod film;
+mod grey;
 pub mod look;
 pub mod measure;
 pub mod preset;
@@ -100,6 +101,9 @@ pub struct Params {
     pub soft_highs: f32,
     /// 0..100: tonal roll-off into black.
     pub soft_lows: f32,
+    /// 0..100: how far below white the highlights start to roll off instead of clipping, as a
+    /// print's paper does. 0 clips each channel at white.
+    pub shoulder: f32,
     pub wb: WbPreset,
     /// −50..50; positive is warmer.
     pub temp: f32,
@@ -151,6 +155,7 @@ impl Default for Params {
             glow: 0.0,
             soft_highs: 0.0,
             soft_lows: 0.0,
+            shoulder: 0.0,
             wb: WbPreset::AsIs,
             temp: 0.0,
             tint: 0.0,
@@ -196,6 +201,8 @@ pub struct Converter {
     white_gain: f32,
     /// Black point: lifted (positive) or crushed (negative), as a fraction of the range.
     black_point: f32,
+    /// Where the highlight roll-off starts, 1 = none (clip at white).
+    knee_white: f32,
     /// Exponent applied to the levelled positive per channel (brightness and balance).
     gamma: [f32; 3],
     /// [`color::encode_pow_knee`] of each `gamma`.
@@ -255,6 +262,7 @@ impl Converter {
             monochrome: p.monochrome,
             white_gain: libm::exp2f(finite(p.whites, 0.0).clamp(-50.0, 50.0) / 100.0),
             black_point: finite(p.blacks, 0.0).clamp(-50.0, 50.0) / 100.0 * 0.2,
+            knee_white: 1.0 - finite(p.shoulder, 0.0).clamp(0.0, 100.0) / 200.0,
             gamma,
             knee,
             curve: tone::Curve::new(p),
@@ -280,6 +288,11 @@ impl Converter {
             x = self.black_point + x * (1.0 - self.black_point);
         } else if self.black_point < 0.0 {
             x = (x + self.black_point) / (1.0 + self.black_point);
+        }
+        let k = self.knee_white;
+        if k < 1.0 && x > k {
+            // Leaves the straight line at slope 1 and approaches white without reaching it.
+            x = 1.0 - (1.0 - k) * libm::expf(-(x - k) / (1.0 - k));
         }
         x.clamp(0.0, 1.0)
     }
@@ -534,6 +547,15 @@ mod tests {
         assert!(convert(&Params { blacks: 50.0, ..neutral() }, 0.0)[0] > 0.05, "lifted black");
         assert!(convert(&Params { blacks: -50.0, ..neutral() }, 0.05)[0] == 0.0, "crushed black");
         assert!((convert(&Params { blacks: -50.0, ..neutral() }, 1.0)[0] - 1.0).abs() < 1e-5);
+    }
+
+    #[test]
+    fn a_shoulder_keeps_highlight_detail_that_a_clip_loses() {
+        let over = |shoulder, s| convert(&Params { exposure: 1.0, shoulder, ..neutral() }, s)[0];
+        assert_eq!(over(0.0, 0.6), over(0.0, 0.9), "clipped flat");
+        assert!(over(60.0, 0.9) > over(60.0, 0.6) && over(60.0, 0.9) <= 1.0);
+        // Below the knee nothing moves.
+        assert_eq!(over(60.0, 0.1), over(0.0, 0.1));
     }
 
     #[test]

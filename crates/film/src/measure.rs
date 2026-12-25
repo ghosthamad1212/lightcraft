@@ -3,7 +3,7 @@
 //! grey. A host stores the result with the photo's settings, so every render of it (a draft, a
 //! zoomed window, a full-size export) converts with the same numbers.
 
-use crate::{Analysis, Converter, Encoding, Params, Tone, ValueHistogram, color};
+use crate::{Analysis, Converter, Encoding, Params, Tone, ValueHistogram, color, film, grey};
 
 /// How a scan is measured.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -18,13 +18,17 @@ pub struct MeasureOptions {
     /// Bring each channel's median to the common one with a per-channel gamma (a grey scene
     /// average). Off: the black and white points are neutral and the scene keeps its own colour.
     pub neutral: bool,
+    /// With `neutral`, fit the balance to the probably-grey pixels (offset and crossover, applied
+    /// to the black and white points) instead of equalising the medians. A dominant colour is then
+    /// not taken for a cast. Where no grey can be found, the median balance is used.
+    pub grey_axis: bool,
     /// At most this many pixels are sampled (a regular grid over the image).
     pub max_samples: usize,
 }
 
 impl Default for MeasureOptions {
     fn default() -> Self {
-        Self { border: 0.08, base_clip: 0.001, black_clip: 0.003, white_clip: 0.003, neutral: true, max_samples: 1_000_000 }
+        Self { border: 0.08, base_clip: 0.001, black_clip: 0.003, white_clip: 0.003, neutral: true, grey_axis: false, max_samples: 1_000_000 }
     }
 }
 
@@ -92,9 +96,55 @@ pub fn measure(pixels: &[[f32; 3]], w: usize, h: usize, o: &MeasureOptions) -> R
         }
     }
     if o.neutral {
-        m.balance = neutral_balance(&m, median);
+        let mut samples = Vec::new();
+        if o.grey_axis {
+            // A coarser grid than the histogram's: the fit passes over the samples several times.
+            let step = (libm::ceil(libm::sqrt(area as f64 / GREY_SAMPLES as f64)) as usize).max(step);
+            for y in (y0..y1).step_by(step) {
+                for x in (x0..x1).step_by(step) {
+                    if let Some(u) = pixels.get(y * w + x).and_then(|p| levelled_density(&m, *p)) {
+                        samples.push(u);
+                    }
+                }
+            }
+        }
+        match grey::fit(&samples) {
+            Some(c) => apply_grey(&mut m, c),
+            None => m.balance = neutral_balance(&m, median),
+        }
     }
     Ok(m)
+}
+
+/// Samples the grey fit looks at.
+const GREY_SAMPLES: usize = 40_000;
+
+/// Where a sample's densities sit between the black (0) and white (1) points of each channel.
+/// `None` for samples clipped or far outside them (border, dust, holder), which say nothing.
+fn levelled_density(m: &Measurement, p: [f32; 3]) -> Option<[f32; 3]> {
+    let mut u = [0.0; 3];
+    for (ch, v) in u.iter_mut().enumerate() {
+        let black = m.black[ch].max(film::MIN_TRANSMITTANCE);
+        let t = p[ch].max(film::MIN_TRANSMITTANCE);
+        *v = libm::logf(black / t) / libm::logf(black / m.white[ch].max(film::MIN_TRANSMITTANCE));
+        if !(-0.02..=1.02).contains(v) {
+            return None;
+        }
+    }
+    Some(u)
+}
+
+/// Moves each channel's black and white points to where [`grey::fit`] found them. Exact, because
+/// the correction and the levels are both straight lines in density.
+fn apply_grey(m: &mut Measurement, c: [[f32; 2]; 3]) {
+    for (ch, [at, span]) in c.into_iter().enumerate() {
+        let black = m.black[ch].max(film::MIN_TRANSMITTANCE);
+        let ratio = m.white[ch].max(film::MIN_TRANSMITTANCE) / black;
+        m.black[ch] = black * libm::powf(ratio, at);
+        m.white[ch] = black * libm::powf(ratio, at + span);
+        // A black point thinner than the base reads as the base: keep the base at least as thin.
+        m.base[ch] = m.base[ch].max(m.black[ch]);
+    }
 }
 
 /// Per-channel gammas that bring each channel's median positive to the geometric mean of the
@@ -113,7 +163,7 @@ fn neutral_balance(m: &Measurement, median: [f32; 3]) -> [f32; 3] {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{RANGE_STOPS, film};
+    use crate::RANGE_STOPS;
 
     const BASE: [f32; 3] = [0.6, 0.35, 0.15];
 
@@ -156,6 +206,38 @@ mod tests {
         let picked = m.analysis(Some(BASE)).unwrap();
         assert_eq!(picked.base, BASE);
         assert_eq!(picked.black, [1.0; 3]);
+    }
+
+    /// A negative of a scene that is mostly foliage, with some grey: blue's layer is steeper.
+    fn foliage(w: usize, h: usize) -> Vec<[f32; 3]> {
+        (0..w * h)
+            .map(|i| {
+                let e = libm::exp2f((i % w) as f32 / (w - 1) as f32 * RANGE_STOPS);
+                let r = if (i / w).is_multiple_of(4) { [1.0; 3] } else { [0.45, 1.0, 0.4] };
+                [0, 1, 2].map(|c| film::transmittance_at(e * r[c], BASE[c], [0.6, 0.6, 0.68][c]))
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_grey_fit_does_not_neutralise_a_dominant_colour() {
+        let (w, h) = (200, 160);
+        let px = foliage(w, h);
+        let chroma_of_grey = |grey_axis| {
+            let m = measure(&px, w, h, &MeasureOptions { border: 0.0, grey_axis, ..MeasureOptions::default() }).unwrap();
+            let p = Params { tone: Tone::Linear, balance: m.balance, ..Params::default() };
+            let c = Converter::new(&m.analysis(None).unwrap(), &p, Encoding::Linear, None);
+            [0.3, 0.5, 0.7]
+                .map(|s| {
+                    let e = libm::exp2f(s * RANGE_STOPS);
+                    let out = c.convert([0, 1, 2].map(|c| film::transmittance_at(e, BASE[c], [0.6, 0.6, 0.68][c]))).map(color::srgb_encode);
+                    (out[0] - out[1]).abs().max((out[2] - out[1]).abs())
+                })
+                .into_iter()
+                .fold(0.0, f32::max)
+        };
+        let (median, fitted) = (chroma_of_grey(false), chroma_of_grey(true));
+        assert!(fitted < median * 0.5, "grey axis {fitted} vs median {median}");
     }
 
     #[test]
