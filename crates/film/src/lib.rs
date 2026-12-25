@@ -294,9 +294,9 @@ impl Converter {
         let brightness = libm::exp2f(-finite(p.brightness, 0.0).clamp(-50.0, 50.0) / 50.0) * p.tone.gamma();
         // The per-channel balance corrects a colour cast; a monochrome positive has none, and
         // unequal gammas would tint it.
-        // On the paper print the automatic balance takes out only part of a light's cast: a
-        // printer leaves tungsten warm.
-        let strength = if p.tone == Tone::Paper { PRINT_BALANCE } else { 1.0 };
+        // On the paper print and the per-frame tone the automatic balance takes out only part of
+        // a light's cast: a printer leaves tungsten warm.
+        let strength = if matches!(p.tone, Tone::Paper | Tone::PerFrame) { PRINT_BALANCE } else { 1.0 };
         let balance = if p.monochrome { [1.0; 3] } else { partial_balance(auto, strength) };
         let mut gamma = [0.0; 3];
         let mut knee = [0.0; 3];
