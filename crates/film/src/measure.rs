@@ -116,6 +116,67 @@ pub fn measure(pixels: &[[f32; 3]], w: usize, h: usize, o: &MeasureOptions) -> R
     Ok(m)
 }
 
+/// Measures frames of one roll together, so that a frame full of one colour takes its balance
+/// from the others. Colour (how red's and blue's levels sit against green's) comes from all the
+/// frames; each frame keeps its own green black and white points, its exposure.
+///
+/// The frames must be the same film scanned with the same light and exposure: a camera that
+/// re-exposes every frame breaks the shared base. Where the pooled frames hold no grey, each
+/// frame keeps its own measurement.
+pub fn measure_roll(frames: &[(&[[f32; 3]], usize, usize)], o: &MeasureOptions) -> Result<Vec<Measurement>, String> {
+    let single = MeasureOptions { neutral: false, ..*o };
+    let mut out = frames.iter().map(|&(px, w, h)| measure(px, w, h, &single)).collect::<Result<Vec<_>, _>>()?;
+    if out.is_empty() {
+        return Ok(out);
+    }
+    // The roll's levels: the clearest base seen, and the middle frame's black and white.
+    let mut roll = Measurement { base: [0.0; 3], black: [0.0; 3], white: [0.0; 3], balance: [1.0; 3] };
+    for ch in 0..3 {
+        let middle = |mut v: Vec<f32>| {
+            v.sort_by(f32::total_cmp);
+            v.get(v.len() / 2).copied().unwrap_or(1.0)
+        };
+        roll.base[ch] = out.iter().map(|m| m.base[ch]).fold(0.0, f32::max);
+        roll.black[ch] = middle(out.iter().map(|m| m.black[ch]).collect());
+        roll.white[ch] = middle(out.iter().map(|m| m.white[ch]).collect());
+    }
+    let mut samples = Vec::new();
+    for &(px, w, h) in frames {
+        let border = if o.border.is_finite() { o.border.clamp(0.0, 0.45) } else { 0.0 };
+        let (bx, by) = ((w as f32 * border) as usize, (h as f32 * border) as usize);
+        let area = w.saturating_sub(2 * bx).saturating_mul(h.saturating_sub(2 * by));
+        let step = (libm::ceil(libm::sqrt(area as f64 * frames.len() as f64 / GREY_SAMPLES as f64)) as usize).max(1);
+        for y in (by..h.saturating_sub(by)).step_by(step) {
+            for x in (bx..w.saturating_sub(bx)).step_by(step) {
+                if let Some(u) = px.get(y * w + x).and_then(|p| levelled_density(&roll, *p)) {
+                    samples.push(u);
+                }
+            }
+        }
+    }
+    let Some(fit) = grey::fit(&samples) else {
+        return frames.iter().map(|&(px, w, h)| measure(px, w, h, o)).collect();
+    };
+    apply_grey(&mut roll, fit);
+    for m in &mut out {
+        // Where this frame's green black and white sit on the roll's green axis; red and blue
+        // take the same places on theirs.
+        let black = roll.black[1].max(film::MIN_TRANSMITTANCE);
+        let span = libm::logf(black / roll.white[1].max(film::MIN_TRANSMITTANCE));
+        let at = [m.black[1], m.white[1]].map(|t| libm::logf(black / t.max(film::MIN_TRANSMITTANCE)) / span);
+        for ch in [0, 2] {
+            let b = roll.black[ch].max(film::MIN_TRANSMITTANCE);
+            let ratio = roll.white[ch].max(film::MIN_TRANSMITTANCE) / b;
+            m.black[ch] = b * libm::powf(ratio, at[0]);
+            m.white[ch] = b * libm::powf(ratio, at[1]);
+        }
+        for ch in 0..3 {
+            m.base[ch] = roll.base[ch].max(m.black[ch]);
+        }
+    }
+    Ok(out)
+}
+
 /// Samples the grey fit looks at.
 const GREY_SAMPLES: usize = 40_000;
 
@@ -238,6 +299,35 @@ mod tests {
         };
         let (median, fitted) = (chroma_of_grey(false), chroma_of_grey(true));
         assert!(fitted < median * 0.5, "grey axis {fitted} vs median {median}");
+    }
+
+    #[test]
+    fn a_roll_lends_its_balance_to_a_one_colour_frame() {
+        let (w, h) = (120, 80);
+        // Frames at different exposures: mostly grey ones, and one almost all sand with a little grey.
+        let frame = |shift: f32, tinted_rows: usize| -> Vec<[f32; 3]> {
+            (0..w * h)
+                .map(|i| {
+                    let e = libm::exp2f(shift + (i % w) as f32 / (w - 1) as f32 * 5.0);
+                    let r = if (i / w) % 10 < tinted_rows { [1.0, 0.8, 0.65] } else { [1.0; 3] };
+                    [0, 1, 2].map(|c| film::transmittance_at(e * r[c], BASE[c], [0.45, 0.6, 0.8][c]))
+                })
+                .collect()
+        };
+        let frames = [frame(0.0, 0), frame(1.0, 2), frame(0.5, 1), frame(0.5, 9)];
+        let refs: Vec<(&[[f32; 3]], usize, usize)> = frames.iter().map(|f| (f.as_slice(), w, h)).collect();
+        let o = MeasureOptions { border: 0.0, grey_axis: true, ..MeasureOptions::default() };
+        let cast = |m: &Measurement| {
+            let p = Params { tone: Tone::Linear, balance: m.balance, ..Params::default() };
+            let c = Converter::new(&m.analysis(None).unwrap(), &p, Encoding::Linear, None);
+            let e = libm::exp2f(3.0);
+            let out = c.convert([0, 1, 2].map(|c| film::transmittance_at(e, BASE[c], [0.45, 0.6, 0.8][c]))).map(color::srgb_encode);
+            (out[0] - out[1]).abs().max((out[2] - out[1]).abs())
+        };
+        let alone = cast(&measure(&frames[3], w, h, &o).unwrap());
+        let together = cast(&measure_roll(&refs, &o).unwrap()[3]);
+        assert!(together < alone * 0.5, "roll {together} vs alone {alone}");
+        assert!(measure_roll(&[], &o).unwrap().is_empty());
     }
 
     #[test]
