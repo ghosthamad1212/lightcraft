@@ -554,7 +554,7 @@ pub(crate) fn measure_binned(s: &Samples, hist: &ValueHistogram, base: Option<[f
         shadow: quantiles(hist, 1.0 - SHADOW_SHARE),
         placed: None,
         ends: None,
-        frame: crate::frame::fit(px, hist, crate::DISPLAY_STOPS),
+        frame: crate::frame::fit(px, hist, crate::DISPLAY_STOPS, s.ring_base),
     };
     for ch in 0..3 {
         if m.white[ch] >= m.black[ch] {

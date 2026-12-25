@@ -79,11 +79,14 @@ fn log(v: f32) -> f32 {
 
 /// Fits the frame whose samples are `px` (linear scan values), binned in `hist`; `stops` is the
 /// range the converter renders between its points ([`crate::Params::range`]). `None` for a frame
-/// with nothing to measure.
-pub(crate) fn fit(px: &[[f32; 3]], hist: &ValueHistogram, stops: f32) -> Option<Fit> {
-    let dark = measure::quantiles(hist, 1.0 - BULK)?;
+/// with nothing to measure. `base` is the unexposed film seen in the scan's border: nothing in the
+/// picture is thinner than it, so samples that are (bare light through the sprocket holes, a gap
+/// beside the film) do not set the black end.
+pub(crate) fn fit(px: &[[f32; 3]], hist: &ValueHistogram, stops: f32, base: Option<[f32; 3]>) -> Option<Fit> {
+    let film = |q: [f32; 3]| base.map_or(q, |b| [0, 1, 2].map(|c| q[c].min(b[c])));
+    let dark = film(measure::quantiles(hist, 1.0 - BULK)?);
     let light = measure::quantiles(hist, BULK)?;
-    let darkest = measure::quantiles(hist, 1.0 - OUTER)?;
+    let darkest = film(measure::quantiles(hist, 1.0 - OUTER)?);
     let lightest = measure::quantiles(hist, OUTER)?;
     let mut from = dark.map(log);
     let mut span = [0, 1, 2].map(|c| (from[c] - log(light[c])).max(0.0));
@@ -93,7 +96,9 @@ pub(crate) fn fit(px: &[[f32; 3]], hist: &ValueHistogram, stops: f32) -> Option<
     }
     let widen = (LEAST_SPAN - mean).max(0.0);
     for c in 0..3 {
-        from[c] += widen / 2.0;
+        // (towards the dark end only as far as the film base: the rest goes past the light end)
+        let room = base.map_or(f32::INFINITY, |b| (log(b[c]) - from[c]).max(0.0));
+        from[c] += (widen / 2.0).min(room);
         span[c] += widen;
         // a channel flatter than the others by far (no picture in it) still needs a range
         span[c] = span[c].max(0.25);
@@ -157,8 +162,8 @@ pub(crate) fn fit(px: &[[f32; 3]], hist: &ValueHistogram, stops: f32) -> Option<
 }
 
 /// [`fit`] of a frame's samples alone, whatever else is measured with it.
-pub(crate) fn of(px: &[[f32; 3]]) -> Option<Fit> {
-    fit(px, &measure::histogram(px), crate::DISPLAY_STOPS)
+pub(crate) fn of(px: &[[f32; 3]], base: Option<[f32; 3]>) -> Option<Fit> {
+    fit(px, &measure::histogram(px), crate::DISPLAY_STOPS, base)
 }
 
 /// The frame's tone curve: a position between the points to a display-encoded value.
@@ -198,5 +203,26 @@ impl Curve {
             + (-2.0 * t3 + 3.0 * t2) * self.y[i + 1]
             + (t3 - t2) * h * self.slope[i + 1];
         y.clamp(0.0, 1.0)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_black_point_stays_at_the_film_base() {
+        let base = [0.3, 0.18, 0.12];
+        // a picture of 1.2 stops just denser than the base (narrower than the frame's least range)
+        let picture: Vec<[f32; 3]> = (0..20_000).map(|i| base.map(|b| b * libm::exp2f(-0.1 - 1.2 * i as f32 / 20_000.0))).collect();
+        // the same with bare light in a fiftieth of it
+        let mut holes = picture.clone();
+        holes.extend(std::iter::repeat_n([0.9; 3], 400));
+        for px in [&picture, &holes] {
+            let fit = of(px, Some(base)).expect("fits");
+            for (black, base) in fit.black.into_iter().zip(base) {
+                assert!(black < base * 1.2, "black {black} at a film base of {base}");
+            }
+        }
     }
 }

@@ -75,9 +75,30 @@ fn valid_space(m: [[f64; 3]; 3]) -> Option<[[f64; 3]; 3]> {
     ok.then_some(m)
 }
 
-/// Rec.2020 → scan space and back for `n`.
+/// How much the per-frame tone's positive is saturated as it is shown: without the camera matrix
+/// (see [`spaces`]) its channels sit closer together than the picture's colours do.
+const PER_FRAME_SATURATION: f64 = 1.35;
+
+/// Rec.2020 → scan space, and the converted positive → Rec.2020, for `n`.
+///
+/// The way back is the scan space's inverse, except for the per-frame tone: its positive is already
+/// each channel's finished picture, so it is read as display (linear sRGB) colour with a moderate
+/// saturation. A camera matrix on top of it drives blue to nothing in light tones, which turns
+/// white clothing and warm walls solid yellow.
 fn spaces(n: &Negative) -> (Mat3, Mat3) {
-    n.scan_space.and_then(valid_space).and_then(|m| Some((Mat3(m), Mat3(m).inverse()?))).unwrap_or_else(|| (to_srgb(), to_rec2020()))
+    let (into, back) =
+        n.scan_space.and_then(valid_space).and_then(|m| Some((Mat3(m), Mat3(m).inverse()?))).unwrap_or_else(|| (to_srgb(), to_rec2020()));
+    let per_frame = n.advanced && Tone::parse(&n.tone) == Some(Tone::PerFrame);
+    (into, if per_frame { shown_per_frame() } else { back })
+}
+
+/// The per-frame positive → Rec.2020: saturated about its luminance, then read as linear sRGB.
+fn shown_per_frame() -> Mat3 {
+    let k = PER_FRAME_SATURATION;
+    let luma = [0.2126, 0.7152, 0.0722];
+    let a = to_rec2020();
+    let sat: [[f64; 3]; 3] = std::array::from_fn(|i| std::array::from_fn(|j| (1.0 - k) * luma[j] + if i == j { k } else { 0.0 }));
+    Mat3(std::array::from_fn(|i| std::array::from_fn(|j| (0..3).map(|c| a.0[i][c] * sat[c][j]).sum())))
 }
 
 /// Rec.2020 → the scan space `space` names (`None`: linear sRGB).
@@ -537,6 +558,21 @@ mod tests {
         let native = ramp_cast(develop, space);
         assert!(native < 0.02, "in the camera's channels the ramp stays grey: spread {native}");
         assert!(mixed > native * 3.0, "after the camera matrix the ramp takes a cast that changes with tone: {mixed} vs {native}");
+    }
+
+    #[test]
+    fn a_camera_matrix_does_not_turn_the_per_frame_tones_light_colours_yellow() {
+        // a light warm tone, as white cloth comes out of the conversion, and a scan space whose
+        // blue channel is nearly half green, as a camera's is
+        let space = [[0.85, 0.16, -0.02], [0.06, 0.9, 0.05], [0.01, 0.43, 0.55]];
+        let mut n = Negative { advanced: true, scan_space: Some(space), ..Negative::default() };
+        let tone = [0.9, 0.9, 0.6];
+        let blue = |n: &Negative| spaces(n).1.apply(tone)[2] / spaces(n).1.apply(tone)[1];
+        let camera = blue(&n);
+        n.tone = "per_frame".into();
+        assert!(camera < 0.5 && blue(&n) > 0.5, "camera {camera}, per frame {}", blue(&n));
+        let white = spaces(&n).1.apply([1.0; 3]);
+        assert!(white.iter().all(|v| (v - 1.0).abs() < 1e-3), "white stays white: {white:?}");
     }
 
     #[test]
