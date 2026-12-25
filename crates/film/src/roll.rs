@@ -258,11 +258,15 @@ fn measure_one_film(frames: &[Samples], process: Process, o: &MeasureOptions) ->
         _ => vec![None; frames.len()],
     };
     // with fixed points the roll keeps one measurement for every frame
+    let measured: Vec<Measurement> = in_roll.into_iter().zip(&gain).map(|(m, k)| back(m, k)).collect();
+    // each against the film base as this frame scanned it (its own border, else the roll's), where
+    // the roll found film in a border at all
+    let seen = frames.iter().any(|f| f.ring_base.is_some());
     let own = match process {
-        Process::Adaptive => each(frames, |_, f| crate::frame::of(&f.inner)),
+        Process::Adaptive => each(frames, |i, f| crate::frame::of(&f.inner, measured.get(i).filter(|_| seen).map(|m| m.base))),
         _ => vec![None; frames.len()],
     };
-    Ok(in_roll.into_iter().zip(&gain).zip(ends).zip(own).map(|(((m, k), ends), frame)| Measurement { ends, frame, ..back(m, k) }).collect())
+    Ok(measured.into_iter().zip(ends).zip(own).map(|((m, ends), frame)| Measurement { ends, frame, ..m }).collect())
 }
 
 /// [`measure_roll`] on frames already brought to one scan level, whose film edges read `base`.
