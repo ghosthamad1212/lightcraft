@@ -38,7 +38,7 @@ const TOE: f32 = 0.04;
 const SHOULDER: f32 = 0.94;
 /// Where a median halfway between the bulk ends lands, and how much of a frame's own offset from
 /// halfway it keeps.
-const MIDDLE: f32 = 0.46;
+const MIDDLE: f32 = 0.41;
 const KEEP: f32 = 0.45;
 /// Pixels whose channels lie this close (positions in the range) are near grey.
 const GREY: f32 = 0.12;
