@@ -46,6 +46,12 @@ const GREY: f32 = 0.12;
 const ENOUGH_GREY: f32 = 0.02;
 /// How much of the average cast is removed when the frame has too little grey to judge by.
 const AVERAGE_STRENGTH: f32 = 0.5;
+/// How far a sample's channels may differ, each against the film base, and still be film near the
+/// base: unexposed film scanned brighter or darker differs from the base about alike in every
+/// channel, bare light does not have the colour of the film's mask.
+const LIKE_BASE: f32 = 1.6;
+/// Scan values from here up are clipped, and say nothing about the colour of what was there.
+const CLIPPED: f32 = 0.97;
 /// The most pixels read for the median and the balance.
 const READ: usize = 100_000;
 
@@ -160,6 +166,31 @@ pub(crate) fn fit(px: &[[f32; 3]], hist: &ValueHistogram, stops: f32, base: Opti
     let black = [0, 1, 2].map(|c| end(under, c));
     let white = [0, 1, 2].map(|c| libm::exp2f(from[c] - (1.0 + over) * span[c]).max(crate::film::MIN_TRANSMITTANCE));
     ((0..3).all(|c| black[c] > white[c])).then_some(Fit { black, white, knots, balance })
+}
+
+/// `base`, the film base read on other scans, brought up to the level of this scan's samples
+/// `px` where they show film thinner than it: a frame with no border in view may have been scanned
+/// brighter than the rest of its roll, and against the roll's base its shadows would all be black.
+/// Never darker than `base`. Clipped samples and those unlike the base in colour (bare light
+/// through the sprocket holes) do not count; on a film with no mask colour, unclipped bare light
+/// does, and lifts the blacks of that frame.
+pub(crate) fn base_as_scanned(px: &[[f32; 3]], base: [f32; 3]) -> [f32; 3] {
+    let step = px.len().div_ceil(READ).max(1);
+    let mut levels: Vec<f32> = px
+        .iter()
+        .step_by(step)
+        .filter(|p| p.iter().all(|v| *v < CLIPPED))
+        .filter_map(|p| {
+            let r = [0, 1, 2].map(|c| p[c] / base[c].max(crate::film::MIN_TRANSMITTANCE));
+            let (lo, hi) = (r[0].min(r[1]).min(r[2]), r[0].max(r[1]).max(r[2]));
+            (hi < lo * LIKE_BASE).then_some(hi)
+        })
+        .collect();
+    levels.sort_by(|a, b| b.total_cmp(a));
+    // the same share of the frame as the dark bulk end leaves beyond it
+    let beyond = (px.len().div_ceil(step) as f32 * BULK) as usize;
+    let gain = levels.get(beyond).copied().unwrap_or(1.0).max(1.0);
+    base.map(|b| (b * gain).min(1.0))
 }
 
 /// [`fit`] of a frame's samples alone, whatever else is measured with it.

@@ -139,3 +139,48 @@ fn the_sliders_still_move_the_automatic_result() {
     let warm = with(Params { temp: 30.0, ..base });
     assert!(warm[0] / warm[2] > was[0] / was[2]);
 }
+
+/// Luma of `neg`'s positive, sorted, converted with what the roll measured for its frame `m`.
+fn tones(neg: &[[f32; 3]], m: &Measurement) -> Vec<f32> {
+    let c = converter(m);
+    let mut v: Vec<f32> = neg.iter().map(|p| luma(&Encoding::Srgb.encode3(c.convert(*p)))).collect();
+    v.sort_by(f32::total_cmp);
+    v
+}
+
+/// The darkest hundredth and the median of the last of `frames` on a roll, in which only the
+/// frames with a `ring_base` show their film border.
+fn shadows_on_a_roll(frames: &[(&[[f32; 3]], bool)], picture: &[[f32; 3]]) -> (f32, f32) {
+    let samples: Vec<_> = frames
+        .iter()
+        .map(|(neg, border)| {
+            let mut s = sample(neg, W, H, &options()).unwrap();
+            s.ring_base = border.then_some(BASE);
+            s
+        })
+        .collect();
+    let rolled = roll::measure_roll(&samples, roll::Process::Adaptive, &options()).unwrap();
+    let v = tones(picture, rolled.last().unwrap());
+    (v[v.len() / 100], v[v.len() / 2])
+}
+
+#[test]
+fn a_brighter_scan_without_a_border_keeps_its_shadows() {
+    let usual = negative(&ramp(0.1, 5.0), [1.0; 3]);
+    let brighter: Vec<[f32; 3]> = usual.iter().map(|p| p.map(|v| v * 1.5)).collect();
+    let same = shadows_on_a_roll(&[(&usual, true), (&usual, true), (&usual, false)], &usual);
+    let bright = shadows_on_a_roll(&[(&usual, true), (&usual, true), (&brighter, false)], &brighter);
+    assert!(bright.0 > 0.005 && (bright.0 - same.0).abs() < 0.04 && (bright.1 - same.1).abs() < 0.04, "{same:?} {bright:?}");
+}
+
+#[test]
+fn bare_light_without_a_border_does_not_lift_the_blacks() {
+    let usual = negative(&ramp(0.1, 1.5), [1.0; 3]);
+    // sprocket holes over a twentieth of the frame, clipped and not
+    for light in [1.0, 0.9] {
+        let mut holes = usual.clone();
+        holes[..W * 8].fill([light; 3]);
+        let dark = shadows_on_a_roll(&[(&usual, true), (&usual, true), (&holes, false)], &usual).0;
+        assert!(dark < 0.12, "light {light}: {dark}");
+    }
+}
