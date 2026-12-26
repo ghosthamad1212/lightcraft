@@ -510,6 +510,7 @@ impl Negative {
                 white: unit(f.white),
                 knots: unit(f.knots),
                 balance: f.balance.map(|v| if v.is_finite() { v.clamp(0.4, 2.5) } else { 1.0 }),
+                lift: fit(f.lift, -0.5, 0.5, 0.0),
             }),
         });
         n
@@ -552,7 +553,7 @@ pub struct NegativeMeasurement {
     /// frame measured alone, which print on the paper alone.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ends: Option<[[f64; 3]; 2]>,
-    /// What the `per_frame` tone converts with, always the frame's own. Absent in older settings
+    /// What the `per_frame` tone converts with, the frame's own but for `lift`. Absent in older settings
     /// and on a roll with fixed points.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub frame: Option<NegativeFrame>,
@@ -569,6 +570,10 @@ pub struct NegativeFrame {
     pub knots: [f64; 3],
     /// Per-channel mid-tone gammas (1 = none).
     pub balance: [f64; 3],
+    /// How much lighter than the frame alone says the curve's middle comes out, set by its roll
+    /// (0: none, and in older settings).
+    #[serde(default)]
+    pub lift: f64,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

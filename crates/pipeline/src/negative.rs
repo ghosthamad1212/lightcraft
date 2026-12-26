@@ -219,7 +219,7 @@ pub fn params(n: &Negative) -> (Params, Analysis) {
             analysis = a;
             p.balance = if auto == AutoBalance::Off { [1.0; 3] } else { f32x3(own.balance) };
             let [low, mid, high] = f32x3(own.knots);
-            p.frame = Some(Knots { low, mid, high });
+            p.frame = Some(Knots { low, mid, high, lift: own.lift as f32 });
         }
     }
     (p, analysis)
@@ -256,7 +256,7 @@ fn measurement_of(m: &NegativeMeasurement) -> Measurement {
         frame: m.frame.map(|f| Fit {
             black: f32x3(f.black),
             white: f32x3(f.white),
-            knots: Knots { low: f.knots[0] as f32, mid: f.knots[1] as f32, high: f.knots[2] as f32 },
+            knots: Knots { low: f.knots[0] as f32, mid: f.knots[1] as f32, high: f.knots[2] as f32, lift: f.lift as f32 },
             balance: f32x3(f.balance),
         }),
     }
@@ -502,6 +502,7 @@ pub fn stored(m: &Measurement) -> NegativeMeasurement {
             white: d(f.white),
             knots: d([f.knots.low, f.knots.mid, f.knots.high]),
             balance: d(f.balance),
+            lift: f64::from(f.knots.lift),
         }),
     }
 }
@@ -941,6 +942,7 @@ mod tests {
                     white: [1e300, 0.0, f64::INFINITY],
                     knots: [f64::NAN, 1e300, -1.0],
                     balance: [f64::INFINITY, 0.0, f64::NAN],
+                    lift: f64::NAN,
                 }),
             }),
             presat: Some(f64::NAN),

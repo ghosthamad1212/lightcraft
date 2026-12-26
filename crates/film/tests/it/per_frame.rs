@@ -66,7 +66,10 @@ fn a_flat_scan_is_not_flattened_by_a_wider_frame_on_the_roll() {
     let o = options();
     let frames = [sample(&narrow, W, H, &o).unwrap(), sample(&wide, W, H, &o).unwrap()];
     let rolled = roll::measure_roll(&frames, roll::Process::Adaptive, &o).unwrap();
-    assert_eq!(rolled[0].frame, measure(&narrow, W, H, &o).unwrap().frame);
+    // (all but how light the roll makes it come out)
+    let mut own = rolled[0].frame.expect("fits");
+    own.knots.lift = 0.0;
+    assert_eq!(Some(own), measure(&narrow, W, H, &o).unwrap().frame);
     let out = show(&narrow);
     assert!(at(&out, 0, 0) < 0.12 && at(&out, W - 1, 0) > 0.85, "{} {}", at(&out, 0, 0), at(&out, W - 1, 0));
 }
@@ -183,4 +186,19 @@ fn bare_light_without_a_border_does_not_lift_the_blacks() {
         let dark = shadows_on_a_roll(&[(&usual, true), (&usual, true), (&holes, false)], &usual).0;
         assert!(dark < 0.12, "light {light}: {dark}");
     }
+}
+
+#[test]
+fn a_night_frame_prints_darker_converted_with_its_roll_than_alone() {
+    // three daylight frames and one shot at night: the same kind of scene some stops down
+    let shot = |from: f32, to: f32| sample(&negative(&ramp(from, to), [1.0; 3]), W, H, &options()).expect("samples");
+    let frames = [shot(3.0, 10.0), shot(3.5, 10.5), shot(3.2, 10.2), shot(0.0, 6.0)];
+    let night = negative(&ramp(0.0, 6.0), [1.0; 3]);
+    let shown = |process| {
+        let m = roll::measure_roll(&frames, process, &options()).expect("measures");
+        let c = converter(&m[3]);
+        median(&night.iter().map(|p| Encoding::Srgb.encode3(c.convert(*p))).collect::<Vec<_>>())
+    };
+    let (alone, with_roll) = (shown(roll::Process::Frame), shown(roll::Process::Adaptive));
+    assert!(with_roll < alone - 0.01, "night frame: {with_roll} with its roll, {alone} alone");
 }

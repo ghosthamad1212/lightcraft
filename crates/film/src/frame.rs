@@ -1,5 +1,6 @@
 //! The per-frame automatic conversion ([`crate::Tone::PerFrame`]): every frame takes its levels, its
-//! colour balance and its brightness from its own densities, never from a roll.
+//! colour balance and its curve from its own densities, never from a roll; only how light it comes
+//! out also draws on the roll it is converted with.
 //!
 //! Positions are in density (log transmittance), where a negative is close to linear in the
 //! scene's stops.
@@ -12,7 +13,8 @@
 //!   interpolation", SIAM J. Numer. Anal. 17, 1980) through black, the two bulk ends, the frame's
 //!   median and white. Beyond the bulk ends it flattens into a toe and a shoulder. The median is
 //!   drawn part of the way to the middle, so thin and dense negatives come out usably exposed and a
-//!   mostly dark scene stays darker than a mostly light one.
+//!   mostly dark scene stays darker than a mostly light one. On a roll the middle is also lifted or
+//!   lowered so the picture's brightness goes part of the way to that of the roll's paper print ([`crate::roll`]).
 //! - **Cast.** A mid-tone gamma per channel that makes the frame's near-grey pixels grey. The
 //!   converter applies part of it, so a warm light stays warm.
 //!
@@ -61,11 +63,14 @@ pub struct Knots {
     pub low: f32,
     pub mid: f32,
     pub high: f32,
+    /// How much lighter (darker when negative) than the frame alone says the middle point comes
+    /// out, on the display-encoded output. A roll sets it ([`crate::roll`]); 0 alone.
+    pub lift: f32,
 }
 
 impl Default for Knots {
     fn default() -> Self {
-        Self { low: 0.05, mid: 0.48, high: 0.9 }
+        Self { low: 0.05, mid: 0.48, high: 0.9, lift: 0.0 }
     }
 }
 
@@ -127,7 +132,7 @@ pub(crate) fn fit(px: &[[f32; 3]], hist: &ValueHistogram, stops: f32, base: Opti
     }
     grey.sort_by(f32::total_cmp);
     let median = grey.get(grey.len() / 2).copied()?;
-    let knots = Knots { low: under / whole, mid: (under + median.clamp(0.15, 0.85)) / whole, high: (under + 1.0) / whole };
+    let knots = Knots { low: under / whole, mid: (under + median.clamp(0.15, 0.85)) / whole, high: (under + 1.0) / whole, lift: 0.0 };
 
     // the balance: the gamma that takes each channel's geometric mean to the common one, on the
     // levelled positive the converter will see
@@ -216,7 +221,9 @@ impl Curve {
         let mid = finite(knots.mid, d.mid).clamp(low + inner, high - inner);
         let offset = (mid - low) / (high - low) - 0.5;
         let x = [0.0, low, mid, high, 1.0];
-        let y = [0.0, TOE, MIDDLE + KEEP * offset, SHOULDER, 1.0];
+        let lift = finite(knots.lift, 0.0).clamp(-0.5, 0.5);
+        // (the lift stops short of the toe and the shoulder, so the curve stays monotone)
+        let y = [0.0, TOE, (MIDDLE + KEEP * offset + lift).clamp(TOE + 0.04, SHOULDER - 0.04), SHOULDER, 1.0];
         let secant: [f32; 4] = std::array::from_fn(|i| (y[i + 1] - y[i]) / (x[i + 1] - x[i]));
         // the harmonic mean of the neighbouring secants keeps every piece monotone
         let joint = |i: usize| 2.0 / (1.0 / secant[i] + 1.0 / secant[i + 1]);
