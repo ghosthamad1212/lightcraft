@@ -121,6 +121,22 @@ pub const PRINT: HueMap = HueMap {
     lightness: [-2.953, 3.847, 2.615, -3.544, -3.962],
 };
 
+/// The per-frame tone's rendering ([`crate::Tone::PerFrame`]): richer shadows and mid-tones, and
+/// warm colours turned a little from yellow towards red, the mid-tones a little deeper. Its
+/// positive has no print and no camera matrix, so warm rooms came out thinner and yellower than the
+/// paper print shows them. The light tones keep their chroma, so white cloth and walls do not turn
+/// yellow, and black and white keep their lightness. Our own round numbers, chosen against the
+/// paper print of the same scans (not against another product's output).
+pub const PER_FRAME: HueMap = HueMap {
+    gain: [0.0; 7],
+    // -7 degrees at 70 degrees of hue (orange-yellow), easing to nothing opposite:
+    // t·(1 + cos(h - 70°))² / 4
+    turn: [-0.0458, -0.0209, -0.0574, 0.0117, -0.0098, 0.0, 0.0],
+    by_lightness: [0.26, 0.34, 0.32, 0.20, 0.0],
+    vibrance: 0.0,
+    lightness: [0.0, -2.0, -3.5, -3.5, -1.0],
+};
+
 /// How light (the mean of the largest and smallest display channel) a colour of the print is when
 /// it starts to be taken to white.
 const LAMP_KNEE: f32 = 0.89;
@@ -144,6 +160,23 @@ pub fn lift_paper_white(e: [f32; 3]) -> [f32; 3] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_per_frame_rendering_enriches_warm_mid_tones_but_not_light_yellows_or_greys() {
+        let chroma = |c: [f32; 3]| libm::hypotf(c[1], c[2]);
+        // a warm wall in the mid-tones: richer, redder and a little deeper
+        let wall = [0.55, 0.02, 0.07];
+        let o = PER_FRAME.apply(wall);
+        assert!(chroma(o) > chroma(wall) && o[1] / o[2] > wall[1] / wall[2] && o[0] < wall[0], "{o:?}");
+        for end in [0.0, 1.0] {
+            assert!((PER_FRAME.apply([end, 0.0, 0.0])[0] - end).abs() < 1e-6, "black and white stay");
+        }
+        let cloth = [0.9, 0.0, 0.05];
+        assert!(chroma(PER_FRAME.apply(cloth)) <= chroma(cloth) * 1.001, "light yellows gain nothing");
+        for l in [0.1, 0.5, 0.9] {
+            assert!(chroma(PER_FRAME.apply([l, 0.0, 0.0])) < 1e-6, "greys stay grey");
+        }
+    }
 
     #[test]
     fn a_lamp_prints_white_while_mid_tones_and_bright_colours_keep_theirs() {
