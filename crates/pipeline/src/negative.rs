@@ -16,6 +16,7 @@
 use lightcraft_color::{Mat3, REC2020, SRGB};
 use lightcraft_develop::{DevelopSettings, Negative, NegativeFrame, NegativeMeasurement};
 use lightcraft_film::frame::{Fit, Knots};
+use lightcraft_film::hues::HueMap;
 use lightcraft_film::{
     Analysis, AutoBalance, ClipMethod, Converter, Encoding, Look, MeasureOptions, Measurement, Params, Preset, Samples, Sliders, Tables, Tone,
     WbPreset,
@@ -88,8 +89,7 @@ const PER_FRAME_SATURATION: f64 = 1.35;
 fn spaces(n: &Negative) -> (Mat3, Mat3) {
     let (into, back) =
         n.scan_space.and_then(valid_space).and_then(|m| Some((Mat3(m), Mat3(m).inverse()?))).unwrap_or_else(|| (to_srgb(), to_rec2020()));
-    let per_frame = n.advanced && Tone::parse(&n.tone) == Some(Tone::PerFrame);
-    (into, if per_frame { shown_per_frame() } else { back })
+    (into, if per_frame(n) { shown_per_frame() } else { back })
 }
 
 /// The per-frame positive → Rec.2020: saturated about its luminance, then read as linear sRGB.
@@ -279,46 +279,70 @@ pub fn converter(n: &Negative) -> Converter {
     Converter::new(&a, &p, Encoding::Linear, neutral)
 }
 
-/// Whether the settings convert a negative into a paper print, whose colour rendering by hue
-/// ([`lightcraft_film::hues::PRINT`]) the finishing stage applies ([`print_look`]).
-pub fn prints(s: &DevelopSettings) -> bool {
-    enabled(s) && converter(&s.negative).prints()
+/// A conversion's colour rendering by hue, applied by the finishing stage ([`look_table`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Rendering {
+    hues: &'static HueMap,
+    /// Take the lightest tones on to white ([`lightcraft_film::hues::lift_paper_white`]).
+    lift_white: bool,
 }
 
-/// The paper print's colour rendering by hue as a 3D table on the display-encoded output colour
-/// (red fastest), the form the finishing stage applies a look in on the CPU and the GPU alike,
-/// with the lightest tones taken on to white ([`lightcraft_film::hues::lift_paper_white`]).
+/// The paper print's rendering.
+pub const PRINT_RENDERING: Rendering = Rendering { hues: &lightcraft_film::hues::PRINT, lift_white: true };
+/// The per-frame tone's rendering.
+pub const PER_FRAME_RENDERING: Rendering = Rendering { hues: &lightcraft_film::hues::PER_FRAME, lift_white: false };
+
+fn per_frame(n: &Negative) -> bool {
+    n.advanced && Tone::parse(&n.tone) == Some(Tone::PerFrame)
+}
+
+/// The rendering of the conversion these settings make, if it has one.
+pub fn rendering(s: &DevelopSettings) -> Option<Rendering> {
+    if !enabled(s) {
+        None
+    } else if per_frame(&s.negative) {
+        Some(PER_FRAME_RENDERING)
+    } else {
+        converter(&s.negative).prints().then_some(PRINT_RENDERING)
+    }
+}
+
+/// A conversion's colour rendering by hue as a 3D table on the display-encoded output colour
+/// (red fastest), the form the finishing stage applies a look in on the CPU and the GPU alike.
 ///
 /// The rendering is defined on sRGB colours, and the finishing stage works in the primaries of
 /// what it writes, so there is a table for each: `to_working` is the output's linear RGB →
 /// linear Rec.2020 ([`OutputSpace::rgb_space`](crate::OutputSpace::rgb_space), or a display's).
 /// A colour sRGB holds then prints the same whatever it is written in; what is outside sRGB takes
 /// the change of the nearest sRGB colour. Built once for each.
-pub fn print_look(to_working: Mat3) -> std::sync::Arc<crate::lut::Lut3d> {
+pub fn look_table(rendering: Rendering, to_working: Mat3) -> std::sync::Arc<crate::lut::Lut3d> {
     use std::sync::{Arc, Mutex, PoisonError};
-    /// An output's matrix, bit for bit, and its table.
-    type Built = ([u64; 9], Arc<crate::lut::Lut3d>);
+    /// A rendering, an output's matrix, bit for bit, and their table.
+    type Built = (Rendering, [u64; 9], Arc<crate::lut::Lut3d>);
     static LUTS: Mutex<Vec<Built>> = Mutex::new(Vec::new());
-    // the output spaces and a few displays
-    const KEPT: usize = 8;
+    // the output spaces and a few displays, for each rendering
+    const KEPT: usize = 16;
     let to_srgb_linear = REC2020.to_space(&SRGB).mul(&to_working);
     let key: [u64; 9] = std::array::from_fn(|i| to_srgb_linear.0[i / 3][i % 3].to_bits());
     let mut luts = LUTS.lock().unwrap_or_else(PoisonError::into_inner);
-    if let Some((_, lut)) = luts.iter().find(|(k, _)| *k == key) {
+    if let Some((_, _, lut)) = luts.iter().find(|(r, k, _)| *r == rendering && *k == key) {
         return lut.clone();
     }
-    let lut = Arc::new(print_table(to_srgb_linear));
+    let lut = Arc::new(table(rendering, to_srgb_linear));
     if luts.len() >= KEPT {
         luts.remove(0);
     }
-    luts.push((key, lut.clone()));
+    luts.push((rendering, key, lut.clone()));
     lut
 }
 
-/// The table of [`print_look`] for an output whose linear RGB `m` takes to linear sRGB.
-fn print_table(m: Mat3) -> crate::lut::Lut3d {
+/// The table of [`look_table`] for an output whose linear RGB `m` takes to linear sRGB.
+fn table(rendering: Rendering, m: Mat3) -> crate::lut::Lut3d {
     use lightcraft_color::transfer::{linear_to_srgb, srgb_to_linear};
-    let look = |e: [f32; 3]| lightcraft_film::hues::lift_paper_white(lightcraft_film::hues::PRINT.apply_srgb(e));
+    let look = |e: [f32; 3]| {
+        let c = rendering.hues.apply_srgb(e);
+        if rendering.lift_white { lightcraft_film::hues::lift_paper_white(c) } else { c }
+    };
     let srgb = m.0.iter().enumerate().all(|(i, r)| r.iter().enumerate().all(|(j, v)| (v - f64::from(u8::from(i == j))).abs() < 1e-4));
     let back = m.inverse().filter(|_| !srgb);
     // sRGB takes up only part of a wider space's table: a finer grid keeps as many points in it
@@ -652,7 +676,7 @@ mod tests {
         let mut s = DevelopSettings::default();
         s.negative.enabled = true;
         s.negative.measured = Some(measure(&img, 0.12).unwrap());
-        assert!(prints(&s), "the default conversion is a paper print");
+        assert_eq!(rendering(&s), Some(PRINT_RENDERING), "the default conversion is a paper print");
         let render = |space: OutputSpace| {
             let req = RenderRequest { space, depth: OutputDepth::U16, ..RenderRequest::fit(96, 64) };
             let deep = crate::render(&img, &SourceInfo::default(), &s, &req).deep.unwrap();

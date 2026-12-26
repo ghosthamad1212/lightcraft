@@ -256,9 +256,9 @@ pub fn mask_terms(j: &LocalAdjustments) -> [f32; MASK_TERMS] {
 pub struct FinishParams {
     /// A LUT profile and its amount (0..2), applied to the display-encoded colour.
     pub lut: Option<(std::sync::Arc<crate::lut::Lut3d>, f32)>,
-    /// `lut` is the paper print's rendering ([`crate::negative::print_look`]), which is made for
-    /// the primaries it is applied in.
-    print_look: bool,
+    /// `lut` is a converted negative's rendering ([`crate::negative::look_table`]), which is made
+    /// for the primaries it is applied in.
+    rendering: Option<crate::negative::Rendering>,
     pub tone: ToneMap,
     /// Process V4's calibrated Contrast and Blacks on the camera-look path, applied after
     /// the tone map (`None`: another process or path, or both at 0; see [`crate::light_v3`]).
@@ -358,18 +358,18 @@ impl FinishParams {
         let lr = crate::proraw::active(s, info);
         let lr_hs = lr.and_then(|_| crate::proraw::LrHs::new(l.highlights, l.shadows));
         let proraw = lr.map(|t| crate::proraw::ProRawMap::new(t, l.exposure, l.contrast, l.whites, l.blacks, lr_hs.is_some(), peak));
-        // a converted negative printed on paper takes the print's colour rendering, unless a look
-        // profile is chosen
+        // a converted negative takes its conversion's colour rendering, unless a look profile is
+        // chosen
         let chosen = crate::lut::get(&s.profile.id).map(|l| (l, (s.profile.amount / 100.0).clamp(0.0, 2.0) as f32));
-        let print_look = chosen.is_none() && crate::negative::prints(s);
+        let rendering = if chosen.is_none() { crate::negative::rendering(s) } else { None };
         FinishParams {
             peak,
             calib: if calibration { crate::colorops::calibration_matrix(&s.calibration) } else { None },
             shadow_tint: if calibration { (s.calibration.shadows_tint / 100.0) as f32 } else { 0.0 },
             tone: base_tone(s, info, peak),
             light: crate::light_v3::LightOps::new(s, info),
-            lut: chosen.or_else(|| print_look.then(|| (crate::negative::print_look(space.rgb_space().to_space(&lightcraft_color::REC2020)), 1.0))),
-            print_look,
+            lut: chosen.or_else(|| rendering.map(|r| (crate::negative::look_table(r, space.rgb_space().to_space(&lightcraft_color::REC2020)), 1.0))),
+            rendering,
             ops: ColorOps::new(s),
             curves: curve_luts(&s.curve),
             refine_sat: (s.curve.refine_saturation / 100.0).clamp(0.0, 1.0) as f32,
@@ -416,9 +416,9 @@ impl FinishParams {
         self.out_luma = d.luma;
         self.out_trc = OutputTrc::Srgb;
         self.proof = proof.map(|pr| pr.params_display(d));
-        if self.print_look {
+        if let Some(r) = self.rendering {
             let to_working = lightcraft_color::Mat3(d.to_working.map(|r| r.map(f64::from)));
-            self.lut = Some((crate::negative::print_look(to_working), 1.0));
+            self.lut = Some((crate::negative::look_table(r, to_working), 1.0));
         }
     }
 }
