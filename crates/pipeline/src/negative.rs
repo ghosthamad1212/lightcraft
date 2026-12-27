@@ -80,6 +80,79 @@ fn valid_space(m: [[f64; 3]; 3]) -> Option<[[f64; 3]; 3]> {
 /// (see [`spaces`]) its channels sit closer together than the picture's colours do.
 const PER_FRAME_SATURATION: f64 = 1.35;
 
+/// How far a per-frame picture's colour goes to that of the same frame's paper print. A frame's
+/// own densities say little about its colour when it holds little of it (a night scene, a thinly
+/// exposed negative); the print, which balances with its roll, says more. Chosen, like
+/// [`PRINT_CHROMA`], against reference pictures of the owner's scans.
+const PRINT_COLOUR: f32 = 0.75;
+/// The print's colour is taken a little stronger than it is before the finishing stage.
+const PRINT_CHROMA: f32 = 1.15;
+
+/// Whether the conversion of `n` is per frame with its colour drawn from the paper print: not
+/// without the frame's own measurement, and not for a monochrome positive, which has none.
+fn takes_print_colour(n: &Negative) -> bool {
+    per_frame(n) && n.measured.is_some_and(|m| m.frame.is_some()) && !params(n).0.monochrome
+}
+
+/// The conversion of `n` from scan samples (the source in linear Rec.2020) to the positive.
+struct Stage {
+    converter: Converter,
+    tables: Box<Tables>,
+    into: [[f32; 3]; 3],
+    back: [[f32; 3]; 3],
+    /// The paper print of the same frame, for [`takes_print_colour`].
+    print: Option<(Converter, Box<Tables>)>,
+}
+
+impl Stage {
+    fn new(n: &Negative) -> Self {
+        let tabled = |c: Converter| {
+            let mut tables = Box::new(Tables::blank());
+            c.tables(&mut tables);
+            (c, tables)
+        };
+        let print = takes_print_colour(n).then(|| tabled(converter(&Negative { tone: "paper".into(), ..n.clone() })));
+        let (converter, tables) = tabled(converter(n));
+        let (into, back) = spaces(n);
+        Self { converter, tables, into: into.to_f32(), back: back.to_f32(), print }
+    }
+
+    /// Converts `row` (linear Rec.2020 samples of the scan) in place.
+    fn convert_row(&self, row: &mut [[f32; 3]]) {
+        let mul = |m: &[[f32; 3]; 3], v: [f32; 3]| m.map(|r| r[0] * v[0] + r[1] * v[1] + r[2] * v[2]);
+        for px in row.iter_mut() {
+            *px = mul(&self.into, *px).map(unit);
+        }
+        let print = self.print.as_ref().map(|(c, t)| {
+            let mut other = row.to_vec();
+            c.convert_row(t, &mut other);
+            other
+        });
+        self.converter.convert_row(&self.tables, row);
+        for px in row.iter_mut() {
+            *px = mul(&self.back, *px);
+        }
+        if let Some(print) = print {
+            // read the same way as the per-frame positive, as the constants were chosen
+            for (px, other) in row.iter_mut().zip(print) {
+                *px = with_colour_of(*px, mul(&self.back, other));
+            }
+        }
+    }
+}
+
+/// `own` with its colour drawn [`PRINT_COLOUR`] of the way to that of `print` (both linear
+/// Rec.2020), keeping its lightness. The print's colour is scaled to `own`'s lightness, so that a
+/// darker picture does not take a lighter one's amount of colour.
+fn with_colour_of(own: [f32; 3], print: [f32; 3]) -> [f32; 3] {
+    use lightcraft_color::perceptual::{oklab_from_2020, oklab_to_2020};
+    let [l, a, b] = oklab_from_2020(own);
+    let [pl, pa, pb] = oklab_from_2020(print);
+    let k = PRINT_CHROMA * (l / pl.max(0.05)).clamp(0.0, 1.5);
+    let out = oklab_to_2020([l, a + PRINT_COLOUR * (k * pa - a), b + PRINT_COLOUR * (k * pb - b)]);
+    if out.iter().all(|v| v.is_finite()) { out } else { own }
+}
+
 /// Rec.2020 → scan space, and the converted positive → Rec.2020, for `n`.
 ///
 /// The way back is the scan space's inverse, except for the per-frame tone: its positive is already
@@ -219,7 +292,7 @@ pub fn params(n: &Negative) -> (Params, Analysis) {
             analysis = a;
             p.balance = if auto == AutoBalance::Off { [1.0; 3] } else { f32x3(own.balance) };
             let [low, mid, high] = f32x3(own.knots);
-            p.frame = Some(Knots { low, mid, high });
+            p.frame = Some(Knots { low, mid, high, lift: own.lift as f32 });
         }
     }
     (p, analysis)
@@ -256,7 +329,7 @@ fn measurement_of(m: &NegativeMeasurement) -> Measurement {
         frame: m.frame.map(|f| Fit {
             black: f32x3(f.black),
             white: f32x3(f.white),
-            knots: Knots { low: f.knots[0] as f32, mid: f.knots[1] as f32, high: f.knots[2] as f32 },
+            knots: Knots { low: f.knots[0] as f32, mid: f.knots[1] as f32, high: f.knots[2] as f32, lift: f.lift as f32 },
             balance: f32x3(f.balance),
         }),
     }
@@ -291,6 +364,8 @@ pub struct Rendering {
 pub const PRINT_RENDERING: Rendering = Rendering { hues: &lightcraft_film::hues::PRINT, lift_white: true };
 /// The per-frame tone's rendering.
 pub const PER_FRAME_RENDERING: Rendering = Rendering { hues: &lightcraft_film::hues::PER_FRAME, lift_white: false };
+/// The per-frame tone's rendering when its colour comes from the paper print.
+pub const PER_FRAME_PRINT_RENDERING: Rendering = Rendering { hues: &lightcraft_film::hues::PER_FRAME_PRINT_COLOUR, lift_white: false };
 
 fn per_frame(n: &Negative) -> bool {
     n.advanced && Tone::parse(&n.tone) == Some(Tone::PerFrame)
@@ -300,6 +375,8 @@ fn per_frame(n: &Negative) -> bool {
 pub fn rendering(s: &DevelopSettings) -> Option<Rendering> {
     if !enabled(s) {
         None
+    } else if takes_print_colour(&s.negative) {
+        Some(PER_FRAME_PRINT_RENDERING)
     } else if per_frame(&s.negative) {
         Some(PER_FRAME_RENDERING)
     } else {
@@ -369,22 +446,9 @@ pub fn apply(img: &mut Rgb32f, s: &DevelopSettings) {
         return;
     }
     crate::timed("negative", || {
-        let c = converter(&s.negative);
-        let mut tables = Box::new(Tables::blank());
-        c.tables(&mut tables);
-        let (into, back) = spaces(&s.negative);
-        let (into, back) = (into.to_f32(), back.to_f32());
-        let mul = |m: &[[f32; 3]; 3], v: [f32; 3]| m.map(|r| r[0] * v[0] + r[1] * v[1] + r[2] * v[2]);
+        let stage = Stage::new(&s.negative);
         let w = img.width;
-        par_rows(&mut img.data, w, |_, row| {
-            for px in row.iter_mut() {
-                *px = mul(&into, *px).map(unit);
-            }
-            c.convert_row(&tables, row);
-            for px in row {
-                *px = mul(&back, *px);
-            }
-        });
+        par_rows(&mut img.data, w, |_, row| stage.convert_row(row));
     });
 }
 
@@ -402,18 +466,12 @@ pub fn deblur(img: &mut Rgb32f, s: &DevelopSettings, scale: f64) {
 /// The conversion of one source pixel (linear Rec.2020) to the positive the pipeline sees, for a
 /// few samples (a picker): the identity while the settings convert no negative.
 pub fn pixel_converter(s: &DevelopSettings) -> impl Fn([f32; 3]) -> [f32; 3] + use<> {
-    let on = enabled(s).then(|| {
-        let c = converter(&s.negative);
-        let mut tables = Box::new(Tables::blank());
-        c.tables(&mut tables);
-        (c, tables)
-    });
-    let (into, back) = spaces(&s.negative);
-    let (into, back) = (into.to_f32(), back.to_f32());
+    let stage = enabled(s).then(|| Stage::new(&s.negative));
     move |px| {
-        let Some((c, tables)) = &on else { return px };
-        let mul = |m: &[[f32; 3]; 3], v: [f32; 3]| m.map(|r| r[0] * v[0] + r[1] * v[1] + r[2] * v[2]);
-        mul(&back, c.convert_with(tables, mul(&into, px).map(unit)))
+        let Some(stage) = &stage else { return px };
+        let mut one = [px];
+        stage.convert_row(&mut one);
+        one[0]
     }
 }
 
@@ -502,6 +560,7 @@ pub fn stored(m: &Measurement) -> NegativeMeasurement {
             white: d(f.white),
             knots: d([f.knots.low, f.knots.mid, f.knots.high]),
             balance: d(f.balance),
+            lift: f64::from(f.knots.lift),
         }),
     }
 }
@@ -632,6 +691,24 @@ mod tests {
         assert!(camera < 0.5 && blue(&n) > 0.5, "camera {camera}, per frame {}", blue(&n));
         let white = spaces(&n).1.apply([1.0; 3]);
         assert!(white.iter().all(|v| (v - 1.0).abs() < 1e-3), "white stays white: {white:?}");
+    }
+
+    #[test]
+    fn a_per_frame_picture_takes_the_prints_colour_and_keeps_its_lightness() {
+        use lightcraft_color::perceptual::oklab_from_2020;
+        let (own, print) = ([0.2, 0.2, 0.2], [0.5, 0.3, 0.15]);
+        let [l, a, b] = oklab_from_2020(with_colour_of(own, print));
+        let [own_l, ..] = oklab_from_2020(own);
+        let [_, print_a, print_b] = oklab_from_2020(print);
+        assert!((l - own_l).abs() < 1e-3, "lightness stays: {l} {own_l}");
+        assert!(a * print_a + b * print_b > 0.0, "a grey takes the warm print's hue: {a} {b}");
+
+        // only with the frame's own measurement, and never on a monochrome positive
+        let measured = measure(&scan(120, 80), 0.12).unwrap();
+        let n = Negative { enabled: true, advanced: true, tone: "per_frame".into(), measured: Some(measured), ..Negative::default() };
+        assert_eq!(takes_print_colour(&n), measured.frame.is_some());
+        assert!(!takes_print_colour(&Negative { measured: None, ..n.clone() }));
+        assert!(!takes_print_colour(&Negative { tone: "paper".into(), ..n }));
     }
 
     #[test]
@@ -941,6 +1018,7 @@ mod tests {
                     white: [1e300, 0.0, f64::INFINITY],
                     knots: [f64::NAN, 1e300, -1.0],
                     balance: [f64::INFINITY, 0.0, f64::NAN],
+                    lift: f64::NAN,
                 }),
             }),
             presat: Some(f64::NAN),

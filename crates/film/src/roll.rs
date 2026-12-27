@@ -10,7 +10,7 @@
 //! exposure between frames stay visible.
 
 use crate::{
-    MeasureOptions, Measurement, Samples, ValueHistogram,
+    Analysis, AutoBalance, Converter, Encoding, MeasureOptions, Measurement, Params, Preset, Samples, Sliders, Tone, ValueHistogram,
     film::MIN_TRANSMITTANCE,
     measure::{
         grey_balance, greys, histogram, lamp_room, measure_binned, measure_samples, neutral_balance, quantiles, raise_white, red_green_cast, typical,
@@ -272,7 +272,81 @@ fn measure_one_film(frames: &[Samples], process: Process, o: &MeasureOptions) ->
         }),
         _ => vec![None; frames.len()],
     };
-    Ok(measured.into_iter().zip(ends).zip(own).map(|((m, ends), frame)| Measurement { ends, frame, ..m }).collect())
+    let mut out: Vec<Measurement> = measured.into_iter().zip(ends).zip(own).map(|((m, ends), frame)| Measurement { ends, frame, ..m }).collect();
+    light_from_roll(frames, &mut out);
+    Ok(out)
+}
+
+/// How far a per-frame picture's mean brightness goes toward that of the same frame's print on
+/// the roll's paper. Tuned like the print's constants ([`crate::print`]).
+const PRINT_LIGHT: f32 = 0.35;
+/// The most the middle of a per-frame curve is lifted or lowered (display-encoded).
+const MOST_LIFT: f32 = 0.3;
+/// The most samples read to compare the two brightnesses.
+const LIGHT_READ: usize = 4_000;
+
+/// Sets how light each frame's per-frame conversion ([`crate::Tone::PerFrame`]) comes out from what
+/// only the roll can say. A frame alone cannot tell a night scene from a thinly exposed or thinly
+/// scanned one, so it prints both at much the same brightness; the roll's paper print, which meters
+/// every frame against the roll, can. The frame's levels, balance and curve stay its own; only the
+/// curve's middle is lifted or lowered ([`crate::frame::Knots::lift`]).
+fn light_from_roll(frames: &[Samples], ms: &mut [Measurement]) {
+    let lifts = each(ms, |i, m| lift_toward_print(&frames[i].inner, m));
+    for (m, lift) in ms.iter_mut().zip(lifts) {
+        if let (Some(fit), Some(lift)) = (m.frame.as_mut(), lift) {
+            fit.knots.lift = lift;
+        }
+    }
+}
+
+/// The lift with which the mean brightness of the samples `px`, converted per frame, has gone
+/// [`PRINT_LIGHT`] of the way to that of the paper print of `m` with no sliders moved. `None` where
+/// either conversion cannot be made.
+fn lift_toward_print(px: &[[f32; 3]], m: &Measurement) -> Option<f32> {
+    let fit = m.frame?;
+    let step = px.len().div_ceil(LIGHT_READ).max(1);
+    let px: Vec<[f32; 3]> = px.iter().step_by(step).copied().collect();
+    let plain = Preset::default_preset().params(&Sliders::default());
+    let auto = AutoBalance::default();
+    let paper = Params {
+        tone: Tone::Paper,
+        temp: plain.temp + auto.temp(),
+        balance: auto.balance(m.balance, m.balance_mean),
+        key: m.key,
+        grade: m.grade,
+        shadow: m.shadow,
+        placed: m.placed,
+        ends: m.ends,
+        ..plain
+    };
+    let own = Params { tone: Tone::PerFrame, balance: fit.balance, frame: Some(fit.knots), ..plain };
+    let levels = Analysis::from_scan_values(fit.black, fit.black, fit.white, Encoding::Linear)?;
+    let brightness = |a: &Analysis, p: &Params| {
+        let c = Converter::new(a, p, Encoding::Linear, None);
+        let v: Vec<f32> = px
+            .iter()
+            .map(|s| {
+                let v = c.convert(*s);
+                crate::color::srgb_encode(0.2126 * v[0] + 0.7152 * v[1] + 0.0722 * v[2])
+            })
+            .collect();
+        v.iter().sum::<f32>() / v.len() as f32
+    };
+    let print = brightness(&m.analysis(None)?, &paper);
+    let now = brightness(&levels, &own);
+    let target = now + PRINT_LIGHT * (print - now);
+    // the higher the middle, the lighter the picture
+    let (mut low, mut high) = (-MOST_LIFT, MOST_LIFT);
+    for _ in 0..12 {
+        let lift = (low + high) / 2.0;
+        let knots = crate::frame::Knots { lift, ..fit.knots };
+        if brightness(&levels, &Params { frame: Some(knots), ..own }) < target {
+            low = lift;
+        } else {
+            high = lift;
+        }
+    }
+    Some((low + high) / 2.0)
 }
 
 /// [`measure_roll`] on frames already brought to one scan level, whose film edges read `base`.
