@@ -16,6 +16,15 @@ pub(crate) const MATCH: &str = "develop.negativeMatch";
 #[derive(Default)]
 pub(crate) struct Running(Vec<(Weak<AtomicBool>, u64, Vec<PhotoId>)>);
 
+impl Running {
+    /// Whether a job still running is about to set any of `photos` of `library`.
+    pub(crate) fn holds(&self, library: u64, photos: &[PhotoId]) -> bool {
+        self.0.iter().any(|(flag, of, ids)| {
+            *of == library && flag.upgrade().is_some_and(|f| !f.load(Ordering::Relaxed)) && ids.iter().any(|id| photos.contains(id))
+        })
+    }
+}
+
 /// How a job ended: the command's answer or why it failed; `None` when it was stopped.
 pub(crate) type End = Option<Result<Value, String>>;
 

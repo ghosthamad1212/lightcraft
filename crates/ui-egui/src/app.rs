@@ -313,6 +313,27 @@ impl LightcraftApp {
         self.selection_seen.1
     }
 
+    /// Film-only mode, one photo on screen and several selected (a roll, right after its import):
+    /// the arrows walk the selected frames and keep them selected, so the Export that follows still
+    /// takes the roll. `None`: not that case, and the command steps through the view as usual.
+    fn browse_selection(&mut self, id: &str) -> Option<Result<Value, CommandError>> {
+        let step: isize = match id {
+            "library.next" | "library.down" => 1,
+            "library.previous" | "library.up" => -1,
+            _ => return None,
+        };
+        let one_on_screen = self.ui.view == state::ViewMode::Detail || self.ui.fullscreen;
+        if !self.ui.settings.film_only || !one_on_screen || self.session.selection.ids.len() < 2 {
+            return None;
+        }
+        let selected: std::collections::HashSet<_> = self.session.selection.ids.iter().copied().collect();
+        let frames: Vec<_> = self.session.visible_cloned().into_iter().filter(|p| selected.contains(p)).collect();
+        let at = frames.iter().position(|p| Some(*p) == self.session.active())?;
+        let next = frames.get(at.saturating_add_signed(step).min(frames.len().saturating_sub(1)))?.0;
+        let ids: Vec<u64> = self.session.selection.ids.iter().map(|p| p.0).collect();
+        Some(self.session.execute("library.select", &serde_json::json!({"ids": ids, "active": next})).map_err(CommandError::from))
+    }
+
     fn run_command(&mut self, id: &str, params: Value) -> Result<Value, CommandError> {
         if let Some(r) = menus::run_ui_command(self, id, &params) {
             // a panel this command showed drops Hide All Panels' snapshot at once, so a batch that
@@ -322,6 +343,9 @@ impl LightcraftApp {
                 docking::reveal_command(self, id)?;
             }
             return r.map_err(CommandError::from);
+        }
+        if let Some(r) = self.browse_selection(id) {
+            return r;
         }
         let params = if id == "crop.aspect"
             && params.get("aspect").and_then(Value::as_str) == Some("toggle")

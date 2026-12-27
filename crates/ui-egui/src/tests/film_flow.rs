@@ -157,3 +157,30 @@ fn the_film_crop_tab_names_the_ratio_and_the_frames_a_turn_takes() {
     h.settle(SETTLE);
     assert!(says(&h, "Rotate"));
 }
+
+/// With a roll selected and one frame on screen, the arrows walk the roll and keep it selected, so
+/// Export still takes every frame; the dialog says when some of them would come out as negatives.
+#[test]
+fn arrows_keep_the_roll_selected_and_export_says_what_is_not_converted() {
+    let app = LightcraftApp::new(lightcraft_engine::Session::with_demo(), Services { png: None, ..Default::default() });
+    let mut h = Headless::new(app, [1400.0, 1000.0], 1.0);
+    run(&mut h, "view.filmOnly", json!({"on": true}));
+    let ids: Vec<u64> = h.app.session.visible().iter().take(3).map(|i| i.0).collect();
+    run(&mut h, "library.select", json!({"ids": ids}));
+    let r = h.request("ui.menu.invoke", json!({"command": "photo.convertNegative"}), T);
+    assert_eq!(r["ok"], true, "{r}");
+    h.settle(SETTLE);
+    // past either end it stays inside the roll
+    for (key, at) in [("ArrowRight", 1), ("ArrowRight", 2), ("ArrowRight", 2), ("ArrowLeft", 1)] {
+        let r = h.request("ui.key", json!({"key": key}), T);
+        assert_eq!(r["ok"], true, "{r}");
+        h.settle(SETTLE);
+        assert_eq!(h.app.session.active().map(|p| p.0), Some(ids[at]), "{key}");
+        assert_eq!(h.app.session.selection.ids.len(), 3, "{key}");
+    }
+    // one frame converted, two not
+    run(&mut h, "dialog.export", json!({}));
+    h.settle(SETTLE);
+    let text = h.painted_text().join(" ");
+    assert!(text.contains("2 of 3 frames"), "{text}");
+}

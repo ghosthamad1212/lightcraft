@@ -229,10 +229,30 @@ fn folded_in_use(opts: &ExportOptions, limit_kb: u32) -> bool {
     shown != default || limit_kb > 0
 }
 
+/// What of the selection would not come out as the positive: frames still being converted, or
+/// some frames showing their negative among converted ones (a selection with none converted is
+/// slides or finished pictures, and exports as it looks).
+fn unconverted_note(app: &LightcraftApp) -> Option<String> {
+    let ids = app.session.selected();
+    if app.negative_jobs.holds(app.session.library_generation(), &ids) {
+        return Some(crate::i18n::tr("These frames are still being converted: wait for that to finish.").to_string());
+    }
+    let negatives = ids.iter().filter(|id| !app.session.develop_of(**id).is_some_and(|d| d.negative.enabled)).count();
+    (negatives > 0 && negatives < ids.len()).then(|| {
+        let text = "Not converted: {n} of {total} frames. They export as negatives.";
+        crate::i18n::tr(text).replace("{n}", &negatives.to_string()).replace("{total}", &ids.len().to_string())
+    })
+}
+
 /// The film converter's Export: format, quality, size and folder, and the rest under More Options.
 fn film_body(app: &mut LightcraftApp, ui: &mut egui::Ui, t: &Tokens, dlg: &mut Dialog) {
     use lightcraft_engine::export::DestinationMode as D;
     let Dialog::Export { opts, full_size, resize, preset_name, limit_kb, dir } = dlg else { return };
+    if let Some(note) = unconverted_note(app).filter(|_| opts.format.is_rendered()) {
+        let label = ui.add(egui::Label::new(egui::RichText::new(note).color(t.text_label)).wrap());
+        ui.ctx().accesskit_node_builder(label.id, |node| node.set_live(egui::accesskit::Live::Polite));
+        ui.add_space(4.0);
+    }
     export_format_rows(ui, t, opts);
     export_quality_rows(ui, opts);
     if opts.format.is_rendered() {
