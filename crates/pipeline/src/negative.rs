@@ -88,6 +88,40 @@ const PRINT_COLOUR: f32 = 0.75;
 /// The print's colour is taken a little stronger than it is before the finishing stage.
 const PRINT_CHROMA: f32 = 1.15;
 
+/// A frame's red density over its green density (both above the film base, at the tone the print
+/// meters) tells how warm the light on the scene was. Above this the light was warmer than the
+/// film expects and the picture keeps some of that warmth, which balancing to grey takes away;
+/// below it the picture is cooled a little. Chosen, like [`PRINT_CHROMA`], against reference
+/// pictures of the owner's scans (two film stocks, one camera).
+const WARMTH_PIVOT: f64 = 0.92;
+/// How much warmth (the natural log of what blue is divided by) a unit of that ratio away from
+/// [`WARMTH_PIVOT`] is worth.
+const WARMTH_SLOPE: f64 = 2.2;
+/// The least (cooling) and most warmth given.
+const WARMTH_RANGE: (f64, f64) = (-0.05, 0.3);
+
+/// The gain on blue that keeps (or removes) some of the warmth of the light in the frame of `n`:
+/// 1 when nothing is measured.
+fn warmth_gain(n: &Negative) -> f32 {
+    let Some((base, key)) = n.measured.and_then(|m| Some((m.base, m.key?))) else { return 1.0 };
+    let density = |i: usize| (base[i].max(1e-4) / key[i].max(1e-4)).log10();
+    let (red, green) = (density(0), density(1));
+    // a frame barely above the base has no ratio to speak of
+    if green.is_nan() || green <= 0.05 {
+        return 1.0;
+    }
+    let warmth = (WARMTH_SLOPE * (red / green - WARMTH_PIVOT)).clamp(WARMTH_RANGE.0, WARMTH_RANGE.1);
+    if warmth.is_finite() { (-warmth).exp() as f32 } else { 1.0 }
+}
+
+/// `c` (linear Rec.2020) with its blue multiplied by `gain`, at the same luminance.
+fn warmed(c: [f32; 3], gain: f32) -> [f32; 3] {
+    let luminance = |c: [f32; 3]| 0.2627 * c[0] + 0.678 * c[1] + 0.0593 * c[2];
+    let out = [c[0], c[1], c[2] * gain];
+    let (before, after) = (luminance(c), luminance(out));
+    if before > 0.0 && after > 0.0 { out.map(|v| v * before / after) } else { out }
+}
+
 /// Whether the conversion of `n` is per frame with its colour drawn from the paper print: not
 /// without the frame's own measurement, and not for a monochrome positive, which has none.
 fn takes_print_colour(n: &Negative) -> bool {
@@ -102,6 +136,8 @@ struct Stage {
     back: [[f32; 3]; 3],
     /// The paper print of the same frame, for [`takes_print_colour`].
     print: Option<(Converter, Box<Tables>)>,
+    /// [`warmth_gain`] of the frame, applied with the print's colour.
+    warmth: f32,
 }
 
 impl Stage {
@@ -114,7 +150,7 @@ impl Stage {
         let print = takes_print_colour(n).then(|| tabled(converter(&Negative { tone: "paper".into(), ..n.clone() })));
         let (converter, tables) = tabled(converter(n));
         let (into, back) = spaces(n);
-        Self { converter, tables, into: into.to_f32(), back: back.to_f32(), print }
+        Self { converter, tables, into: into.to_f32(), back: back.to_f32(), print, warmth: warmth_gain(n) }
     }
 
     /// Converts `row` (linear Rec.2020 samples of the scan) in place.
@@ -135,7 +171,7 @@ impl Stage {
         if let Some(print) = print {
             // read the same way as the per-frame positive, as the constants were chosen
             for (px, other) in row.iter_mut().zip(print) {
-                *px = with_colour_of(*px, mul(&self.back, other));
+                *px = warmed(with_colour_of(*px, mul(&self.back, other)), self.warmth);
             }
         }
     }
@@ -709,6 +745,27 @@ mod tests {
         assert_eq!(takes_print_colour(&n), measured.frame.is_some());
         assert!(!takes_print_colour(&Negative { measured: None, ..n.clone() }));
         assert!(!takes_print_colour(&Negative { tone: "paper".into(), ..n }));
+    }
+
+    #[test]
+    fn a_frame_in_warm_light_keeps_some_of_its_warmth() {
+        let base = [0.6, 0.35, 0.15];
+        // the key of a frame `red` and `green` densities above the base
+        let frame = |red: f64, green: f64| {
+            let mut m = measure(&scan(120, 80), 0.12).unwrap();
+            m.base = base;
+            m.key = Some([base[0] / 10f64.powf(red), base[1] / 10f64.powf(green), base[2] / 10f64.powf(green)]);
+            warmth_gain(&Negative { measured: Some(m), ..Negative::default() })
+        };
+        assert!(frame(0.55, 0.5) < 1.0, "warm light: less blue");
+        assert!(frame(0.35, 0.5) > 1.0, "cold light: a little more blue");
+        assert!(frame(0.6, 0.5) < frame(0.5, 0.5), "the warmer the light, the more is kept");
+        assert_eq!(frame(0.01, 0.01), 1.0);
+        assert_eq!(warmth_gain(&Negative::default()), 1.0);
+
+        let grey = warmed([0.3, 0.3, 0.3], 0.8);
+        assert!(grey[0] > grey[2], "warmer: {grey:?}");
+        assert!((0.2627 * grey[0] + 0.678 * grey[1] + 0.0593 * grey[2] - 0.3).abs() < 1e-4, "same luminance: {grey:?}");
     }
 
     #[test]
