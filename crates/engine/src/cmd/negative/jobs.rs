@@ -15,7 +15,7 @@ use serde_json::{Value, json};
 
 use super::{
     AT_ONCE, Choices, MATCH_LEAN, MATCHED, SCAN, Space, bad, base_warning, compact, film_detail, mean_of, measure_one, overall, picked_key,
-    samples_key, samples_of, solve_brightness, solve_match, str_param,
+    samples_key, samples_of, solve_match, str_param,
 };
 use crate::PhotoId;
 use crate::activity::TaskHandle;
@@ -158,11 +158,11 @@ struct Measured {
     film: usize,
 }
 
-/// A matched frame: its new conversion, and whether it was solved for the reference's look or
-/// brightness (else it takes the reference's settings alone).
+/// A matched frame: its new conversion, and whether it has the reference's look (else it takes
+/// the reference's settings alone).
 struct Match {
     negative: Negative,
-    solved: bool,
+    applied: bool,
 }
 
 enum Outcome {
@@ -413,8 +413,8 @@ fn read_match(steps: &Steps, frames: &mut [Frame], template: &Negative) -> Resul
         .zip(solved)
         .map(|(f, outcome)| {
             let id = f.id.0;
-            let (((matched, error), d), picked) = match outcome {
-                Ok(o) => (o, f.picked.as_ref().map(|(_, p)| p)),
+            let ((matched, error), d) = match outcome {
+                Ok(o) => o,
                 Err(e) => {
                     report.push(json!({"id": id, "skipped": e}));
                     return None;
@@ -423,18 +423,8 @@ fn read_match(steps: &Steps, frames: &mut [Frame], template: &Negative) -> Resul
             let n = &matched.negative;
             let near = (n.temp - template.temp).abs() <= MATCH_LEAN && (n.tint - template.tint).abs() <= MATCH_LEAN;
             let applied = error < MATCHED && near;
-            // A frame of the active frame's roll, too far off in colour (much thinner or denser
-            // than it), still prints as light as it does: Exposure alone.
-            let lit = picked.filter(|_| !applied && rolled(&f.settings)).and_then(|p| solve_brightness(p, &d, want));
-            if let Some((lit, left)) = lit {
-                let n = &lit.negative;
-                report.push(
-                    json!({"id": id, "exposure": n.exposure, "temp": n.temp, "tint": n.tint, "error": left, "applied": false, "brightnessOnly": true}),
-                );
-                return Some(Match { negative: lit.negative, solved: true });
-            }
             report.push(json!({"id": id, "exposure": n.exposure, "temp": n.temp, "tint": n.tint, "error": error, "applied": applied}));
-            Some(Match { negative: if applied { matched.negative } else { d.negative }, solved: applied })
+            Some(Match { negative: if applied { matched.negative } else { d.negative }, applied })
         })
         .collect();
     Ok(Outcome::Match { frames, report })
@@ -542,7 +532,7 @@ fn matched_ops<'a>(s: &Session, frames: impl Iterator<Item = (&'a Frame, Option<
             let m = m?;
             let mut d = (*s.develop_of(f.id)?).clone();
             d.negative = m.negative;
-            if m.solved {
+            if m.applied {
                 d.wb = wb;
             }
             s.develop_op(f.id, d, label)
