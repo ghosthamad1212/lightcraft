@@ -1014,3 +1014,61 @@ fn a_roll_read_apart_with_the_per_frame_tone_measures_every_frame() {
     }
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[test]
+fn match_still_evens_the_brightness_of_a_roll_frame_whose_colour_it_leaves_alone() {
+    // frames of one scene, two stops either side of the reference, on a film whose layers differ
+    // in contrast: a much thinner or denser frame is off in colour by more than Match may move
+    // Temp and Tint
+    let dir = std::env::temp_dir().join(format!("lc-match-density-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let scene = lightcraft_scenes::demo_library()[2].render(240, 160);
+    let (w, h) = (scene.width, scene.height);
+    let base = [0.85f32, 0.5, 0.28];
+    for (name, stops) in [("a.png", 0.0f32), ("b.png", -2.0), ("c.png", 2.0)] {
+        let data = (0..w * h)
+            .map(|i| {
+                let (x, y) = (i % w, i / w);
+                let edge = x < w / 12 || x >= w - w / 12 || y < h / 12 || y >= h - h / 12;
+                let t = |ch: usize| {
+                    let e = (scene.data[i][ch].max(1e-3) / 0.004).max(1.0).log10() + std::f32::consts::LOG10_2 * stops;
+                    let v = if edge { base[ch] } else { base[ch] * 10f32.powf(-[0.75, 0.62, 0.5][ch] * e.max(0.0)) };
+                    (lightcraft_color::transfer::linear_to_srgb(v) * 255.0).round() as u8
+                };
+                [t(0), t(1), t(2), 255]
+            })
+            .collect();
+        save_png(&dir.join(name), &lightcraft_raster::Rgba8 { width: w, height: h, data });
+    }
+    let mut s = Session::new().with_fs();
+    let r = s.execute("library.import", &json!({"paths": [dir.to_string_lossy()]})).unwrap();
+    let mut ids: Vec<crate::PhotoId> = r["imported"].as_array().unwrap().iter().filter_map(|v| v.as_u64()).map(crate::PhotoId).collect();
+    ids.sort_by_key(|id| s.catalog.photo(*id).unwrap().file_name.clone());
+    let all: Vec<u64> = ids.iter().map(|i| i.0).collect();
+    s.selection = crate::Selection::single(ids[0]);
+    s.execute("develop.negativeRoll", &json!({"ids": all, "process": "roll_fixed"})).unwrap();
+    let look = |s: &mut Session, id: crate::PhotoId| {
+        let src = s.source_now(id, crate::cmd::negative::SCAN).unwrap();
+        crate::cmd::negative::converted_mean(&src, &s.develop_of(id).unwrap()).unwrap()
+    };
+    // the mean difference of the channels, in stops: how much lighter or darker
+    let lighter = |a: [f64; 3], b: [f64; 3]| (0..3).map(|ch| (a[ch] / b[ch]).log2()).sum::<f64>().abs() / 3.0;
+    let want = look(&mut s, ids[0]);
+    let before: Vec<f64> = ids[1..].iter().map(|id| lighter(look(&mut s, *id), want)).collect();
+    let r = s.execute("develop.negativeMatch", &json!({"ids": all})).unwrap();
+    let reference = negative(&s);
+    let frames = r["frames"].as_array().unwrap();
+    assert!(frames.iter().any(|f| f["applied"] == false), "a frame needing a strong colour change: {r}");
+    for ((id, before), f) in ids[1..].iter().zip(before).zip(frames) {
+        let after = lighter(look(&mut s, *id), want);
+        assert!(after < 0.06 && after < before, "frame {}: {before} -> {after} stops: {r}", id.0);
+        if f["applied"] == false {
+            let n = s.develop_of(*id).unwrap().negative.clone();
+            assert_eq!(f["brightnessOnly"], true, "{r}");
+            assert_eq!((n.temp, n.tint), (reference.temp, reference.tint), "its colour is left alone: {r}");
+            assert_eq!(f["exposure"].as_f64(), Some(n.exposure), "the report says what was set: {r}");
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

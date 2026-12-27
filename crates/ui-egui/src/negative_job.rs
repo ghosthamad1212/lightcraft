@@ -82,10 +82,17 @@ pub(crate) fn command(app: &mut LightcraftApp, command: &'static str, params: &V
     let count = start(app, command, params, move |app, ctx, end| match end {
         Some(Ok(r)) if command == ROLL => app.toast(ctx, converted_text(&r)),
         Some(Ok(r)) => {
-            let left = r["frames"].as_array().map_or(0, |f| f.iter().filter(|f| f["applied"] != true).count());
-            if left > 0 {
-                let text = "{n} frames could not be matched: too different from this one, or nothing to measure";
-                app.toast(ctx, crate::i18n::tr(text).replace("{n}", &left.to_string()));
+            let frames = r["frames"].as_array().map_or(&[][..], Vec::as_slice);
+            let lit = frames.iter().filter(|f| f["brightnessOnly"] == true).count();
+            let left = frames.iter().filter(|f| f["applied"] != true && f["brightnessOnly"] != true).count();
+            let said = [
+                (lit, "{n} frames were matched in brightness only: their colour differs too much"),
+                (left, "{n} frames could not be matched: too different from this one, or nothing to measure"),
+            ];
+            let text: Vec<String> =
+                said.into_iter().filter(|(n, _)| *n > 0).map(|(n, t)| crate::i18n::tr(t).replace("{n}", &n.to_string())).collect();
+            if !text.is_empty() {
+                app.toast(ctx, text.join(". "));
             }
         }
         Some(Err(e)) => app.toast(ctx, e),

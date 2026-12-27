@@ -196,6 +196,12 @@ impl<'a> Placer<'a> {
         Ok(if sub.is_empty() { base } else { join_path(&base, &sub) })
     }
 
+    /// The error that stops a batch, with the files written before it, which stay.
+    fn stopped(&self, err: String) -> String {
+        let written: Vec<&str> = self.out.iter().filter_map(|e| e["path"].as_str()).collect();
+        if written.is_empty() { err } else { format!("{err} (written before this: {})", written.join(", ")) }
+    }
+
     /// Place photo `photo`'s export result (file `name`, its original in `source_dir`): write it
     /// and record the outcome. `Err` only when it failed and `stop_on_error` is set.
     pub(super) fn place(
@@ -213,7 +219,7 @@ impl<'a> Placer<'a> {
         let (o, exists) = (self.o, self.exists);
         let (dir, e) = match dir.and_then(|dir| e.map(|e| (dir, e))) {
             Ok(v) => v,
-            Err(err) if self.stop_on_error => return Err(err),
+            Err(err) if self.stop_on_error => return Err(self.stopped(err)),
             Err(err) => {
                 self.out.push(json!({"photo": photo.0, "file": name, "error": err}));
                 return Ok(());
@@ -274,7 +280,7 @@ impl<'a> Placer<'a> {
                 }
                 self.out.push(entry);
             }
-            Err(err) if self.stop_on_error => return Err(err),
+            Err(err) if self.stop_on_error => return Err(self.stopped(err)),
             Err(err) => self.out.push(json!({"photo": photo.0, "file": file, "error": err})),
         }
         Ok(())

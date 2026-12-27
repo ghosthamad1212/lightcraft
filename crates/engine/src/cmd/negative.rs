@@ -313,6 +313,39 @@ fn solve_match(picked: &lightcraft_raster::Rgb32f, d: &DevelopSettings, want: [f
     Some((with(x), size(e)))
 }
 
+/// `d` with Exposure alone moved until `picked` ([`overall`]) converted with it is as light as
+/// `want`, the channels' differences in stops averaging out, and the largest of them that is left.
+/// Temp and Tint stay. `None` when no Exposure in the slider's range gets there.
+fn solve_brightness(picked: &lightcraft_raster::Rgb32f, d: &DevelopSettings, want: [f64; 3]) -> Option<(DevelopSettings, f64)> {
+    let with = |x: f64| {
+        let mut d = d.clone();
+        d.negative.exposure = x;
+        d
+    };
+    let off = |x: f64| {
+        let now = mean_of(picked, &with(x))?;
+        let e = [0, 1, 2].map(|ch| (now[ch] / want[ch].max(1e-6)).log2());
+        Some((e.iter().sum::<f64>() / 3.0, e.iter().fold(0.0f64, |m, v| m.max(v.abs()))))
+    };
+    // secant steps: brightness answers Exposure smoothly and one way
+    let mut last = (d.negative.exposure, off(d.negative.exposure)?);
+    let mut x = if last.0 > 0.0 { last.0 - 0.25 } else { last.0 + 0.25 };
+    for _ in 0..12 {
+        let here = off(x)?;
+        if here.0.abs() < MATCHED / 4.0 {
+            return Some((with(x), here.1));
+        }
+        let slope = (here.0 - last.1.0) / (x - last.0);
+        if !slope.is_finite() || slope.abs() < 1e-6 {
+            break;
+        }
+        let next = (x - here.0 / slope).clamp(-5.0, 5.0);
+        last = (x, here);
+        x = next;
+    }
+    off(x).filter(|left| left.0.abs() < MATCHED).map(|left| (with(x), left.1))
+}
+
 /// The solution of the 3 × 3 system `m · x = v` (Cramer's rule); `None` when it has no single one.
 fn solve3(m: [[f64; 3]; 3], v: [f64; 3]) -> Option<[f64; 3]> {
     let det = |m: [[f64; 3]; 3]| {

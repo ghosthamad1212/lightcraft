@@ -2011,3 +2011,24 @@ fn album_warning_names_the_destination_the_mode_writes_to() {
     assert!(!own.contains("export folder") && own.contains("original"), "{own}");
     assert_eq!(warn("deliveries/{album}", DestinationMode::SpecificFolder), warn("deliveries/{album}", DestinationMode::SameAsOriginal));
 }
+
+#[test]
+fn a_batch_that_stops_part_way_says_which_files_it_wrote() {
+    use crate::export::{Destination, prepare_batch, run_batch};
+
+    let mut session = Session::with_demo();
+    let ids: Vec<_> = session.visible_cloned().into_iter().take(2).collect();
+    let options = ExportOptions::default();
+    let items = prepare_batch(&mut session, &ids, &options).unwrap();
+    let destination = Destination { dir: "out".into(), exact: None };
+    let mut written = Vec::new();
+    let mut write = |path: &str, _: &[u8]| -> Result<(), String> {
+        if written.is_empty() {
+            written.push(path.to_string());
+            return Ok(());
+        }
+        Err("no room".into())
+    };
+    let error = run_batch(items, &options, &destination, &mut write, &|_| false, true, &mut |_, _| true).unwrap_err();
+    assert!(error.contains("no room") && written.iter().all(|p| error.contains(p)), "{error} {written:?}");
+}
