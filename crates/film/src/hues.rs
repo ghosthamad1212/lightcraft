@@ -137,6 +137,10 @@ pub const PER_FRAME: HueMap = HueMap {
     lightness: [0.0, -2.0, -3.5, -3.5, -1.0],
 };
 
+/// The per-frame tone's rendering when its colour comes from the paper print ([`PRINT`]'s colour),
+/// keeping the lightness of [`PER_FRAME`].
+pub const PER_FRAME_PRINT_COLOUR: HueMap = HueMap { lightness: PER_FRAME.lightness, ..PRINT };
+
 /// How light (the mean of the largest and smallest display channel) a colour of the print is when
 /// it starts to be taken to white.
 const LAMP_KNEE: f32 = 0.89;
