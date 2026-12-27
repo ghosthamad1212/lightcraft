@@ -36,7 +36,7 @@ const ASPECT_PRESETS: [(&str, &str); 10] = [
 /// What the aspect button says for the stored lock (`aspect` = width × 100, height × 100):
 /// a preset's name when the ratio matches one in either orientation, "Original" for the photo's own
 /// shape, otherwise the ratio as `1.37 : 1`.
-pub(super) fn aspect_label(aspect: Option<(u32, u32)>, original: Option<f64>) -> String {
+pub(crate) fn aspect_label(aspect: Option<(u32, u32)>, original: Option<f64>) -> String {
     let Some((w, h)) = aspect else { return "Free".into() };
     if w == 0 || h == 0 {
         return "Free".into();

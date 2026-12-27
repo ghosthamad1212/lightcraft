@@ -118,3 +118,42 @@ fn film_export_opens_short_at_full_size_and_shows_folded_settings_in_use() {
     h.settle(SETTLE);
     assert!(shown(&h, "check:exportWatermark"), "a setting in use is shown");
 }
+
+/// Film-only menus leave out the digital-editing families, the Map submenu (built apart from the
+/// other entries) included.
+#[test]
+fn film_menus_have_no_map_or_edit_sections() {
+    let app = LightcraftApp::new(lightcraft_engine::Session::with_demo(), Services { png: None, ..Default::default() });
+    let mut h = Headless::new(app, [1400.0, 1000.0], 1.0);
+    for on in [false, true] {
+        run(&mut h, "view.filmOnly", json!({"on": on}));
+        let tree = h.request("ui.menu.tree", json!({}), T).to_string();
+        for gone in ["map.settings", "section.light", "view.maskPins"] {
+            assert_eq!(tree.contains(gone), !on, "{gone}, film only: {on}");
+        }
+    }
+}
+
+/// The Crop tab names the ratio as the crop tool does (never its stored numbers), and says when a
+/// turn goes to more than one frame.
+#[test]
+fn the_film_crop_tab_names_the_ratio_and_the_frames_a_turn_takes() {
+    let app = LightcraftApp::new(lightcraft_engine::Session::with_demo(), Services { png: None, ..Default::default() });
+    let mut h = Headless::new(app, [1400.0, 1000.0], 1.0);
+    run(&mut h, "view.filmOnly", json!({"on": true}));
+    let ids: Vec<u64> = h.app.session.visible().iter().take(3).map(|i| i.0).collect();
+    run(&mut h, "library.select", json!({"ids": ids}));
+    let r = h.request("ui.menu.invoke", json!({"command": "photo.convertNegative"}), T);
+    assert_eq!(r["ok"], true, "{r}");
+    h.settle(SETTLE);
+    click(&mut h, "button:negativeTab-crop");
+    let says = |h: &Headless, text: &str| h.painted_text().iter().any(|t| t == text);
+    assert!(says(&h, "Original"), "an untouched crop: {:?}", h.painted_text());
+    assert!(says(&h, "Rotate All 3"));
+    run(&mut h, "crop.aspect", json!({"aspect": "original"}));
+    h.settle(SETTLE);
+    assert!(says(&h, "Original"), "{:?}", h.painted_text());
+    run(&mut h, "library.select", json!({"ids": [ids[0]]}));
+    h.settle(SETTLE);
+    assert!(says(&h, "Rotate"));
+}

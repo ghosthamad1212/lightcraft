@@ -36,6 +36,7 @@ const HIDDEN: &[&str] = &[
     "photo.removeGps",
     "photo.readFocusPoints",
     "view.people",
+    "view.soloSections",
     "view.visualizeHdr",
     "view.visualizeSpots",
     "view.softProof",
@@ -43,8 +44,9 @@ const HIDDEN: &[&str] = &[
     "view.slideshowOptions",
 ];
 
-/// Menu command families film-only mode leaves out: local brushes and gradients, maps, places.
-const HIDDEN_PREFIXES: &[&str] = &["tool.", "brush.", "map.", "metadata."];
+/// Menu command families film-only mode leaves out: local brushes and gradients, their mask
+/// overlays, the Edit panel's sections, maps, places.
+const HIDDEN_PREFIXES: &[&str] = &["tool.", "brush.", "map.", "metadata.", "section.", "view.mask"];
 
 /// Whether film-only mode leaves the menu command `id` out.
 pub fn hides_command(id: &str) -> bool {
@@ -83,7 +85,17 @@ mod tests {
         ] {
             assert!(!hides_command(keep), "{keep} is part of the film workflow");
         }
-        for go in ["panel.edit", "panel.masking", "tool.brush", "tool.radial", "brush.larger", "map.zoomIn", "develop.auto"] {
+        for go in [
+            "panel.edit",
+            "panel.masking",
+            "tool.brush",
+            "tool.radial",
+            "brush.larger",
+            "map.zoomIn",
+            "develop.auto",
+            "section.light",
+            "view.maskPins",
+        ] {
             assert!(hides_command(go), "{go} is digital editing");
         }
         assert_eq!(panel_for(RightPanel::Masking), RightPanel::Negative);

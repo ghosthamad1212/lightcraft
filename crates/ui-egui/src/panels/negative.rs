@@ -706,7 +706,7 @@ fn negative_thumb(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId, d: &l
 
 /// Crop ratios offered, by `crop.aspect`'s names.
 const ASPECTS: [(&str, &str); 8] = [
-    ("original", "As Shot"),
+    ("original", "Original"),
     ("free", "Free"),
     ("2x3", "2 × 3"),
     ("4x5", "4 × 5"),
@@ -718,7 +718,7 @@ const ASPECTS: [(&str, &str); 8] = [
 
 /// The Crop tab: straighten automatically, the ratio, quarter turns and the straighten angle;
 /// the crop box itself is edited on the photo in Crop & Rotate.
-fn crop_section(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &lightcraft_develop::DevelopSettings) {
+fn crop_section(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId, d: &lightcraft_develop::DevelopSettings, frames: usize) {
     let run = |app: &mut LightcraftApp, ui: &egui::Ui, c: &str, p: Value| {
         if let Err(e) = app.run(c, p) {
             app.toast(ui.ctx(), e);
@@ -730,17 +730,13 @@ fn crop_section(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &lightcraft_devel
             run(app, ui, "crop.autoStraighten", json!({}));
         }
     });
-    let shown = match d.crop.aspect {
-        None => crate::i18n::tr("Free").to_string(),
-        Some((w, h)) => ASPECTS
-            .iter()
-            .find(|(k, _)| {
-                k.split_once('x')
-                    .and_then(|(a, b)| Some((a.parse::<u32>().ok()?, b.parse::<u32>().ok()?)))
-                    .is_some_and(|(a, b)| a * h == b * w || a * w == b * h)
-            })
-            .map_or_else(|| format!("{w} × {h}"), |(_, l)| crate::i18n::tr(l).to_string()),
-    };
+    // named as the crop tool names it, an untouched crop included
+    let original = app.session.catalog.photo(id).map(|p| {
+        let (w, h) = (p.width.max(1) as f64, p.height.max(1) as f64);
+        if d.orientation.swaps_axes() { h / w } else { w / h }
+    });
+    let label = crate::panels::right::aspect_label(app.crop_tool_aspect(), original);
+    let shown = crate::i18n::tr(&label).to_string();
     let r = flat_dropdown(ui, "negative-aspect", "Aspect", &shown);
     egui::Popup::menu(&r).show(|ui| {
         for (value, name) in ASPECTS {
@@ -749,7 +745,12 @@ fn crop_section(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &lightcraft_devel
             }
         }
     });
-    labelled_row(ui, "Rotate", 28.0, |ui| {
+    // a turn goes to every selected frame (the whole roll, right after its import), so say how many
+    let rotate = match frames {
+        0 | 1 => crate::i18n::tr("Rotate").to_string(),
+        n => crate::i18n::tr("Rotate All {n}").replace("{n}", &n.to_string()),
+    };
+    labelled_row(ui, &rotate, 28.0, |ui| {
         let w = (ui.available_width() - ui.spacing().item_spacing.x) / 2.0;
         if flat_button(ui, "negative-rotateLeft", "Left", w, false, true) {
             run(app, ui, "photo.rotateLeft", json!({}));
@@ -830,7 +831,7 @@ pub fn show(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) {
         ui.ctx().data_mut(|m| m.insert_temp(crop_tab_key(), i == 1));
     }
     if crop_tab {
-        crop_section(app, ui, &d);
+        crop_section(app, ui, id, &d, roll.len());
         return;
     }
     ui.add_space(10.0);

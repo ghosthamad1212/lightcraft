@@ -1107,7 +1107,8 @@ fn submenu_items(app: &LightcraftApp, entries: &[MenuEntry], used: &mut [bool], 
         children.push(MenuNode::Separator);
         children.extend(dialogs);
     }
-    if title == "Window" && name == "Map" {
+    // (built beside the menu entries, so film-only mode's filter on those does not reach it)
+    if title == "Window" && name == "Map" && !app.ui.settings.film_only {
         children.push(MenuNode::Separator);
         children.extend(map_menu(app));
     }
