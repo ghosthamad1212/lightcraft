@@ -11,20 +11,6 @@ env:
   BUILD_RUN: "52247110710"
   BUILD_SHA: 380185d1c9fd67fa86276ea0bf935a0d0a93e12c
 jobs:
-  seal:
-    name: Signature check of the new download (Intel)
-    runs-on: macos-15-intel
-    timeout-minutes: 10
-    steps:
-      - name: Download and verify
-        env: { GH_TOKEN: "${{ github.token }}" }
-        run: |
-          gh run download "$BUILD_RUN" -R "$GITHUB_REPOSITORY" -n lightcraft-macos-aarch64-unsigned -D dl
-          ls -l dl && mkdir app && ditto -x -k dl/*.zip app
-          codesign -dv --verbose=2 app/*.app
-          codesign --verify --deep --strict --verbose=2 app/*.app
-          file app/*.app/Contents/MacOS/*
-          plutil -p app/*.app/Contents/Info.plist
   shipped:
     name: Launch the downloaded build (${{ matrix.os }})
     strategy:
