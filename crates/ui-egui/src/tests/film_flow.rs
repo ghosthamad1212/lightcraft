@@ -96,6 +96,7 @@ fn unticking_convert_imports_the_scans_as_they_are_and_is_remembered() {
     click(&mut h, "check:importConvert");
     import(&mut h);
     assert_eq!(converted(&h), (0, 3));
+    assert_eq!(h.app.session.selection.ids.len(), 3, "the roll is selected, to convert later in one click");
     assert!(!h.app.ui.settings.convert_on_import, "the next review opens unticked");
     let _ = std::fs::remove_dir_all(&dir);
 }

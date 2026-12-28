@@ -38,6 +38,8 @@ pub struct ImportTask {
     pub warnings: Vec<ImportWarning>,
     undo0: usize,
     first: Option<u64>,
+    /// Every photo this import added, in order.
+    added: Vec<u64>,
     /// Reading a folder for the Local view: the photos stay out of the library, and nothing is
     /// selected or announced as added.
     pub(super) browse: bool,
@@ -399,6 +401,7 @@ fn commit_batch(app: &mut LightcraftApp, task: &mut ImportTask, prepared: lightc
             if let (Some(a), Some(run)) = (v["album"].as_u64(), task.run.as_mut()) {
                 run.album = Some(a);
             }
+            task.added.extend(v["imported"].as_array().into_iter().flatten().filter_map(Value::as_u64));
             if let Some(convert) = &mut task.convert {
                 convert.ids.extend(v["imported"].as_array().into_iter().flatten().filter_map(Value::as_u64));
             }
@@ -496,8 +499,9 @@ fn undo_label(task: &ImportTask) -> String {
     }
 }
 
-/// The import is done (or cancelled): one undo step, show and select the first photo (unless the
-/// user chose another meanwhile), say what happened.
+/// The import is done (or cancelled): one undo step, show and select the first photo (in the film
+/// converter, with the rest of the import; unless the user chose another meanwhile), say what
+/// happened.
 fn finish(app: &mut LightcraftApp, ctx: &egui::Context, mut task: ImportTask) {
     let steps = app.session.undo.len().saturating_sub(task.undo0);
     app.session.merge_undo(steps, &undo_label(&task));
@@ -511,7 +515,9 @@ fn finish(app: &mut LightcraftApp, ctx: &egui::Context, mut task: ImportTask) {
         if !app.session.visible().contains(&lightcraft_catalog::PhotoId(f)) {
             let _ = app.run("library.source", json!({"kind": "all"}));
         }
-        let _ = app.run("library.select", json!({"ids": [f]}));
+        // the film converter works on rolls: the whole import stays selected, converted now or later
+        let ids = if app.ui.settings.film_only && task.added.contains(&f) { task.added.clone() } else { vec![f] };
+        let _ = app.run("library.select", json!({"ids": ids, "active": f}));
     }
     if let Some(convert) = task.convert.as_mut() {
         // a scan whose sidecar already converts it keeps that conversion
