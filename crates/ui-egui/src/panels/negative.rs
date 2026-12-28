@@ -802,12 +802,20 @@ fn action_bar(app: &mut LightcraftApp, ui: &mut egui::Ui, n: &lightcraft_develop
             {
                 app.toast(ui.ctx(), e);
             }
-            // Sync copies every setting as it is, the picked film base and gray point included
-            if several
-                && button(ui, "negative-syncRoll", "Sync", "Give the other selected frames this frame's settings", true)
-                && let Err(e) = app.run("develop.sync", json!({}))
-            {
-                app.toast(ui.ctx(), e);
+            // Sync copies every setting as it is, the picked film base and gray point included: so not
+            // from a frame showing its negative onto converted ones, which would all turn back unseen
+            let can_sync = n.enabled || !roll.iter().any(|x| app.session.develop_of(*x).is_some_and(|d| d.negative.enabled));
+            if several && button(ui, "negative-syncRoll", "Sync", "Give the other selected frames this frame's settings", can_sync) {
+                match app.run("develop.sync", json!({})) {
+                    // the other frames are not on screen: say that they changed
+                    Ok(r) => {
+                        if let Some(n) = r["changed"].as_u64().filter(|n| *n > 0) {
+                            let text = crate::i18n::tr_format!("Synced settings to {n} frame{}", crate::i18n::plural_s(n as usize), n = n);
+                            app.toast(ui.ctx(), text);
+                        }
+                    }
+                    Err(e) => app.toast(ui.ctx(), e),
+                }
             }
             // Match Frames: each frame's converted brightness and colour to this one's (a camera-scanned roll
             // has the same exposure details on every frame, so matching those would change nothing)

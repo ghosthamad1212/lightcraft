@@ -86,6 +86,9 @@ pub(crate) fn command(app: &mut LightcraftApp, command: &'static str, params: &V
             if left > 0 {
                 let text = "{n} frames could not be matched: too different from this one, or nothing to measure";
                 app.toast(ctx, crate::i18n::tr(text).replace("{n}", &left.to_string()));
+            } else if let Some(n) = r["changed"].as_u64().filter(|n| *n > 0) {
+                // the matched frames are not on screen: say that it happened
+                app.toast(ctx, crate::i18n::tr_format!("Matched {n} frame{} to this one", crate::i18n::plural_s(n as usize), n = n));
             }
         }
         Some(Err(e)) => app.toast(ctx, e),

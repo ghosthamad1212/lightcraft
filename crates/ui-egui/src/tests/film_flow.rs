@@ -184,3 +184,30 @@ fn arrows_keep_the_roll_selected_and_export_says_what_is_not_converted() {
     let text = h.painted_text().join(" ");
     assert!(text.contains("2 of 3 frames"), "{text}");
 }
+
+/// Match and Sync change frames that are not on screen, so each says so; and Sync from a frame
+/// showing its negative does not turn the converted frames back.
+#[test]
+fn match_and_sync_say_what_they_did_and_sync_keeps_the_roll_converted() {
+    let app = LightcraftApp::new(lightcraft_engine::Session::with_demo(), Services { png: None, ..Default::default() });
+    let mut h = Headless::new(app, [1400.0, 1000.0], 1.0);
+    run(&mut h, "view.filmOnly", json!({"on": true}));
+    let ids: Vec<u64> = h.app.session.visible().iter().take(3).map(|i| i.0).collect();
+    run(&mut h, "library.select", json!({"ids": ids}));
+    let r = h.request("ui.menu.invoke", json!({"command": "photo.convertNegative"}), T);
+    assert_eq!(r["ok"], true, "{r}");
+    h.settle(SETTLE);
+    run(&mut h, "develop.negativeRoll", json!({}));
+    h.settle(SETTLE);
+    let on = |h: &Headless| ids.iter().filter(|id| h.app.session.develop_of(lightcraft_catalog::PhotoId(**id)).unwrap().negative.enabled).count();
+    let toast = |h: &Headless| h.app.ui.toast.as_ref().map(|t| t.0.clone()).unwrap_or_default();
+    assert_eq!(on(&h), 3);
+    click(&mut h, "button:negative-match");
+    assert!(h.step_until(SETTLE, |h| toast(h).to_lowercase().contains("match")), "{:?}", h.app.ui.toast);
+    click(&mut h, "button:negative-syncRoll");
+    assert!(toast(&h).contains("Synced"), "{:?}", h.app.ui.toast);
+    click(&mut h, "button:negative-revert");
+    assert_eq!(on(&h), 2, "only the frame on screen shows its negative");
+    click(&mut h, "button:negative-syncRoll");
+    assert_eq!(on(&h), 2, "Sync is off from a frame showing its negative");
+}
