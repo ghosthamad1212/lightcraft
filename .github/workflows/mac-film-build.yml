@@ -49,6 +49,23 @@ jobs:
           CARGO_TARGET_DIR: ${{ runner.temp }}/targets
           DIST: ${{ runner.temp }}/dist
         run: bash packaging/macos/nightly.sh --arch aarch64
+      # nightly.sh leaves the bundle unsealed (the signing step upstream does that). Downloaded like that,
+      # macOS says the app "is damaged and can't be opened"; an ad-hoc seal gets the ordinary
+      # "not opened" notice instead, which System Settings > Privacy & Security can override.
+      - name: Seal the bundle with an ad-hoc signature
+        if: ${{ !contains(inputs.runner, 'intel') }}
+        run: |
+          set -euo pipefail
+          zip="$(echo "$RUNNER_TEMP"/dist/*.zip)"
+          work="$(mktemp -d)"
+          ditto -x -k "$zip" "$work"
+          app="$(echo "$work"/*.app)"
+          codesign --force --sign - "$app"
+          rm "$zip"
+          ditto -c -k --norsrc --noextattr --noacl --keepParent "$app" "$zip"
+          check="$(mktemp -d)"
+          ditto -x -k "$zip" "$check"
+          codesign --verify --deep --strict --verbose=2 "$check"/*.app
       - name: Build the app bundle (cross-compiled on an Intel runner)
         if: ${{ contains(inputs.runner, 'intel') }}
         env:

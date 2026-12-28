@@ -775,8 +775,23 @@ fn action_bar(app: &mut LightcraftApp, ui: &mut egui::Ui, n: &lightcraft_develop
         ui.horizontal(|ui| {
             let gap = ui.spacing().item_spacing.x;
             let count = if several { 5.0 } else { 3.0 };
-            let w = ((ui.available_width() - gap * (count - 1.0)) / count).max(24.0);
-            let button = |ui: &mut egui::Ui, id: &str, label: &str, tip: &str, enabled: bool| flat_button_tip(ui, id, label, w, false, enabled, tip);
+            // each cell as wide as its word plus an even share of what is left, so the longest
+            // ("Match") is not cut off in a narrow panel; equal cells when the words cannot all fit
+            let labels: &[&str] = if several { &["Copy", "Paste", "Sync", "Match", "Reset"] } else { &["Copy", "Paste", "Reset"] };
+            let font = Tokens::get(ui.ctx()).semibold(10.5);
+            let natural = |label: &str| {
+                let caps = crate::i18n::tr(label).to_uppercase();
+                let text = ui.painter().layout_no_wrap(caps.clone(), font.clone(), Color32::WHITE).size().x;
+                text + caps.chars().count() as f32 * 0.6 + 5.0
+            };
+            let room = ui.available_width() - gap * (count - 1.0);
+            let slack = room - labels.iter().map(|l| natural(l)).sum::<f32>();
+            let widths: Vec<(&str, f32)> =
+                labels.iter().map(|&l| (l, if slack >= 0.0 { natural(l) + slack / count } else { room / count }.max(24.0))).collect();
+            let button = |ui: &mut egui::Ui, id: &str, label: &str, tip: &str, enabled: bool| {
+                let w = widths.iter().find(|(l, _)| *l == label).map_or(24.0, |(_, w)| *w);
+                flat_button_tip(ui, id, label, w, false, enabled, tip)
+            };
             if button(ui, "negative-copy", "Copy", "Copy this photo's edit settings", true)
                 && let Err(e) = app.run("develop.copy", json!({}))
             {
