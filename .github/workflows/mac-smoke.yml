@@ -1,0 +1,95 @@
+# Throwaway: launches the Mac build on a hosted runner and screenshots it.
+name: Mac smoke (fork)
+on:
+  push:
+    branches: [ci/mac-smoke]
+permissions:
+  contents: read
+  actions: read
+env:
+  BUILD_RUN: "52189487455"
+  BUILD_SHA: 9f96d935905561e7b299762fa5d9a3204b2429a8
+jobs:
+  shipped:
+    name: Launch the downloaded build
+    runs-on: macos-26
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false }
+      - name: Download and inspect
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          mkdir -p shots dl app
+          gh run download "$BUILD_RUN" -R "$GITHUB_REPOSITORY" -n lightcraft-macos-aarch64-unsigned -D dl
+          ditto -x -k dl/*.zip app
+          ls -la dl app app/*.app/Contents app/*.app/Contents/*
+          A="$(echo "$PWD"/app/*.app)"
+          echo "APP=$A" >>"$GITHUB_ENV"
+          file "$A/Contents/MacOS/LightCraft"
+          echo '--- codesign'; codesign -dv --verbose=2 "$A" 2>&1 || true
+          echo '--- verify'; codesign --verify --deep --strict --verbose=2 "$A" 2>&1 || true
+          echo '--- spctl'; spctl --assess --type execute -vv "$A" 2>&1 || true
+      - name: Make a test roll
+        run: python3 .smoke/roll.py "$HOME/TestRoll"
+      - name: Launch with the roll
+        run: |
+          open -n "$APP" --args "$HOME/TestRoll"
+          sleep 30
+          screencapture -x shots/a1-launched.png
+          pgrep -fl LightCraft || echo 'NOT RUNNING'
+          osascript -e 'tell application "System Events" to get {name, position, size} of windows of (first process whose name contains "LightCraft")' || true
+      - name: Press Return (confirm whatever the launch opened)
+        run: |
+          osascript -e 'tell application "System Events" to key code 36' || true
+          sleep 30
+          screencapture -x shots/a2-after-return.png
+          pgrep -fl LightCraft || echo 'NOT RUNNING'
+          pkill -x LightCraft || true
+      - name: As a browser download (quarantined)
+        run: |
+          mkdir q && ditto -x -k dl/*.zip q
+          Q="$(echo "$PWD"/q/*.app)"
+          xattr -w com.apple.quarantine "0083;$(printf %x "$(date +%s)");Safari;" "$Q"
+          spctl --assess --type execute -vv "$Q" 2>&1 || true
+          open -n "$Q" || true
+          sleep 20
+          screencapture -x shots/a3-quarantined.png
+          pgrep -fl LightCraft || echo 'NOT RUNNING'
+      - name: Collect crash reports and logs
+        if: always()
+        run: |
+          cp ~/Library/Logs/DiagnosticReports/*ightCraft* shots/ 2>/dev/null || true
+          find ~/Library -name 'lightcraft*.log' -exec sh -c 'echo "=== $1"; cat "$1"' _ {} \; | tee shots/app.log
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: shots-shipped, path: shots }
+  driven:
+    name: Same commit, driven through every film screen
+    runs-on: macos-26
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false, path: tools }
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false, path: src, ref: "${{ env.BUILD_SHA }}" }
+      - name: Build (Stable channel, which has the control server)
+        working-directory: src
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+          cargo build --release --locked -p lightcraft --features heif
+      - name: Drive
+        run: |
+          mkdir -p shots exports
+          python3 tools/.smoke/roll.py "$HOME/TestRoll"
+          LIGHTCRAFT_NO_PREFS=1 src/target/release/lightcraft --library "$RUNNER_TEMP/lib" --no-demo --no-update-check --control 7980 >shots/stdout.log 2>&1 &
+          APP=$!
+          for _ in $(seq 60); do nc -z 127.0.0.1 7980 && break; sleep 1; done
+          python3 tools/.smoke/drive.py "$HOME/TestRoll" "$PWD/shots" "$PWD/exports" || echo DRIVE FAILED
+          sleep 5; kill -0 $APP 2>/dev/null && { echo 'still running after quit'; kill $APP; } || true
+          cat shots/stdout.log
+          ls -laR exports "$HOME/TestRoll" "$HOME/Pictures" | tee shots/files.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: shots-driven, path: shots }
