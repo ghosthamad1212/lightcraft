@@ -3,6 +3,7 @@ name: Mac smoke (fork)
 on:
   push:
     branches: [ci/mac-smoke]
+concurrency: { group: mac-smoke, cancel-in-progress: true }
 permissions:
   contents: read
   actions: read
@@ -51,17 +52,19 @@ jobs:
           pgrep -fl LightCraft || echo 'NOT RUNNING'
           pkill -x LightCraft || true
       - name: As a browser download (quarantined)
+        timeout-minutes: 3
         run: |
           mkdir q && ditto -x -k dl/*.zip q
           Q="$(echo "$PWD"/q/*.app)"
           xattr -w com.apple.quarantine "0083;$(printf %x "$(date +%s)");Safari;" "$Q"
           spctl --assess --type execute -vv "$Q" 2>&1 || true
-          open -n "$Q" || true
+          open -n "$Q" & 
           sleep 20
           screencapture -x shots/a3-quarantined.png
           pgrep -fl LightCraft || echo 'NOT RUNNING'
       - name: Collect crash reports and logs
         if: always()
+        timeout-minutes: 5
         run: |
           cp ~/Library/Logs/DiagnosticReports/*ightCraft* shots/ 2>/dev/null || true
           find ~/Library -name 'lightcraft*.log' -exec sh -c 'echo "=== $1"; cat "$1"' _ {} \; | tee shots/app.log
