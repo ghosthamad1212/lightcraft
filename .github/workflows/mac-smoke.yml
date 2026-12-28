@@ -11,8 +11,12 @@ env:
   BUILD_SHA: 9f96d935905561e7b299762fa5d9a3204b2429a8
 jobs:
   shipped:
-    name: Launch the downloaded build
-    runs-on: macos-26
+    name: Launch the downloaded build (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-26, macos-15]
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
@@ -63,10 +67,10 @@ jobs:
           find ~/Library -name 'lightcraft*.log' -exec sh -c 'echo "=== $1"; cat "$1"' _ {} \; | tee shots/app.log
       - uses: actions/upload-artifact@v4
         if: always()
-        with: { name: shots-shipped, path: shots }
+        with: { name: 'shots-shipped-${{ matrix.os }}', path: shots }
   driven:
     name: Same commit, driven through every film screen
-    runs-on: macos-26
+    runs-on: macos-15
     timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
