@@ -247,3 +247,30 @@ fn a_picked_film_border_covers_the_selected_frames_and_leaves_their_sliders() {
     run(&mut h, "edit.undo", json!({}));
     assert_eq!(picked(&h), 3);
 }
+
+/// A roll is one film: picking it goes to every selected frame, leaves their sliders, and is one
+/// undo step.
+#[test]
+fn a_picked_film_covers_the_selected_frames() {
+    let app = LightcraftApp::new(lightcraft_engine::Session::with_demo(), Services { png: None, ..Default::default() });
+    let mut h = Headless::new(app, [1400.0, 1000.0], 1.0);
+    run(&mut h, "view.filmOnly", json!({"on": true}));
+    let ids: Vec<u64> = h.app.session.visible().iter().take(3).map(|i| i.0).collect();
+    run(&mut h, "library.select", json!({"ids": ids}));
+    let r = h.request("ui.menu.invoke", json!({"command": "photo.convertNegative"}), T);
+    assert_eq!(r["ok"], true, "{r}");
+    h.settle(SETTLE);
+    run(&mut h, "develop.negativeRoll", json!({}));
+    h.settle(SETTLE);
+    let films = |h: &Headless| -> Vec<String> {
+        ids.iter().map(|id| h.app.session.develop_of(lightcraft_catalog::PhotoId(*id)).unwrap().negative.preset.clone()).collect()
+    };
+    let was = films(&h);
+    let before = h.app.session.undo.len();
+    click(&mut h, "button:negative-preset");
+    click(&mut h, "negative-preset:Portra 400");
+    assert_eq!(films(&h), ["Portra 400"; 3]);
+    assert_eq!(h.app.session.undo.len(), before + 1, "one undo step");
+    run(&mut h, "edit.undo", json!({}));
+    assert_eq!(films(&h), was);
+}

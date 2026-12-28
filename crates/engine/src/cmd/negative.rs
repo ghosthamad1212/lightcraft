@@ -638,7 +638,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Convert Negative",
             [],
             None,
-            "{on?: bool (default true; false changes the other choices and leaves the conversion off), measure?: bool (measure the scan again, also while off), clearBase?: bool, ids?: photo ids whose picked film base clearBase clears too (nothing else of theirs changes), clearGray?: bool (both gray points), advanced?: bool, preset?: film preset name, tone?, look?: names (\"\" = the preset's; tone `per_frame` takes levels, balance and curve from each frame alone, and brightness too unless converted as a roll), paper?: glossy|lustre (the paper the `paper` tone prints on: lustre has softer blacks; \"\" = glossy), wb?: name (\"\" = As Shot: presets set none), presat?: 1..5 (null = the preset's), autoBalance?: neutral|warm|cool|average|blend|grey_line|off (grey_line fits a straight grey line in density over the frame, or the roll, and measures again), border?: 0..45 (% of each edge the measurement leaves out, default 15), whiteClip?, blackClip?: 0..5 (% of samples clipped, default 0.3 and 1), clipMethod?: channel|shared (shared keeps the colour balance), baseFromBorder?: bool (take the film base from unexposed film in the border strip when there is some; default true), exposure?: -5..5 (stops: the Exposure slider; on a roll, how light every frame prints), saturation?: -50..50 (the Saturation slider; on a roll, how colourful every frame prints), contrast?, temp?, tint?: -50..50 (the Contrast, Temp and Tint sliders; on a roll, every frame's), stock?: a film stock's name or id (negative.stocks: its saved Exposure, Contrast, Saturation, Temp and Tint and its red, green and blue curves; a slider given in the same call wins; unknown: an error)} — the photo is a film negative, converted to a positive; switching it on measures the scan, and so does changing what the measurement reads (border, clips, clip method) → the conversion; `measuredBase` says where the film base came from (border or image); a scan's first conversion lowers the sharpening and colour noise reduction a raw file starts with so the film's grain shows, saying so in `sharpening`",
+            "{on?: bool (default true; false changes the other choices and leaves the conversion off), measure?: bool (measure the scan again, also while off), clearBase?: bool, ids?: photo ids that `preset` and clearBase cover too (nothing else of theirs changes), clearGray?: bool (both gray points), advanced?: bool, preset?: film preset name, tone?, look?: names (\"\" = the preset's; tone `per_frame` takes levels, balance and curve from each frame alone, and brightness too unless converted as a roll), paper?: glossy|lustre (the paper the `paper` tone prints on: lustre has softer blacks; \"\" = glossy), wb?: name (\"\" = As Shot: presets set none), presat?: 1..5 (null = the preset's), autoBalance?: neutral|warm|cool|average|blend|grey_line|off (grey_line fits a straight grey line in density over the frame, or the roll, and measures again), border?: 0..45 (% of each edge the measurement leaves out, default 15), whiteClip?, blackClip?: 0..5 (% of samples clipped, default 0.3 and 1), clipMethod?: channel|shared (shared keeps the colour balance), baseFromBorder?: bool (take the film base from unexposed film in the border strip when there is some; default true), exposure?: -5..5 (stops: the Exposure slider; on a roll, how light every frame prints), saturation?: -50..50 (the Saturation slider; on a roll, how colourful every frame prints), contrast?, temp?, tint?: -50..50 (the Contrast, Temp and Tint sliders; on a roll, every frame's), stock?: a film stock's name or id (negative.stocks: its saved Exposure, Contrast, Saturation, Temp and Tint and its red, green and blue curves; a slider given in the same call wins; unknown: an error)} — the photo is a film negative, converted to a positive; switching it on measures the scan, and so does changing what the measurement reads (border, clips, clip method) → the conversion; `measuredBase` says where the film base came from (border or image); a scan's first conversion lowers the sharpening and colour noise reduction a raw file starts with so the film's grain shows, saying so in `sharpening`",
             has_active,
             |s, p| {
                 let c = "develop.negative";
@@ -662,13 +662,20 @@ pub fn specs() -> Vec<CommandSpec> {
                 };
                 // (picking the film border measures too, so a measurement alone is not a conversion)
                 let first = on && !current.enabled;
-                let others: Vec<Op> = if clear_base {
+                // a roll is one film, with one border: the other frames named take both
+                let others: Vec<Op> = if clear_base || choices.preset.is_some() {
                     other_frames(s, p, id)?
                         .into_iter()
                         .filter_map(|x| {
                             let mut d = (*s.develop_of(x)?).clone();
-                            d.negative.base.take()?;
-                            s.develop_op(x, d, "Convert Negative")
+                            let mut changed = clear_base && d.negative.base.take().is_some();
+                            if let Some(name) = choices.preset
+                                && d.negative.preset != name
+                            {
+                                d.negative.preset = name.to_string();
+                                changed = true;
+                            }
+                            changed.then(|| s.develop_op(x, d, "Convert Negative")).flatten()
                         })
                         .collect()
                 } else {

@@ -122,6 +122,10 @@ fn converted_text(r: &Value) -> String {
         return crate::i18n::tr(w).to_string();
     }
     let n = r["changed"].as_u64().unwrap_or(0);
+    // Measure Each Frame runs the same job: it must not claim the frames were measured together
+    if r["process"] == "frame" {
+        return crate::i18n::tr("Converted {n} frames, each measured on its own").replace("{n}", &n.to_string());
+    }
     let from_border = r["frames"].as_array().map_or(0, |f| f.iter().filter(|f| f["measuredBase"] == "border").count());
     if from_border > 0 {
         crate::i18n::tr("Converted {n} frames as one roll, the film base taken from the border on {b}")
