@@ -1421,11 +1421,19 @@ fn general_interaction(app: &mut LightcraftApp, ui: &mut egui::Ui, resp: &egui::
         {
             // these sample the photo's own pixels too
             let n = map.photo_point(q);
-            match app.run("develop.negativePick", json!({"x": n.x, "y": n.y, "target": target})) {
+            let mut pick = json!({"x": n.x, "y": n.y, "target": target});
+            if target == "base" {
+                // the border is the roll's: the other selected frames take it too
+                pick["ids"] = json!(app.session.selected().iter().map(|p| p.0).collect::<Vec<_>>());
+            }
+            match app.run("develop.negativePick", pick) {
                 // a click that missed the film edge: said where it was made
                 Ok(r) if target == "base" => {
                     if let Some(w) = r["baseWarning"].as_str() {
                         app.toast_for(ui.ctx(), crate::i18n::tr(w), 8.0);
+                    } else if let Some(n) = r["frames"].as_u64().filter(|n| *n > 1) {
+                        let text = crate::i18n::tr_format!("Film border set on {n} frame{}", crate::i18n::plural_s(n as usize), n = n);
+                        app.toast(ui.ctx(), text);
                     }
                 }
                 Ok(_) => {}

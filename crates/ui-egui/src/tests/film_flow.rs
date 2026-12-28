@@ -211,3 +211,39 @@ fn match_and_sync_say_what_they_did_and_sync_keeps_the_roll_converted() {
     click(&mut h, "button:negative-syncRoll");
     assert_eq!(on(&h), 2, "Sync is off from a frame showing its negative");
 }
+
+/// A film border picked on the photo goes to every selected frame, leaves their sliders, and is
+/// cleared from all of them again; each in one undo step.
+#[test]
+fn a_picked_film_border_covers_the_selected_frames_and_leaves_their_sliders() {
+    let app = LightcraftApp::new(lightcraft_engine::Session::with_demo(), Services { png: None, ..Default::default() });
+    let mut h = Headless::new(app, [1400.0, 1000.0], 1.0);
+    run(&mut h, "view.filmOnly", json!({"on": true}));
+    let ids: Vec<u64> = h.app.session.visible().iter().take(3).map(|i| i.0).collect();
+    run(&mut h, "library.select", json!({"ids": ids}));
+    let r = h.request("ui.menu.invoke", json!({"command": "photo.convertNegative"}), T);
+    assert_eq!(r["ok"], true, "{r}");
+    h.settle(SETTLE);
+    run(&mut h, "develop.negativeRoll", json!({}));
+    run(&mut h, "library.select", json!({"ids": [ids[1]]}));
+    run(&mut h, "develop.set", json!({"control": "negative.exposure", "value": 0.5}));
+    run(&mut h, "library.select", json!({"ids": ids, "active": ids[0]}));
+    h.settle(SETTLE);
+    let of = |h: &Headless, i: usize| h.app.session.develop_of(lightcraft_catalog::PhotoId(ids[i])).unwrap().negative.clone();
+    let picked = |h: &Headless| (0..3).filter(|i| of(h, *i).base.is_some()).count();
+    let before = h.app.session.undo.len();
+
+    click(&mut h, "icon:negBase");
+    let at = h.app.image_rect.expect("the photo is on screen").center();
+    let r = h.request("ui.click", json!({"x": at.x, "y": at.y}), T);
+    assert_eq!(r["ok"], true, "{r}");
+    h.settle(SETTLE);
+    assert_eq!(picked(&h), 3);
+    assert_eq!((of(&h, 0).exposure, of(&h, 1).exposure), (0.0, 0.5), "each frame keeps its sliders");
+    assert_eq!(h.app.session.undo.len(), before + 1, "one undo step");
+
+    click(&mut h, "button:negative-clearBase");
+    assert_eq!(picked(&h), 0);
+    run(&mut h, "edit.undo", json!({}));
+    assert_eq!(picked(&h), 3);
+}

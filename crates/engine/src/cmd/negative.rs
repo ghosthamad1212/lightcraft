@@ -390,6 +390,26 @@ fn number(p: &Value, key: &str, lo: f64, hi: f64, c: &str) -> Result<Option<f64>
     }
 }
 
+/// The frames besides the active one that a call's `ids` names, for what is picked or cleared on
+/// the film border: none when the call names none.
+fn other_frames(s: &Session, p: &Value, active: crate::PhotoId) -> Result<Vec<crate::PhotoId>> {
+    if p.get("ids").is_none_or(Value::is_null) {
+        return Ok(Vec::new());
+    }
+    let mut ids = s.targets(p)?;
+    let mut seen = std::collections::HashSet::from([active]);
+    ids.retain(|id| seen.insert(*id));
+    Ok(ids)
+}
+
+/// Commits `d` on the active photo and `others` as one undo step.
+fn commit_frames(s: &mut Session, active: crate::PhotoId, d: DevelopSettings, others: Vec<Op>, label: &str) -> Result<()> {
+    s.end_interaction()?;
+    let mut ops: Vec<Op> = s.develop_op(active, d, label).into_iter().collect();
+    ops.extend(others);
+    s.commit(label, Op::Batch { ops })
+}
+
 /// The group film stocks are saved in: user presets that store only the conversion's print
 /// sliders ([`STOCK_SLIDERS`]) and colour curves ([`stock_curves`]), one per name, for `stock` on Convert Negative and Convert Roll.
 pub const FILM_STOCKS: &str = "Film Stocks";
@@ -618,7 +638,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Convert Negative",
             [],
             None,
-            "{on?: bool (default true; false changes the other choices and leaves the conversion off), measure?: bool (measure the scan again, also while off), clearBase?: bool, clearGray?: bool (both gray points), advanced?: bool, preset?: film preset name, tone?, look?: names (\"\" = the preset's; tone `per_frame` takes levels, balance and curve from each frame alone, and brightness too unless converted as a roll), paper?: glossy|lustre (the paper the `paper` tone prints on: lustre has softer blacks; \"\" = glossy), wb?: name (\"\" = As Shot: presets set none), presat?: 1..5 (null = the preset's), autoBalance?: neutral|warm|cool|average|blend|grey_line|off (grey_line fits a straight grey line in density over the frame, or the roll, and measures again), border?: 0..45 (% of each edge the measurement leaves out, default 15), whiteClip?, blackClip?: 0..5 (% of samples clipped, default 0.3 and 1), clipMethod?: channel|shared (shared keeps the colour balance), baseFromBorder?: bool (take the film base from unexposed film in the border strip when there is some; default true), exposure?: -5..5 (stops: the Exposure slider; on a roll, how light every frame prints), saturation?: -50..50 (the Saturation slider; on a roll, how colourful every frame prints), contrast?, temp?, tint?: -50..50 (the Contrast, Temp and Tint sliders; on a roll, every frame's), stock?: a film stock's name or id (negative.stocks: its saved Exposure, Contrast, Saturation, Temp and Tint and its red, green and blue curves; a slider given in the same call wins; unknown: an error)} — the photo is a film negative, converted to a positive; switching it on measures the scan, and so does changing what the measurement reads (border, clips, clip method) → the conversion; `measuredBase` says where the film base came from (border or image); a scan's first conversion lowers the sharpening and colour noise reduction a raw file starts with so the film's grain shows, saying so in `sharpening`",
+            "{on?: bool (default true; false changes the other choices and leaves the conversion off), measure?: bool (measure the scan again, also while off), clearBase?: bool, ids?: photo ids whose picked film base clearBase clears too (nothing else of theirs changes), clearGray?: bool (both gray points), advanced?: bool, preset?: film preset name, tone?, look?: names (\"\" = the preset's; tone `per_frame` takes levels, balance and curve from each frame alone, and brightness too unless converted as a roll), paper?: glossy|lustre (the paper the `paper` tone prints on: lustre has softer blacks; \"\" = glossy), wb?: name (\"\" = As Shot: presets set none), presat?: 1..5 (null = the preset's), autoBalance?: neutral|warm|cool|average|blend|grey_line|off (grey_line fits a straight grey line in density over the frame, or the roll, and measures again), border?: 0..45 (% of each edge the measurement leaves out, default 15), whiteClip?, blackClip?: 0..5 (% of samples clipped, default 0.3 and 1), clipMethod?: channel|shared (shared keeps the colour balance), baseFromBorder?: bool (take the film base from unexposed film in the border strip when there is some; default true), exposure?: -5..5 (stops: the Exposure slider; on a roll, how light every frame prints), saturation?: -50..50 (the Saturation slider; on a roll, how colourful every frame prints), contrast?, temp?, tint?: -50..50 (the Contrast, Temp and Tint sliders; on a roll, every frame's), stock?: a film stock's name or id (negative.stocks: its saved Exposure, Contrast, Saturation, Temp and Tint and its red, green and blue curves; a slider given in the same call wins; unknown: an error)} — the photo is a film negative, converted to a positive; switching it on measures the scan, and so does changing what the measurement reads (border, clips, clip method) → the conversion; `measuredBase` says where the film base came from (border or image); a scan's first conversion lowers the sharpening and colour noise reduction a raw file starts with so the film's grain shows, saying so in `sharpening`",
             has_active,
             |s, p| {
                 let c = "develop.negative";
@@ -642,8 +662,20 @@ pub fn specs() -> Vec<CommandSpec> {
                 };
                 // (picking the film border measures too, so a measurement alone is not a conversion)
                 let first = on && !current.enabled;
+                let others: Vec<Op> = if clear_base {
+                    other_frames(s, p, id)?
+                        .into_iter()
+                        .filter_map(|x| {
+                            let mut d = (*s.develop_of(x)?).clone();
+                            d.negative.base.take()?;
+                            s.develop_op(x, d, "Convert Negative")
+                        })
+                        .collect()
+                } else {
+                    Vec::new()
+                };
                 let mut out = Value::Null;
-                super::develop::edit(s, c, "Convert Negative", |d: &mut DevelopSettings| {
+                let change = |d: &mut DevelopSettings| {
                     let grain = first && film_detail(d, &next);
                     if on {
                         choices.apply_curves(d, c)?;
@@ -678,7 +710,15 @@ pub fn specs() -> Vec<CommandSpec> {
                         out["sharpening"] = json!("set for film grain");
                     }
                     Ok(())
-                })?;
+                };
+                if others.is_empty() {
+                    super::develop::edit(s, c, "Convert Negative", change)?;
+                } else {
+                    let mut d = (*s.develop_of(id).unwrap_or_default()).clone();
+                    let mut change = change;
+                    change(&mut d)?;
+                    commit_frames(s, id, d, others, "Convert Negative")?;
+                }
                 Ok(out)
             }
         ),
@@ -804,7 +844,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Film Base Selector",
             [],
             None,
-            "{x, y: normalized image point (outside 0..1 is the nearest edge), target?: base|gray|gray2 (default base)} — the colour of the scan there is the film base (the unexposed border: it sets the white the conversion takes, and can be picked before converting, since picking it does not switch the conversion on), a gray point, or a second gray point of a different tone (with both grays, the balance makes a light and a dark neutral grey, solving each channel's slope; a gray pick switches the conversion on); every pick switches to Advanced, where picks apply → the conversion, with `baseFrom`: picked|border|image, and `baseWarning` (text) when the picked film base is denser than the picture's thinnest part, so not clear film: the picture prints too dark until it is picked again or cleared (develop.negative {clearBase: true})",
+            "{x, y: normalized image point (outside 0..1 is the nearest edge), target?: base|gray|gray2 (default base), ids?: photo ids that take a picked film base too (base only: the film and light are the roll's; their sliders and gray points stay; `frames` says how many took it)} — the colour of the scan there is the film base (the unexposed border: it sets the white the conversion takes, and can be picked before converting, since picking it does not switch the conversion on), a gray point, or a second gray point of a different tone (with both grays, the balance makes a light and a dark neutral grey, solving each channel's slope; a gray pick switches the conversion on); every pick switches to Advanced, where picks apply → the conversion, with `baseFrom`: picked|border|image, and `baseWarning` (text) when the picked film base is denser than the picture's thinnest part, so not clear film: the picture prints too dark until it is picked again or cleared (develop.negative {clearBase: true})",
             has_active,
             |s, p| {
                 let c = "develop.negativePick";
@@ -852,8 +892,27 @@ pub fn specs() -> Vec<CommandSpec> {
                 } else {
                     None
                 };
+                // A film border goes to the other frames named, read as each one's scan is.
+                let others: Vec<Op> = if gray {
+                    Vec::new()
+                } else {
+                    other_frames(s, p, id)?
+                        .into_iter()
+                        .filter_map(|x| {
+                            let mut d = (*s.develop_of(x)?).clone();
+                            let at = if d.negative.measured.is_some() { d.negative.scan_space } else { scan_space(s, x) };
+                            let n = &mut d.negative;
+                            n.base = Some(lightcraft_pipeline::negative::recoloured(colour, space, at));
+                            n.scan_space = at;
+                            n.advanced = true;
+                            s.develop_op(x, d, "Film Base")
+                        })
+                        .collect()
+                };
+                let frames = others.len() + 1;
+                let label = ["Film Base", "Gray Point", "Second Gray Point"][target];
                 let mut out = Value::Null;
-                super::develop::edit(s, c, ["Film Base", "Gray Point", "Second Gray Point"][target], |d: &mut DevelopSettings| {
+                let change = |d: &mut DevelopSettings| {
                     let n = &mut d.negative;
                     // Picking the film edge sets the white the conversion will use, so it can come
                     // first, as on a light table: it does not switch the conversion on. A gray point
@@ -875,7 +934,18 @@ pub fn specs() -> Vec<CommandSpec> {
                     }
                     out = state(n, c)?;
                     Ok(())
-                })?;
+                };
+                if others.is_empty() {
+                    super::develop::edit(s, c, label, change)?;
+                } else {
+                    let mut d = (*s.develop_of(id).unwrap_or_default()).clone();
+                    let mut change = change;
+                    change(&mut d)?;
+                    commit_frames(s, id, d, others, label)?;
+                }
+                if !gray {
+                    out["frames"] = json!(frames);
+                }
                 Ok(out)
             }
         ),

@@ -247,7 +247,13 @@ fn picker_row(
             }
             let clear = if tool == "negBase" { "clearBase" } else { "clearGray" };
             if picked.is_some() && flat_button(ui, &format!("negative-{clear}"), "Clear", 0.0, false, true) {
-                set(app, ui, json!({ clear: true }));
+                // (the mode as it is: clearing does not convert a scan that is not)
+                let on = app.session.active().and_then(|p| app.session.develop_of(p)).is_some_and(|d| d.negative.enabled);
+                let mut p = json!({ clear: true, "on": on });
+                if clear == "clearBase" {
+                    p["ids"] = selected_ids(app);
+                }
+                set(app, ui, p);
             }
             let source = crate::i18n::tr(if picked.is_some() { "Picked" } else { unpicked });
             ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
@@ -287,6 +293,11 @@ fn white_balance_row(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &lightcraft_
     });
 }
 
+/// The selected frames, which a picked film border (and clearing it) covers.
+fn selected_ids(app: &LightcraftApp) -> Value {
+    json!(app.session.selected().iter().map(|p| p.0).collect::<Vec<_>>())
+}
+
 /// Under the border selector, while the picked film base is not clear film: what is wrong, and the
 /// way back to the measured one.
 fn base_pick_warning(app: &mut LightcraftApp, ui: &mut egui::Ui, n: &lightcraft_develop::Negative) {
@@ -296,7 +307,8 @@ fn base_pick_warning(app: &mut LightcraftApp, ui: &mut egui::Ui, n: &lightcraft_
         let label = ui.add(egui::Label::new(egui::RichText::new(crate::i18n::tr(text)).font(t.font(12.0)).color(t.text_label)).wrap());
         ui.ctx().accesskit_node_builder(label.id, |node| node.set_live(egui::accesskit::Live::Polite));
         if flat_button(ui, "negative-dropBase", "Use the Measured Base", 0.0, false, true) {
-            set(app, ui, json!({"clearBase": true, "on": n.enabled}));
+            let ids = selected_ids(app);
+            set(app, ui, json!({"clearBase": true, "on": n.enabled, "ids": ids}));
         }
     });
 }
