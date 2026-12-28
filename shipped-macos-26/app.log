@@ -1,8 +1,8 @@
 === /Users/runner/Library/Application Support/ai.storyteller.lightcraft.nightly/Settings/logs/lightcraft.log
-2026-12-28T06:43:45.377Z INFO  [main] lightcraft: LightCraft 0.22.0, log file /Users/runner/Library/Application Support/ai.storyteller.lightcraft.nightly/Settings/logs/lightcraft.log
-2026-12-28T06:43:45.383Z INFO  [main] lightcraft::window_gpu: window: renderer metal (order ["metal", "glow"])
-2026-12-28T06:43:46.303Z INFO  [main] lightcraft::session: library /Users/runner/Library/Application Support/ai.storyteller.lightcraft.nightly/Library: 0 photos, 0 log records replayed (17.9 ms)
-2026-12-28T06:43:46.303Z INFO  [main] lightcraft::hdr_display: display: SDR (the window surface is 8-bit)
-2026-12-28T06:43:46.416Z INFO  [main] lightcraft_engine::lens_profiles: lens database: no finished download in /Users/runner/Library/Application Support/ai.storyteller.lightcraft.nightly/Settings/lensfun yet; lens profiles are not applied
-2026-12-28T06:43:48.620Z INFO  [lc-gpu-window] lightcraft_gpu::ctx: gpu: Apple Paravirtual device (Metal), 51 kernels in 2228 ms, buffers ≤ 3584 MiB, the window's device
-2026-12-28T06:43:48.621Z INFO  [lc-gpu-window] lightcraft: gpu: rendering on the window's device
+2026-12-28T11:33:34.962Z INFO  [main] lightcraft: LightCraft 0.22.0, log file /Users/runner/Library/Application Support/ai.storyteller.lightcraft.nightly/Settings/logs/lightcraft.log
+2026-12-28T11:33:34.974Z INFO  [main] lightcraft::window_gpu: window: renderer metal (order ["metal", "glow"])
+2026-12-28T11:33:36.712Z INFO  [main] lightcraft::session: library /Users/runner/Library/Application Support/ai.storyteller.lightcraft.nightly/Library: 0 photos, 0 log records replayed (24.8 ms)
+2026-12-28T11:33:36.712Z INFO  [main] lightcraft::hdr_display: display: SDR (the window surface is 8-bit)
+2026-12-28T11:33:36.826Z INFO  [main] lightcraft_engine::lens_profiles: lens database: no finished download in /Users/runner/Library/Application Support/ai.storyteller.lightcraft.nightly/Settings/lensfun yet; lens profiles are not applied
+2026-12-28T11:33:39.369Z INFO  [lc-gpu-window] lightcraft_gpu::ctx: gpu: Apple Paravirtual device (Metal), 51 kernels in 2581 ms, buffers ≤ 3584 MiB, the window's device
+2026-12-28T11:33:39.369Z INFO  [lc-gpu-window] lightcraft: gpu: rendering on the window's device
