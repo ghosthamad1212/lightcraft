@@ -293,7 +293,7 @@ fn white_balance_row(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &lightcraft_
     });
 }
 
-/// The selected frames, which a picked film border (and clearing it) covers.
+/// The selected frames, which the film and a picked film border (and clearing it) cover.
 fn selected_ids(app: &LightcraftApp) -> Value {
     json!(app.session.selected().iter().map(|p| p.0).collect::<Vec<_>>())
 }
@@ -739,7 +739,7 @@ fn crop_section(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId, d: &lig
     ui.add_space(10.0);
     padded(ui, |ui| {
         if step_button(ui, "negative-autoStraighten", "Straighten Automatically", false, true) {
-            run(app, ui, "crop.autoStraighten", json!({}));
+            app.auto_straighten(ui.ctx());
         }
     });
     // named as the crop tool names it, an untouched crop included
@@ -927,7 +927,12 @@ fn film_rows(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &lightcraft_develop:
             register(ui, format!("negative-preset:{}", p.name), item.rect);
             if item.clicked() {
                 // (choosing the film of a scan still to convert does not convert it)
-                set(app, ui, json!({"preset": p.name, "on": n.enabled}));
+                set(app, ui, json!({"preset": p.name, "on": n.enabled, "ids": selected_ids(app)}));
+                // the other frames are not on screen: say that they changed
+                if frames > 1 && app.session.active().and_then(|x| app.session.develop_of(x)).is_some_and(|d| d.negative.preset == p.name) {
+                    let text = crate::i18n::tr("Film {name} set on {n} frames").replace("{name}", p.name).replace("{n}", &frames.to_string());
+                    app.toast(ui.ctx(), text);
+                }
             }
         }
     });
