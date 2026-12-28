@@ -1,0 +1,511 @@
+/Users/runner/Pictures:
+total 0
+drwxr-xr-x   4 runner  staff   128 Dec 28 08:34 .
+drwxr-xr-x  39 runner  staff  1248 Dec 28 08:33 ..
+drwxr-xr-x   8 runner  staff   256 Dec 28 08:33 LightCraft Exports
+drwxr-xr-x@  9 runner  staff   288 Dec 28 08:34 Photos Library.photoslibrary
+
+/Users/runner/Pictures/LightCraft Exports:
+total 2672
+drwxr-xr-x  8 runner  staff     256 Dec 28 08:33 .
+drwxr-xr-x  4 runner  staff     128 Dec 28 08:34 ..
+-rw-r--r--  1 runner  staff  232875 Dec 28 08:33 frame01.jpg
+-rw-r--r--  1 runner  staff  256985 Dec 28 08:33 frame02.jpg
+-rw-r--r--  1 runner  staff  241114 Dec 28 08:33 frame03.jpg
+-rw-r--r--  1 runner  staff  222882 Dec 28 08:33 frame04.jpg
+-rw-r--r--  1 runner  staff  189391 Dec 28 08:33 frame05.jpg
+-rw-r--r--  1 runner  staff  214973 Dec 28 08:33 frame06.jpg
+
+/Users/runner/Pictures/Photos Library.photoslibrary:
+total 0
+drwxr-xr-x@  9 runner  staff  288 Dec 28 08:34 .
+drwxr-xr-x   4 runner  staff  128 Dec 28 08:34 ..
+drwxr-xr-x@ 12 runner  staff  384 Dec 28 08:34 database
+drwxr-xr-x@  4 runner  staff  128 Dec 28 08:34 external
+drwxr-xr-x@  3 runner  staff   96 Dec 28 08:34 internal
+drwxr-xr-x@  2 runner  staff   64 Dec 28 08:34 originals
+drwxr-xr-x@  5 runner  staff  160 Dec 28 08:34 private
+drwxr-xr-x@  7 runner  staff  224 Dec 28 08:34 resources
+drwxr-xr-x@  5 runner  staff  160 Dec 28 08:34 scopes
+
+/Users/runner/Pictures/Photos Library.photoslibrary/database:
+total 5096
+drwxr-xr-x@ 12 runner  staff      384 Dec 28 08:34 .
+drwxr-xr-x@  9 runner  staff      288 Dec 28 08:34 ..
+drwxr-xr-x@  3 runner  staff       96 Dec 28 08:34 .Photos_SUPPORT
+-rw-r--r--@  1 runner  staff      298 Dec 28 08:34 DataModelVersion.plist
+-rw-r--r--@  1 runner  staff    49152 Dec 28 08:34 metaSchema.db
+-rw-r--r--@  1 runner  staff    49152 Dec 28 08:34 photos.db
+-rw-r--r--@  1 runner  staff  2252800 Dec 28 08:34 Photos.sqlite
+-rw-r--r--@  1 runner  staff    32768 Dec 28 08:34 Photos.sqlite-shm
+-rw-r--r--@  1 runner  staff   206032 Dec 28 08:34 Photos.sqlite-wal
+-rw-r--r--@  1 runner  staff      507 Dec 28 08:34 Photos.sqlite.lock
+-rw-r--r--@  1 runner  staff        0 Dec 28 08:34 protection
+drwxr-xr-x@  6 runner  staff      192 Dec 28 08:34 search
+
+/Users/runner/Pictures/Photos Library.photoslibrary/database/.Photos_SUPPORT:
+total 0
+drwxr-xr-x@  2 runner  staff   64 Dec 28 08:34 _EXTERNAL_DATA
+drwxr-xr-x@  3 runner  staff   96 Dec 28 08:34 .
+drwxr-xr-x@ 12 runner  staff  384 Dec 28 08:34 ..
+
+/Users/runner/Pictures/Photos Library.photoslibrary/database/.Photos_SUPPORT/_EXTERNAL_DATA:
+total 0
+drwxr-xr-x@ 2 runner  staff  64 Dec 28 08:34 .
+drwxr-xr-x@ 3 runner  staff  96 Dec 28 08:34 ..
+
+/Users/runner/Pictures/Photos Library.photoslibrary/database/search:
+total 320
+drwxr-xr-x@  6 runner  staff     192 Dec 28 08:34 .
+drwxr-xr-x@ 12 runner  staff     384 Dec 28 08:34 ..
+-rw-r--r--@  1 runner  staff  110592 Dec 28 08:34 psi.sqlite
+-rw-r--r--@  1 runner  staff   32768 Dec 28 08:34 psi.sqlite-shm
+-rw-r--r--@  1 runner  staff       0 Dec 28 08:34 psi.sqlite-wal
+drwxr-xr-x@  8 runner  staff     256 Dec 28 08:34 Spotlight
+
+/Users/runner/Pictures/Photos Library.photoslibrary/database/search/Spotlight:
+total 16
+drwxr-xr-x@  8 runner  staff   256 Dec 28 08:34 .
+drwxr-xr-x@  6 runner  staff   192 Dec 28 08:34 ..
+-rw-r--r--   1 runner  staff  1970 Dec 28 08:34 heartbeat.plist
+drwxr-xr-x  85 runner  staff  2720 Dec 28 08:34 index.spotlightV3
+-rw-r--r--   1 runner  staff   725 Dec 28 08:34 indexOpenRecord.plist
+-rw-r--r--   1 runner  staff     0 Dec 28 08:34 meCardFirstTimeChecked
+drwxr-xr-x  83 runner  staff  2656 Dec 28 08:34 Priority
+drwxr-xr-x   3 runner  staff    96 Dec 28 08:34 SpotlightKnowledgeEvents
+
+/Users/runner/Pictures/Photos Library.photoslibrary/database/search/Spotlight/index.spotlightV3:
+total 1456
+drwxr-xr-x  85 runner  staff   2720 Dec 28 08:34 .
+drwxr-xr-x@  8 runner  staff    256 Dec 28 08:34 ..
+-rw-------   1 runner  staff  36864 Dec 28 08:34 .store.db
+-rw-------   1 runner  staff  65536 Dec 28 08:34 0.directoryStoreFile
+-rw-------   1 runner  staff   1088 Dec 28 08:34 0.directoryStoreFile.shadow
+-rw-------   1 runner  staff     64 Dec 28 08:34 0.indexArrays
+-rw-------   1 runner  staff      4 Dec 28 08:34 0.indexBigDates
+-r--------   1 runner  staff      8 Dec 28 08:34 0.indexCompactDirectory
+-r--------   1 runner  staff   2056 Dec 28 08:34 0.indexDirectory
+-rw-------   1 runner  staff   4096 Dec 28 08:34 0.indexGroups
+-rw-------   1 runner  staff   4096 Dec 28 08:34 0.indexHead
+-rw-------   1 runner  staff      1 Dec 28 08:34 0.indexId
+-rw-------   1 runner  staff      8 Dec 28 08:34 0.indexIds
+-rw-------   1 runner  staff   4096 Dec 28 08:34 0.indexPositions
+-rw-------   1 runner  staff      8 Dec 28 08:34 0.indexPositionTable
+-rw-------   1 runner  staff   4096 Dec 28 08:34 0.indexPostings
+-rw-------   1 runner  staff      8 Dec 28 08:34 0.indexScores
+-rw-------   1 runner  staff      8 Dec 28 08:34 0.indexTermIds
+-rw-------   1 runner  staff     11 Dec 28 08:34 0.indexUpdates
+-rw-r--r--   1 runner  staff     16 Dec 28 08:34 0.ivf-vector-indexes
+-rw-------   1 runner  staff      1 Dec 28 08:34 0.shadowIndexGroups
+-rw-------   1 runner  staff   4096 Dec 28 08:34 0.shadowIndexHead
+-rw-------   1 runner  staff   4096 Dec 28 08:34 dbStr-1.map.buckets
+-rw-------   1 runner  staff   4096 Dec 28 08:34 dbStr-1.map.data
+-rw-------   1 runner  staff     56 Dec 28 08:34 dbStr-1.map.header
+-rw-------   1 runner  staff     56 Dec 28 08:34 dbStr-1.map.header.shadow
+-rw-------   1 runner  staff   4096 Dec 28 08:34 dbStr-1.map.offsets
+-rw-------   1 runner  staff   4096 Dec 28 08:34 dbStr-2.map.buckets
+-rw-------   1 runner  staff   4096 Dec 28 08:34 dbStr-2.map.data
+-rw-------   1 runner  staff     56 Dec 28 08:34 dbStr-2.map.header
+-rw-------   1 runner  staff     56 Dec 28 08:34 dbStr-2.map.header.shadow
+-rw-------   1 runner  staff   4096 Dec 28 08:34 dbStr-2.map.offsets
+-rw-------   1 runner  staff   4096 Dec 28 08:34 dbStr-3.map.buckets
+-rw-------   1 runner  staff   4096 Dec 28 08:34 dbStr-3.map.data
+-rw-------   1 runner  staff     56 Dec 28 08:34 dbStr-3.map.header
+-rw-------   1 runner  staff     56 Dec 28 08:34 dbStr-3.map.header.shadow
+-rw-------   1 runner  staff   4096 Dec 28 08:34 dbStr-3.map.offsets
+-rw-------   1 runner  staff   4096 Dec 28 08:34 dbStr-4.map.buckets
+-rw-------   1 runner  staff   4096 Dec 28 08:34 dbStr-4.map.data
+-rw-------   1 runner  staff     56 Dec 28 08:34 dbStr-4.map.header
+-rw-------   1 runner  staff     56 Dec 28 08:34 dbStr-4.map.header.shadow
+-rw-------   1 runner  staff   4096 Dec 28 08:34 dbStr-4.map.offsets
+-rw-------   1 runner  staff   4096 Dec 28 08:34 dbStr-5.map.buckets
+-rw-------   1 runner  staff   4096 Dec 28 08:34 dbStr-5.map.data
+-rw-------   1 runner  staff     56 Dec 28 08:34 dbStr-5.map.header
+-rw-------   1 runner  staff     56 Dec 28 08:34 dbStr-5.map.header.shadow
+-rw-------   1 runner  staff   4096 Dec 28 08:34 dbStr-5.map.offsets
+-rw-------   1 runner  staff   4096 Dec 28 08:34 dbStr-6.map.buckets
+-rw-------   1 runner  staff     84 Dec 28 08:34 dbStr-6.map.header
+-rw-------   1 runner  staff     84 Dec 28 08:34 dbStr-6.map.header.shadow
+-rw-------   1 runner  staff   4080 Dec 28 08:34 dbStr-6.map.offsets
+-rw-------   1 runner  staff      8 Dec 28 08:34 hot.1798446864565079.T9iNwh
+-rw-------   1 runner  staff     28 Dec 28 08:34 indexState
+-rw-------   2 runner  staff    332 Dec 28 08:34 journalAttr.1
+-rw-------   2 runner  staff      0 Dec 28 08:34 journalAttr.1_toc
+-rw-------   1 runner  staff  65536 Dec 28 08:34 live.0.directoryStoreFile
+-rw-------   1 runner  staff   1088 Dec 28 08:34 live.0.directoryStoreFile.shadow
+-rw-------   1 runner  staff  65536 Dec 28 08:34 live.0.indexArrays
+-rw-------   1 runner  staff  16384 Dec 28 08:34 live.0.indexBigDates
+-rw-------   1 runner  staff   1024 Dec 28 08:34 live.0.indexCompactDirectory
+-rw-------   1 runner  staff   8224 Dec 28 08:34 live.0.indexDirectory
+-rw-------   1 runner  staff   4096 Dec 28 08:34 live.0.indexGroups
+-rw-------   1 runner  staff   4096 Dec 28 08:34 live.0.indexHead
+-rw-------   1 runner  staff      1 Dec 28 08:34 live.0.indexId
+-rw-------   1 runner  staff  32768 Dec 28 08:34 live.0.indexIds
+-rw-------   1 runner  staff   4096 Dec 28 08:34 live.0.indexPositions
+-rw-------   1 runner  staff   8192 Dec 28 08:34 live.0.indexPositionTable
+-rw-------   1 runner  staff   4096 Dec 28 08:34 live.0.indexPostings
+-rw-------   1 runner  staff  32768 Dec 28 08:34 live.0.indexScores
+-rw-------   1 runner  staff   8192 Dec 28 08:34 live.0.indexTermIds
+-rw-------   1 runner  staff      0 Dec 28 08:34 live.0.indexUpdates
+-rw-r--r--   1 runner  staff      8 Dec 28 08:34 live.0.ivf-vector-indexes
+-rw-------   1 runner  staff  65536 Dec 28 08:34 live.0.shadowIndexArrays
+-rw-------   1 runner  staff      8 Dec 28 08:34 live.0.shadowIndexCompactDirectory
+-rw-------   1 runner  staff   2056 Dec 28 08:34 live.0.shadowIndexDirectory
+-rw-------   1 runner  staff      1 Dec 28 08:34 live.0.shadowIndexGroups
+-rw-------   1 runner  staff   4096 Dec 28 08:34 live.0.shadowIndexHead
+-rw-------   1 runner  staff      0 Dec 28 08:34 live.0.shadowIndexPositionTable
+-rw-------   1 runner  staff      0 Dec 28 08:34 live.0.shadowIndexTermIds
+-rw-------   1 runner  staff  65536 Dec 28 08:34 reverseDirectoryStore
+-rw-------   1 runner  staff   3136 Dec 28 08:34 reverseDirectoryStore.shadow
+-rw-------   1 runner  staff      2 Dec 28 08:34 reverseStore.updates
+-rw-------   1 runner  staff  36864 Dec 28 08:34 store.db
+-rw-------   1 runner  staff      3 Dec 28 08:34 store.updates
+-rw-------   1 runner  staff   4096 Dec 28 08:34 tmp.spotlight.state
+
+/Users/runner/Pictures/Photos Library.photoslibrary/database/search/Spotlight/Priority:
+total 1448
+drwxr-xr-x  83 runner  staff   2656 Dec 28 08:34 .
+drwxr-xr-x@  8 runner  staff    256 Dec 28 08:34 ..
+-rw-------   1 runner  staff  36864 Dec 28 08:34 .store.db
+-rw-------   1 runner  staff  65536 Dec 28 08:34 0.directoryStoreFile
+-rw-------   1 runner  staff   1088 Dec 28 08:34 0.directoryStoreFile.shadow
+-rw-------   1 runner  staff     64 Dec 28 08:34 0.indexArrays
+-rw-------   1 runner  staff      4 Dec 28 08:34 0.indexBigDates
+-r--------   1 runner  staff      8 Dec 28 08:34 0.indexCompactDirectory
+-r--------   1 runner  staff   2056 Dec 28 08:34 0.indexDirectory
+-rw-------   1 runner  staff   4096 Dec 28 08:34 0.indexGroups
+-rw-------   1 runner  staff   4096 Dec 28 08:34 0.indexHead
+-rw-------   1 runner  staff      1 Dec 28 08:34 0.indexId
+-rw-------   1 runner  staff      8 Dec 28 08:34 0.indexIds
+-rw-------   1 runner  staff   4096 Dec 28 08:34 0.indexPositions
+-rw-------   1 runner  staff      8 Dec 28 08:34 0.indexPositionTable
+-rw-------   1 runner  staff   4096 Dec 28 08:34 0.indexPostings
+-rw-------   1 runner  staff      8 Dec 28 08:34 0.indexScores
+-rw-------   1 runner  staff      8 Dec 28 08:34 0.indexTermIds
+-rw-------   1 runner  staff     11 Dec 28 08:34 0.indexUpdates
+-rw-r--r--   1 runner  staff     16 Dec 28 08:34 0.ivf-vector-indexes
+-rw-------   1 runner  staff      1 Dec 28 08:34 0.shadowIndexGroups
+-rw-------   1 runner  staff   4096 Dec 28 08:34 0.shadowIndexHead
+-rw-------   1 runner  staff   4096 Dec 28 08:34 dbStr-1.map.buckets
+-rw-------   1 runner  staff   4096 Dec 28 08:34 dbStr-1.map.data
+-rw-------   1 runner  staff     56 Dec 28 08:34 dbStr-1.map.header
+-rw-------   1 runner  staff     56 Dec 28 08:34 dbStr-1.map.header.shadow
+-rw-------   1 runner  staff   4096 Dec 28 08:34 dbStr-1.map.offsets
+-rw-------   1 runner  staff   4096 Dec 28 08:34 dbStr-2.map.buckets
+-rw-------   1 runner  staff   4096 Dec 28 08:34 dbStr-2.map.data
+-rw-------   1 runner  staff     56 Dec 28 08:34 dbStr-2.map.header
+-rw-------   1 runner  staff     56 Dec 28 08:34 dbStr-2.map.header.shadow
+-rw-------   1 runner  staff   4096 Dec 28 08:34 dbStr-2.map.offsets
+-rw-------   1 runner  staff   4096 Dec 28 08:34 dbStr-3.map.buckets
+-rw-------   1 runner  staff   4096 Dec 28 08:34 dbStr-3.map.data
+-rw-------   1 runner  staff     56 Dec 28 08:34 dbStr-3.map.header
+-rw-------   1 runner  staff     56 Dec 28 08:34 dbStr-3.map.header.shadow
+-rw-------   1 runner  staff   4096 Dec 28 08:34 dbStr-3.map.offsets
+-rw-------   1 runner  staff   4096 Dec 28 08:34 dbStr-4.map.buckets
+-rw-------   1 runner  staff   4096 Dec 28 08:34 dbStr-4.map.data
+-rw-------   1 runner  staff     56 Dec 28 08:34 dbStr-4.map.header
+-rw-------   1 runner  staff     56 Dec 28 08:34 dbStr-4.map.header.shadow
+-rw-------   1 runner  staff   4096 Dec 28 08:34 dbStr-4.map.offsets
+-rw-------   1 runner  staff   4096 Dec 28 08:34 dbStr-5.map.buckets
+-rw-------   1 runner  staff   4096 Dec 28 08:34 dbStr-5.map.data
+-rw-------   1 runner  staff     56 Dec 28 08:34 dbStr-5.map.header
+-rw-------   1 runner  staff     56 Dec 28 08:34 dbStr-5.map.header.shadow
+-rw-------   1 runner  staff   4096 Dec 28 08:34 dbStr-5.map.offsets
+-rw-------   1 runner  staff   4096 Dec 28 08:34 dbStr-6.map.buckets
+-rw-------   1 runner  staff     84 Dec 28 08:34 dbStr-6.map.header
+-rw-------   1 runner  staff     84 Dec 28 08:34 dbStr-6.map.header.shadow
+-rw-------   1 runner  staff   4080 Dec 28 08:34 dbStr-6.map.offsets
+-rw-------   1 runner  staff      8 Dec 28 08:34 hot.1798446864544893.s1qGlj
+-rw-------   1 runner  staff     28 Dec 28 08:34 indexState
+-rw-------   1 runner  staff  65536 Dec 28 08:34 live.0.directoryStoreFile
+-rw-------   1 runner  staff   1088 Dec 28 08:34 live.0.directoryStoreFile.shadow
+-rw-------   1 runner  staff  65536 Dec 28 08:34 live.0.indexArrays
+-rw-------   1 runner  staff  16384 Dec 28 08:34 live.0.indexBigDates
+-rw-------   1 runner  staff   1024 Dec 28 08:34 live.0.indexCompactDirectory
+-rw-------   1 runner  staff   8224 Dec 28 08:34 live.0.indexDirectory
+-rw-------   1 runner  staff   4096 Dec 28 08:34 live.0.indexGroups
+-rw-------   1 runner  staff   4096 Dec 28 08:34 live.0.indexHead
+-rw-------   1 runner  staff      1 Dec 28 08:34 live.0.indexId
+-rw-------   1 runner  staff  32768 Dec 28 08:34 live.0.indexIds
+-rw-------   1 runner  staff   4096 Dec 28 08:34 live.0.indexPositions
+-rw-------   1 runner  staff   8192 Dec 28 08:34 live.0.indexPositionTable
+-rw-------   1 runner  staff   4096 Dec 28 08:34 live.0.indexPostings
+-rw-------   1 runner  staff  32768 Dec 28 08:34 live.0.indexScores
+-rw-------   1 runner  staff   8192 Dec 28 08:34 live.0.indexTermIds
+-rw-------   1 runner  staff      0 Dec 28 08:34 live.0.indexUpdates
+-rw-r--r--   1 runner  staff      8 Dec 28 08:34 live.0.ivf-vector-indexes
+-rw-------   1 runner  staff  65536 Dec 28 08:34 live.0.shadowIndexArrays
+-rw-------   1 runner  staff      8 Dec 28 08:34 live.0.shadowIndexCompactDirectory
+-rw-------   1 runner  staff   2056 Dec 28 08:34 live.0.shadowIndexDirectory
+-rw-------   1 runner  staff      1 Dec 28 08:34 live.0.shadowIndexGroups
+-rw-------   1 runner  staff   4096 Dec 28 08:34 live.0.shadowIndexHead
+-rw-------   1 runner  staff      0 Dec 28 08:34 live.0.shadowIndexPositionTable
+-rw-------   1 runner  staff      0 Dec 28 08:34 live.0.shadowIndexTermIds
+-rw-------   1 runner  staff  65536 Dec 28 08:34 reverseDirectoryStore
+-rw-------   1 runner  staff   3136 Dec 28 08:34 reverseDirectoryStore.shadow
+-rw-------   1 runner  staff      2 Dec 28 08:34 reverseStore.updates
+-rw-------   1 runner  staff  36864 Dec 28 08:34 store.db
+-rw-------   1 runner  staff      3 Dec 28 08:34 store.updates
+-rw-------   1 runner  staff   4096 Dec 28 08:34 tmp.spotlight.state
+
+/Users/runner/Pictures/Photos Library.photoslibrary/database/search/Spotlight/SpotlightKnowledgeEvents:
+total 0
+drwxr-xr-x  3 runner  staff   96 Dec 28 08:34 .
+drwxr-xr-x@ 8 runner  staff  256 Dec 28 08:34 ..
+drwxr-xr-x  3 runner  staff   96 Dec 28 08:34 index.V2
+
+/Users/runner/Pictures/Photos Library.photoslibrary/database/search/Spotlight/SpotlightKnowledgeEvents/index.V2:
+total 0
+drwxr-xr-x  3 runner  staff  96 Dec 28 08:34 .
+drwxr-xr-x  3 runner  staff  96 Dec 28 08:34 ..
+drwxr-xr-x  3 runner  staff  96 Dec 28 08:34 journals
+
+/Users/runner/Pictures/Photos Library.photoslibrary/database/search/Spotlight/SpotlightKnowledgeEvents/index.V2/journals:
+total 0
+drwxr-xr-x  3 runner  staff  96 Dec 28 08:34 .
+drwxr-xr-x  3 runner  staff  96 Dec 28 08:34 ..
+drwxr-xr-x  3 runner  staff  96 Dec 28 08:34 12
+
+/Users/runner/Pictures/Photos Library.photoslibrary/database/search/Spotlight/SpotlightKnowledgeEvents/index.V2/journals/12:
+total 0
+drwxr-xr-x  3 runner  staff   96 Dec 28 08:34 .
+drwxr-xr-x  3 runner  staff   96 Dec 28 08:34 ..
+drwxr-xr-x  4 runner  staff  128 Dec 28 08:34 cs_default
+
+/Users/runner/Pictures/Photos Library.photoslibrary/database/search/Spotlight/SpotlightKnowledgeEvents/index.V2/journals/12/cs_default:
+total 8
+drwxr-xr-x  4 runner  staff  128 Dec 28 08:34 .
+drwxr-xr-x  3 runner  staff   96 Dec 28 08:34 ..
+-rw-------  2 runner  staff  332 Dec 28 08:34 skg_events_4869E7F5-E99B-4642-AF10-F7ED2F486355_16777220_12888330417_journalAttr_1.journal
+-rw-------  2 runner  staff    0 Dec 28 08:34 skg_events_4869E7F5-E99B-4642-AF10-F7ED2F486355_16777220_journalAttr_1.toc
+
+/Users/runner/Pictures/Photos Library.photoslibrary/external:
+total 0
+drwxr-xr-x@ 4 runner  staff  128 Dec 28 08:34 .
+drwxr-xr-x@ 9 runner  staff  288 Dec 28 08:34 ..
+drwxr-xr-x@ 2 runner  staff   64 Dec 28 08:34 com.apple.mediaanalysisd
+drwxr-xr-x@ 2 runner  staff   64 Dec 28 08:34 com.apple.WorkflowKit.BackgroundShortcutRunner
+
+/Users/runner/Pictures/Photos Library.photoslibrary/external/com.apple.mediaanalysisd:
+total 0
+drwxr-xr-x@ 2 runner  staff   64 Dec 28 08:34 .
+drwxr-xr-x@ 4 runner  staff  128 Dec 28 08:34 ..
+
+/Users/runner/Pictures/Photos Library.photoslibrary/external/com.apple.WorkflowKit.BackgroundShortcutRunner:
+total 0
+drwxr-xr-x@ 2 runner  staff   64 Dec 28 08:34 .
+drwxr-xr-x@ 4 runner  staff  128 Dec 28 08:34 ..
+
+/Users/runner/Pictures/Photos Library.photoslibrary/internal:
+total 0
+drwxr-xr-x@ 3 runner  staff   96 Dec 28 08:34 .
+drwxr-xr-x@ 9 runner  staff  288 Dec 28 08:34 ..
+drwxr-xr-x@ 2 runner  staff   64 Dec 28 08:34 csutaxonomy
+
+/Users/runner/Pictures/Photos Library.photoslibrary/internal/csutaxonomy:
+total 0
+drwxr-xr-x@ 2 runner  staff  64 Dec 28 08:34 .
+drwxr-xr-x@ 3 runner  staff  96 Dec 28 08:34 ..
+
+/Users/runner/Pictures/Photos Library.photoslibrary/originals:
+total 0
+drwxr-xr-x@ 2 runner  staff   64 Dec 28 08:34 .
+drwxr-xr-x@ 9 runner  staff  288 Dec 28 08:34 ..
+
+/Users/runner/Pictures/Photos Library.photoslibrary/private:
+total 0
+drwxr-xr-x@ 5 runner  staff  160 Dec 28 08:34 .
+drwxr-xr-x@ 9 runner  staff  288 Dec 28 08:34 ..
+drwxr-xr-x@ 3 runner  staff   96 Dec 28 08:34 com.apple.mediaanalysisd
+drwxr-xr-x@ 4 runner  staff  128 Dec 28 08:34 com.apple.photolibraryd
+drwxr-xr-x@ 2 runner  staff   64 Dec 28 08:34 com.apple.WorkflowKit.BackgroundShortcutRunner
+
+/Users/runner/Pictures/Photos Library.photoslibrary/private/com.apple.mediaanalysisd:
+total 0
+drwxr-xr-x@ 3 runner  staff   96 Dec 28 08:34 .
+drwxr-xr-x@ 5 runner  staff  160 Dec 28 08:34 ..
+drwxr-xr-x@ 3 runner  staff   96 Dec 28 08:34 caches
+
+/Users/runner/Pictures/Photos Library.photoslibrary/private/com.apple.mediaanalysisd/caches:
+total 0
+drwxr-xr-x@ 3 runner  staff  96 Dec 28 08:34 .
+drwxr-xr-x@ 3 runner  staff  96 Dec 28 08:34 ..
+drwxr-xr-x@ 3 runner  staff  96 Dec 28 08:34 vision
+
+/Users/runner/Pictures/Photos Library.photoslibrary/private/com.apple.mediaanalysisd/caches/vision:
+total 8
+drwxr-xr-x@ 3 runner  staff   96 Dec 28 08:34 .
+drwxr-xr-x@ 3 runner  staff   96 Dec 28 08:34 ..
+-rw-r--r--@ 1 runner  staff  253 Dec 28 08:34 mediaAnalysisVersionState.plist
+
+/Users/runner/Pictures/Photos Library.photoslibrary/private/com.apple.photolibraryd:
+total 8
+drwxr-xr-x@ 4 runner  staff  128 Dec 28 08:34 .
+drwxr-xr-x@ 5 runner  staff  160 Dec 28 08:34 ..
+-rw-r--r--@ 1 runner  staff  611 Dec 28 08:34 appPrivateData.plist
+drwxr-xr-x@ 6 runner  staff  192 Dec 28 08:34 caches
+
+/Users/runner/Pictures/Photos Library.photoslibrary/private/com.apple.photolibraryd/caches:
+total 0
+drwxr-xr-x@ 6 runner  staff  192 Dec 28 08:34 .
+drwxr-xr-x@ 4 runner  staff  128 Dec 28 08:34 ..
+drwxr-xr-x@ 2 runner  staff   64 Dec 28 08:34 clientservertransaction
+drwxr-xr-x@ 2 runner  staff   64 Dec 28 08:34 computecache
+-rw-r--r--@ 1 runner  staff    0 Dec 28 08:34 CreateDatabase_20261228-083422Z
+-rw-r--r--@ 1 runner  staff    0 Dec 28 08:34 libraryavailable
+
+/Users/runner/Pictures/Photos Library.photoslibrary/private/com.apple.photolibraryd/caches/clientservertransaction:
+total 0
+drwxr-xr-x@ 2 runner  staff   64 Dec 28 08:34 .
+drwxr-xr-x@ 6 runner  staff  192 Dec 28 08:34 ..
+
+/Users/runner/Pictures/Photos Library.photoslibrary/private/com.apple.photolibraryd/caches/computecache:
+total 0
+drwxr-xr-x@ 2 runner  staff   64 Dec 28 08:34 .
+drwxr-xr-x@ 6 runner  staff  192 Dec 28 08:34 ..
+
+/Users/runner/Pictures/Photos Library.photoslibrary/private/com.apple.WorkflowKit.BackgroundShortcutRunner:
+total 0
+drwxr-xr-x@ 2 runner  staff   64 Dec 28 08:34 .
+drwxr-xr-x@ 5 runner  staff  160 Dec 28 08:34 ..
+
+/Users/runner/Pictures/Photos Library.photoslibrary/resources:
+total 0
+drwxr-xr-x@  7 runner  staff   224 Dec 28 08:34 .
+drwxr-xr-x@  9 runner  staff   288 Dec 28 08:34 ..
+drwxr-xr-x@  4 runner  staff   128 Dec 28 08:34 caches
+drwxr-xr-x@  4 runner  staff   128 Dec 28 08:34 cpl
+drwxr-xr-x@  4 runner  staff   128 Dec 28 08:34 derivatives
+drwxr-xr-x@ 32 runner  staff  1024 Dec 28 08:34 journals
+drwxr-xr-x@  2 runner  staff    64 Dec 28 08:34 streams
+
+/Users/runner/Pictures/Photos Library.photoslibrary/resources/caches:
+total 0
+drwxr-xr-x@ 4 runner  staff  128 Dec 28 08:34 .
+drwxr-xr-x@ 7 runner  staff  224 Dec 28 08:34 ..
+drwxr-xr-x@ 2 runner  staff   64 Dec 28 08:34 analytics
+drwxr-xr-x@ 2 runner  staff   64 Dec 28 08:34 compute
+
+/Users/runner/Pictures/Photos Library.photoslibrary/resources/caches/analytics:
+total 0
+drwxr-xr-x@ 2 runner  staff   64 Dec 28 08:34 .
+drwxr-xr-x@ 4 runner  staff  128 Dec 28 08:34 ..
+
+/Users/runner/Pictures/Photos Library.photoslibrary/resources/caches/compute:
+total 0
+drwxr-xr-x@ 2 runner  staff   64 Dec 28 08:34 .
+drwxr-xr-x@ 4 runner  staff  128 Dec 28 08:34 ..
+
+/Users/runner/Pictures/Photos Library.photoslibrary/resources/cpl:
+total 0
+drwxr-xr-x@ 4 runner  staff  128 Dec 28 08:34 .
+drwxr-xr-x@ 7 runner  staff  224 Dec 28 08:34 ..
+drwxr-xr-x@ 2 runner  staff   64 Dec 28 08:34 cloudsync.noindex
+drwxr-xr-x@ 2 runner  staff   64 Dec 28 08:34 derivatives
+
+/Users/runner/Pictures/Photos Library.photoslibrary/resources/cpl/cloudsync.noindex:
+total 0
+drwxr-xr-x@ 2 runner  staff   64 Dec 28 08:34 .
+drwxr-xr-x@ 4 runner  staff  128 Dec 28 08:34 ..
+
+/Users/runner/Pictures/Photos Library.photoslibrary/resources/cpl/derivatives:
+total 0
+drwxr-xr-x@ 2 runner  staff   64 Dec 28 08:34 .
+drwxr-xr-x@ 4 runner  staff  128 Dec 28 08:34 ..
+
+/Users/runner/Pictures/Photos Library.photoslibrary/resources/derivatives:
+total 0
+drwxr-xr-x@ 4 runner  staff  128 Dec 28 08:34 .
+drwxr-xr-x@ 7 runner  staff  224 Dec 28 08:34 ..
+drwxr-xr-x@ 2 runner  staff   64 Dec 28 08:34 masters
+drwxr-xr-x@ 3 runner  staff   96 Dec 28 08:34 thumbs
+
+/Users/runner/Pictures/Photos Library.photoslibrary/resources/derivatives/masters:
+total 0
+drwxr-xr-x@ 2 runner  staff   64 Dec 28 08:34 .
+drwxr-xr-x@ 4 runner  staff  128 Dec 28 08:34 ..
+
+/Users/runner/Pictures/Photos Library.photoslibrary/resources/derivatives/thumbs:
+total 8
+drwxr-xr-x@ 3 runner  staff   96 Dec 28 08:34 .
+drwxr-xr-x@ 4 runner  staff  128 Dec 28 08:34 ..
+-rw-r--r--@ 1 runner  staff  499 Dec 28 08:34 thumbnailConfiguration
+
+/Users/runner/Pictures/Photos Library.photoslibrary/resources/journals:
+total 144
+drwxr-xr-x@ 32 runner  staff  1024 Dec 28 08:34 .
+drwxr-xr-x@  7 runner  staff   224 Dec 28 08:34 ..
+-rw-r--r--@  1 runner  staff     0 Dec 28 08:34 Album-change.plj
+-rw-r--r--@  1 runner  staff   361 Dec 28 08:34 Album.plist
+-rw-r--r--@  1 runner  staff     0 Dec 28 08:34 Asset-change.plj
+-rw-r--r--@  1 runner  staff   365 Dec 28 08:34 Asset.plist
+-rw-r--r--@  1 runner  staff     0 Dec 28 08:34 DeferredRebuildFace-change.plj
+-rw-r--r--@  1 runner  staff   361 Dec 28 08:34 DeferredRebuildFace.plist
+-rw-r--r--@  1 runner  staff     0 Dec 28 08:34 DetectedFace-change.plj
+-rw-r--r--@  1 runner  staff   361 Dec 28 08:34 DetectedFace.plist
+-rw-r--r--@  1 runner  staff     0 Dec 28 08:34 FetchingAlbum-change.plj
+-rw-r--r--@  1 runner  staff   361 Dec 28 08:34 FetchingAlbum.plist
+-rw-r--r--@  1 runner  staff     0 Dec 28 08:34 FileSystemVolume-change.plj
+-rw-r--r--@  1 runner  staff   361 Dec 28 08:34 FileSystemVolume.plist
+-rw-r--r--@  1 runner  staff   438 Dec 28 08:34 Folder-change.plj
+-rw-r--r--@  1 runner  staff   432 Dec 28 08:34 Folder-snapshot.plj
+-rw-r--r--@  1 runner  staff   361 Dec 28 08:34 Folder.plist
+-rw-r--r--@  1 runner  staff   552 Dec 28 08:34 HistoryToken.plist
+-rw-r--r--@  1 runner  staff     0 Dec 28 08:34 ImportSession-change.plj
+-rw-r--r--@  1 runner  staff   361 Dec 28 08:34 ImportSession.plist
+-rw-r--r--@  1 runner  staff     0 Dec 28 08:34 Keyword-change.plj
+-rw-r--r--@  1 runner  staff   361 Dec 28 08:34 Keyword.plist
+-rw-r--r--@  1 runner  staff     0 Dec 28 08:34 Memory-change.plj
+-rw-r--r--@  1 runner  staff   361 Dec 28 08:34 Memory.plist
+-rw-r--r--@  1 runner  staff   393 Dec 28 08:34 MigrationHistory-change.plj
+-rw-r--r--@  1 runner  staff   244 Dec 28 08:34 MigrationHistory.plist
+-rw-r--r--@  1 runner  staff     0 Dec 28 08:34 Person-change.plj
+-rw-r--r--@  1 runner  staff   361 Dec 28 08:34 Person.plist
+-rw-r--r--@  1 runner  staff     0 Dec 28 08:34 ProjectAlbum-change.plj
+-rw-r--r--@  1 runner  staff   361 Dec 28 08:34 ProjectAlbum.plist
+-rw-r--r--@  1 runner  staff     0 Dec 28 08:34 SocialGroup-change.plj
+-rw-r--r--@  1 runner  staff   361 Dec 28 08:34 SocialGroup.plist
+
+/Users/runner/Pictures/Photos Library.photoslibrary/resources/streams:
+total 0
+drwxr-xr-x@ 2 runner  staff   64 Dec 28 08:34 .
+drwxr-xr-x@ 7 runner  staff  224 Dec 28 08:34 ..
+
+/Users/runner/Pictures/Photos Library.photoslibrary/scopes:
+total 0
+drwxr-xr-x@ 5 runner  staff  160 Dec 28 08:34 .
+drwxr-xr-x@ 9 runner  staff  288 Dec 28 08:34 ..
+drwxr-xr-x@ 2 runner  staff   64 Dec 28 08:34 cloudsharing
+drwxr-xr-x@ 2 runner  staff   64 Dec 28 08:34 momentshared
+drwxr-xr-x@ 2 runner  staff   64 Dec 28 08:34 syndication
+
+/Users/runner/Pictures/Photos Library.photoslibrary/scopes/cloudsharing:
+total 0
+drwxr-xr-x@ 2 runner  staff   64 Dec 28 08:34 .
+drwxr-xr-x@ 5 runner  staff  160 Dec 28 08:34 ..
+
+/Users/runner/Pictures/Photos Library.photoslibrary/scopes/momentshared:
+total 0
+drwxr-xr-x@ 2 runner  staff   64 Dec 28 08:34 .
+drwxr-xr-x@ 5 runner  staff  160 Dec 28 08:34 ..
+
+/Users/runner/Pictures/Photos Library.photoslibrary/scopes/syndication:
+total 0
+drwxr-xr-x@ 2 runner  staff   64 Dec 28 08:34 .
+drwxr-xr-x@ 5 runner  staff  160 Dec 28 08:34 ..
+
+/Users/runner/TestRoll:
+total 456
+drwxr-xr-x   8 runner  staff    256 Dec 28 08:31 .
+drwxr-xr-x  39 runner  staff   1248 Dec 28 08:33 ..
+-rw-r--r--   1 runner  staff  36764 Dec 28 08:29 frame01.png
+-rw-r--r--   1 runner  staff  35650 Dec 28 08:30 frame02.png
+-rw-r--r--   1 runner  staff  37345 Dec 28 08:30 frame03.png
+-rw-r--r--   1 runner  staff  35516 Dec 28 08:30 frame04.png
+-rw-r--r--   1 runner  staff  36946 Dec 28 08:31 frame05.png
+-rw-r--r--   1 runner  staff  37883 Dec 28 08:31 frame06.png
+
+exports:
+total 0
+drwxr-xr-x  2 runner  staff   64 Dec 28 08:28 .
+drwxr-xr-x  6 runner  staff  192 Dec 28 08:28 ..

@@ -1,0 +1,491 @@
+{
+ "id": 1,
+ "ok": true,
+ "result": {
+  "active": 1,
+  "activeMask": null,
+  "activity": [],
+  "agents": {
+   "allowed": false,
+   "error": null,
+   "launchFlags": true,
+   "mcpFlag": false,
+   "port": 7980
+  },
+  "canvasRect": [
+   270.0,
+   42.0,
+   1011.5,
+   880.0
+  ],
+  "copied": null,
+  "export": {
+   "last": null,
+   "running": null
+  },
+  "faceScan": {
+   "focused": true,
+   "indexed": 0,
+   "pace": "normal",
+   "pending": 0
+  },
+  "fileDialogs": [],
+  "hoverPreview": null,
+  "imageRect": null,
+  "import": null,
+  "libraryProblem": null,
+  "loupe": null,
+  "memory": {
+   "budget": 1610612736,
+   "cacheBudget": 805306368,
+   "engineBytes": 28142784,
+   "fullSource": {
+    "bytes": 0,
+    "count": 0
+   },
+   "gpu": {
+    "allocated": 0,
+    "pooled": 0,
+    "retired": 0
+   },
+   "previewSources": {
+    "bytes": 0,
+    "count": 0
+   },
+   "rendered": {
+    "bytes": 2974464,
+    "count": 12
+   },
+   "stageCaches": {
+    "budgetBytes": 402653184,
+    "count": 0,
+    "cpuBytes": 0,
+    "gpuBytes": 0,
+    "sharedSourceBytes": 0,
+    "trimmed": 0
+   },
+   "textures": {
+    "bytes": 1486848,
+    "count": 6,
+    "cpuCopyBytes": 1486848
+   },
+   "thumbSources": {
+    "bytes": 25168320,
+    "count": 12
+   },
+   "workBytes": 0,
+   "workLimit": 402653184
+  },
+  "notices": [],
+  "perf": {
+   "fps": 21.749969566073105,
+   "frameMs": 11.235224000003655,
+   "gpu": "Apple Paravirtual device (Metal)",
+   "gpuFallback": null,
+   "gpuReason": null,
+   "gpuWindowDevice": true,
+   "lastMerge": null,
+   "lastRenderMs": 0.0,
+   "logicMs": 0.20200700000714278,
+   "loupeSteps": {
+    "current": null,
+    "steps": [],
+    "total": 0
+   },
+   "mainOnGpu": false,
+   "maxUpdateMs": 214.36650900000677,
+   "mergeRunning": false,
+   "pendingSlots": [],
+   "previewCache": {
+    "diskBudget": 2147483648,
+    "diskHits": 0,
+    "diskMisses": 12,
+    "diskWrites": 12,
+    "loupeEdge": 0,
+    "memBytes": 2974464,
+    "memEntries": 12
+   },
+   "renderQueue": 0,
+   "rendersDone": 18,
+   "rendersInFlight": 0,
+   "screenTextures": true,
+   "thumbTextures": 6,
+   "thumbsMade": 6,
+   "updateMs": 11.437231000010797,
+   "variantTextures": 0,
+   "viewFollowed": 2,
+   "viewWorkedOut": 1
+  },
+  "pixelsPerPoint": 1.0,
+  "quitPrompt": null,
+  "scan": null,
+  "scroll": {
+   "filmstrip": null,
+   "grid": 0.0
+  },
+  "selection": [
+   1,
+   2,
+   3,
+   4,
+   5,
+   6
+  ],
+  "status": "",
+  "tasks": [],
+  "ui": {
+   "autoAdvance": false,
+   "beforeAfter": "off",
+   "brushAutoMask": false,
+   "brushDensity": 100.0,
+   "brushErase": false,
+   "brushFeather": 50.0,
+   "brushFlow": 60.0,
+   "brushPressure": true,
+   "brushSize": 0.03999999910593033,
+   "clickZoom": 100,
+   "cropDefaultAspect": null,
+   "cropOverlay": "thirds",
+   "cropOverlayOrient": 0,
+   "curveChannel": "parametric",
+   "docking": {
+    "hidden": [
+     [
+      "presets",
+      {
+       "anchor": "tools",
+       "floating": null,
+       "group": {
+        "column": {
+         "iconic": false,
+         "iconic_width": null,
+         "side": "End",
+         "width": 300.0
+        },
+        "height": null,
+        "minimized": false
+       },
+       "placement": {
+        "Column": {
+         "after": true
+        }
+       },
+       "sibling": [],
+       "size": null,
+       "stack": null
+      }
+     ]
+    ],
+    "layout": {
+     "floating": [],
+     "root": {
+      "Split": {
+       "axis": "X",
+       "first": {
+        "Dock": {
+         "columns": [
+          {
+           "groups": [
+            {
+             "active": 0,
+             "height": null,
+             "minimized": false,
+             "panels": [
+              "library"
+             ]
+            }
+           ],
+           "iconic": false,
+           "iconic_width": null,
+           "width": 268.0
+          }
+         ],
+         "side": "Start"
+        }
+       },
+       "second": {
+        "Split": {
+         "axis": "X",
+         "first": {
+          "Tabs": {
+           "active": 0,
+           "panels": [
+            "canvas"
+           ]
+          }
+         },
+         "second": {
+          "Dock": {
+           "columns": [
+            {
+             "groups": [
+              {
+               "active": 0,
+               "height": null,
+               "minimized": false,
+               "panels": [
+                "tools"
+               ]
+              }
+             ],
+             "iconic": false,
+             "iconic_width": null,
+             "width": 270.0
+            }
+           ],
+           "side": "End"
+          }
+         },
+         "size": {
+          "FixedSecond": 570.0
+         }
+        }
+       },
+       "size": {
+        "FixedFirst": 268.0
+       }
+      }
+     }
+    },
+    "version": 4
+   },
+   "dockingVersion": 1,
+   "eye": 0,
+   "eyePet": false,
+   "faceBoxes": true,
+   "filmstrip": true,
+   "filterBar": false,
+   "foldedSections": [
+    "neg-look",
+    "neg-tone",
+    "neg-color",
+    "neg-detail",
+    "neg-setup"
+   ],
+   "fullscreen": false,
+   "gradingMode": "3way",
+   "gridInfo": "filename",
+   "hdrVisualize": false,
+   "hiddenLocations": [],
+   "histogram": true,
+   "importThumbSize": 116.0,
+   "infoOverlay": "off",
+   "keywordListOpen": [],
+   "keywordingView": "keywords",
+   "language": "en",
+   "layoutImage": {
+    "matte": 0.0,
+    "opacity": 1.0,
+    "path": "",
+    "show": false
+   },
+   "leftPanel": true,
+   "leftWidth": 268.0,
+   "lensBlurBrushAmount": 100.0,
+   "localRoots": [],
+   "map": {
+    "activePinPhoto": null,
+    "centerLat": 45.57,
+    "centerLon": -73.2,
+    "filter": "none",
+    "legendOpen": true,
+    "locked": false,
+    "navigatorOpen": true,
+    "navigatorZoom": 3.0,
+    "showFilterBar": true,
+    "showPins": true,
+    "tracklogPath": null,
+    "tracklogVisible": true,
+    "zoom": 12.0
+   },
+   "maskOverlayAll": false,
+   "maskOverlayColor": [
+    230,
+    30,
+    40
+   ],
+   "maskOverlayMode": "color",
+   "maskOverlayOpacity": 50.0,
+   "maskPins": true,
+   "mixerAdjust": "hsl",
+   "mixerGroup": "hue",
+   "mixerMode": "red",
+   "mixerTab": "mixer",
+   "navigator": true,
+   "openFlyouts": [],
+   "openSections": [
+    "light"
+   ],
+   "pan": [
+    0.5,
+    0.5
+   ],
+   "pixelFormat": "rgb",
+   "pixelValues": true,
+   "pointColor": 0,
+   "pointColorVisualize": false,
+   "presetThumbs": false,
+   "presets": false,
+   "proof": {
+    "destWarning": false,
+    "displayWarning": false,
+    "space": "srgb"
+   },
+   "proofPaperInk": false,
+   "removeFeather": 50.0,
+   "removeOpacity": 100.0,
+   "removeSize": 0.019999999552965164,
+   "renamingComponent": null,
+   "right": "edit",
+   "rightWidth": 270.0,
+   "scope": null,
+   "search": "",
+   "secondWindow": false,
+   "seenVersion": "0.22.0",
+   "settings": {
+    "appearanceMode": "dark",
+    "askBeforeDelete": true,
+    "askBeforeMove": true,
+    "atLaunch": "last",
+    "backgroundPrep": {
+     "culling": {
+      "ahead": 5,
+      "eyeAhead": 8,
+      "previews": true,
+      "scope": "all"
+     },
+     "develop": {
+      "ahead": 2,
+      "scope": "all"
+     },
+     "library": {
+      "ahead": 5,
+      "eyeAhead": 8,
+      "previews": true,
+      "scope": "all"
+     }
+    },
+    "checkForUpdatesAtStart": true,
+    "closeDialogsOutside": false,
+    "composeWindow": false,
+    "convertOnImport": true,
+    "darkTheme": "charcoal",
+    "displayProfile": "",
+    "externalEditor": "",
+    "externalFile": {
+     "bitDepth": 16,
+     "colorSpace": "adobeRgb",
+     "format": "tiff"
+    },
+    "favoriteThemes": [],
+    "filmBadges": true,
+    "filmNames": true,
+    "filmOnly": true,
+    "focusPoint": false,
+    "gpu": true,
+    "gridBadges": "auto",
+    "hotPixelLimit": 0.20000000298023224,
+    "importDroppedDirectly": false,
+    "infoSelectedPhotos": true,
+    "keymap": {},
+    "keywordChips": "paths",
+    "lensDatabase": "ask",
+    "libraryPath": "",
+    "lightTheme": "silver",
+    "lightroomImport": "ask",
+    "loupeInfo": {
+     "briefly": "off",
+     "info1": [
+      "fileName",
+      "captureDate",
+      "dimensions"
+     ],
+     "info2": [
+      "fileName",
+      "exposure",
+      "cameraAndLens"
+     ]
+    },
+    "loupeMessages": true,
+    "memoryMb": 0,
+    "photocraftFile": {
+     "bitDepth": 16,
+     "colorSpace": "adobeRgb",
+     "format": "psd"
+    },
+    "photocraftPath": "",
+    "previewLimit": 0,
+    "recentLibraries": [
+     "/Users/runner/work/_temp/lib"
+    ],
+    "recentLibrariesOpened": {
+     "/Users/runner/work/_temp/lib": "2026-12-28T08:31:46"
+    },
+    "reduceMotion": null,
+    "startupView": "last",
+    "zoomToFocus": true
+   },
+   "showClipping": false,
+   "showCounts": true,
+   "showFilenames": true,
+   "sidebar": [
+    {
+     "collapsed": false,
+     "hidden": false,
+     "id": "albums"
+    },
+    {
+     "collapsed": false,
+     "hidden": false,
+     "id": "local"
+    },
+    {
+     "collapsed": false,
+     "hidden": false,
+     "id": "byDate"
+    },
+    {
+     "collapsed": false,
+     "hidden": false,
+     "id": "folders"
+    },
+    {
+     "collapsed": false,
+     "hidden": false,
+     "id": "keywords"
+    }
+   ],
+   "singlePanel": false,
+   "softProof": false,
+   "spotsThreshold": 50.0,
+   "thumbSize": 220.0,
+   "tool": "",
+   "toolOverlay": "auto",
+   "vectorscope": {
+    "brightness": "normal",
+    "color": true,
+    "extents": false,
+    "rings": false,
+    "skinTones": true,
+    "targets": true,
+    "zoom": 1
+   },
+   "view": "photoGrid",
+   "visualizeSpots": false,
+   "window": {
+    "size": [
+     1600.0,
+     970.0
+    ],
+    "zoomed": false
+   },
+   "zoom": "fit"
+  },
+  "unsaved": null,
+  "widgetCount": 137,
+  "window": [
+   1600.0,
+   970.0
+  ]
+ }
+}
