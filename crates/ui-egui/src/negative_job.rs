@@ -82,8 +82,13 @@ pub(crate) fn command(app: &mut LightcraftApp, command: &'static str, params: &V
     let count = start(app, command, params, move |app, ctx, end| match end {
         Some(Ok(r)) if command == ROLL => app.toast(ctx, converted_text(&r)),
         Some(Ok(r)) => {
-            let left = r["frames"].as_array().map_or(0, |f| f.iter().filter(|f| f["applied"] != true).count());
-            if left > 0 {
+            let count = |unreadable: bool| {
+                r["frames"].as_array().map_or(0, |f| f.iter().filter(|f| f["applied"] != true && (f["unreadable"] == true) == unreadable).count())
+            };
+            let (left, unread) = (count(false), count(true));
+            if unread > 0 {
+                app.toast(ctx, unreadable_text(unread));
+            } else if left > 0 {
                 let text = "{n} frames could not be matched: too different from this one, or nothing to measure";
                 app.toast(ctx, crate::i18n::tr(text).replace("{n}", &left.to_string()));
             } else if let Some(n) = r["changed"].as_u64().filter(|n| *n > 0) {
@@ -116,8 +121,19 @@ pub(crate) fn ask(app: &mut LightcraftApp, command: &'static str, params: &Value
     }
 }
 
+/// Frames left as they were because their files could not be read.
+fn unreadable_text(n: usize) -> String {
+    crate::i18n::tr_format!("Left out {n} frame{}, file missing or damaged", crate::i18n::plural_s(n), n = n)
+}
+
 /// What Convert Roll answered, as the user reads it.
-fn converted_text(r: &Value) -> String {
+pub(crate) fn converted_text(r: &Value) -> String {
+    let left_out = r["unreadable"].as_array().map_or(0, Vec::len);
+    let text = measured_text(r);
+    if left_out > 0 { format!("{text} · {}", unreadable_text(left_out)) } else { text }
+}
+
+fn measured_text(r: &Value) -> String {
     if let Some(w) = r["baseWarning"].as_str() {
         return crate::i18n::tr(w).to_string();
     }

@@ -41,6 +41,8 @@ struct Frame {
     decoded: Option<Arc<Rgb32f>>,
     /// What the decoder reported, for the catalog's as-shot white balance.
     learned: Option<SourceInfo>,
+    /// Why the scan could not be read (moved, deleted or damaged).
+    unreadable: Option<String>,
 }
 
 impl Frame {
@@ -61,6 +63,7 @@ impl Frame {
             picked,
             decoded: None,
             learned: None,
+            unreadable: None,
         })
     }
 
@@ -98,7 +101,8 @@ impl Steps<'_> {
         Ok(())
     }
 
-    /// Reads the scans of the frames `which` names, a few at once.
+    /// Reads the scans of the frames `which` names, a few at once. One that cannot be read is
+    /// marked, and the others are read all the same.
     fn decode(&self, frames: &mut [Frame], which: &[usize]) -> Result<()> {
         for some in which.chunks(AT_ONCE) {
             self.check()?;
@@ -115,7 +119,13 @@ impl Steps<'_> {
                 .collect();
             for (&i, r) in some.iter().zip(loaded) {
                 let (Some(f), Some(r)) = (frames.get_mut(i), r) else { continue };
-                let r = r.map_err(|e| bad(self.command, e))?;
+                let r = match r {
+                    Ok(r) => r,
+                    Err(e) => {
+                        f.unreadable = Some(e.to_string());
+                        continue;
+                    }
+                };
                 f.info = Some(match r.info {
                     Some(_) => r.info_or(f.header.clone()),
                     None => f.header.clone(),
@@ -170,6 +180,8 @@ enum Outcome {
         frames: Vec<Measured>,
         /// The frames were measured under one white balance.
         shared_wb: bool,
+        /// The frames left out because their scans could not be read, and why.
+        unreadable: Vec<Value>,
     },
     Match {
         /// Per frame after the reference; `None` for one left as it is.
@@ -261,8 +273,14 @@ impl NegativeJob {
         if let Some(t) = task {
             t.progress(0, steps.total);
         }
-        let outcome = match &self.plan {
-            Plan::Roll { process, template, .. } => read_roll(&steps, &mut self.frames, *process, template)?,
+        let outcome = match &mut self.plan {
+            Plan::Roll { lead, process, template, .. } => {
+                let lead_id = self.frames.get(*lead).map(|f| f.id);
+                let outcome = read_roll(&steps, &mut self.frames, *process, template)?;
+                // (frames left out moved the others up)
+                *lead = self.frames.iter().position(|f| Some(f.id) == lead_id).unwrap_or(0);
+                outcome
+            }
             Plan::Match { template } => read_match(&steps, &mut self.frames, template)?,
         };
         steps.check()?;
@@ -270,26 +288,51 @@ impl NegativeJob {
     }
 }
 
-fn read_roll(steps: &Steps, frames: &mut [Frame], process: roll::Process, template: &Negative) -> Result<Outcome> {
+/// Takes the frames that could not be read out of `frames` and into `out`; an error when none is
+/// left.
+fn leave_out_unreadable(c: &str, frames: &mut Vec<Frame>, out: &mut Vec<Value>) -> Result<()> {
+    let mut why = None;
+    frames.retain(|f| {
+        let Some(e) = &f.unreadable else { return true };
+        out.push(json!({"id": f.id.0, "error": e}));
+        why = Some(e.clone());
+        false
+    });
+    match why {
+        Some(e) if frames.is_empty() => Err(bad(c, e)),
+        _ => Ok(()),
+    }
+}
+
+fn read_roll(steps: &Steps, frames: &mut Vec<Frame>, process: roll::Process, template: &Negative) -> Result<Outcome> {
     let c = steps.command;
     // The frames are measured in the camera's channels under one white balance, the roll's:
     // the camera's automatic balance moves from frame to frame, the film's base does not.
-    // A scan read before is not decoded again for what was kept of it.
-    let unread: Vec<usize> = (0..frames.len()).filter(|&i| frames.get(i).is_some_and(|f| f.info.is_none())).collect();
-    steps.decode(frames, &unread)?;
-    let infos: Vec<SourceInfo> = frames.iter().map(|f| f.info.clone().unwrap_or_default()).collect();
-    let wb = lightcraft_pipeline::negative::roll_wb(&infos);
-    let spaces: Vec<Space> = infos
-        .iter()
-        .map(|info| match wb {
-            Some(wb) => lightcraft_pipeline::negative::scan_space_balanced(info, wb),
-            None => lightcraft_pipeline::negative::scan_space_of(info),
-        })
-        .collect();
-    let keys: Vec<String> = frames.iter().zip(&spaces).map(|(f, space)| samples_key(&f.settings, template, *space)).collect();
-    let unsampled: Vec<usize> = frames.iter().zip(&keys).enumerate().filter(|(_, (f, key))| !f.has_samples(key)).map(|(i, _)| i).collect();
-    let missing: Vec<usize> = unsampled.iter().copied().filter(|&i| frames.get(i).is_some_and(|f| f.decoded.is_none())).collect();
-    steps.decode(frames, &missing)?;
+    // A scan read before is not decoded again for what was kept of it. A scan that turns out
+    // unreadable leaves the roll, and what the others share is worked out again without it.
+    let mut unreadable = Vec::new();
+    let (wb, spaces, keys, unsampled) = loop {
+        let unread: Vec<usize> = (0..frames.len()).filter(|&i| frames.get(i).is_some_and(|f| f.info.is_none())).collect();
+        steps.decode(frames, &unread)?;
+        leave_out_unreadable(c, frames, &mut unreadable)?;
+        let infos: Vec<SourceInfo> = frames.iter().map(|f| f.info.clone().unwrap_or_default()).collect();
+        let wb = lightcraft_pipeline::negative::roll_wb(&infos);
+        let spaces: Vec<Space> = infos
+            .iter()
+            .map(|info| match wb {
+                Some(wb) => lightcraft_pipeline::negative::scan_space_balanced(info, wb),
+                None => lightcraft_pipeline::negative::scan_space_of(info),
+            })
+            .collect();
+        let keys: Vec<String> = frames.iter().zip(&spaces).map(|(f, space)| samples_key(&f.settings, template, *space)).collect();
+        let unsampled: Vec<usize> = frames.iter().zip(&keys).enumerate().filter(|(_, (f, key))| !f.has_samples(key)).map(|(i, _)| i).collect();
+        let missing: Vec<usize> = unsampled.iter().copied().filter(|&i| frames.get(i).is_some_and(|f| f.decoded.is_none())).collect();
+        steps.decode(frames, &missing)?;
+        if frames.iter().all(|f| f.unreadable.is_none()) {
+            break (wb, spaces, keys, unsampled);
+        }
+        leave_out_unreadable(c, frames, &mut unreadable)?;
+    };
     for some in unsampled.chunks(AT_ONCE) {
         steps.check()?;
         let read: Vec<Result<_>> = some
@@ -328,7 +371,7 @@ fn read_roll(steps: &Steps, frames: &mut [Frame], process: roll::Process, templa
         .zip(films)
         .map(|((m, space), film)| Measured { measurement: lightcraft_pipeline::negative::stored(m), from_border: m.base_from_border, space, film })
         .collect();
-    Ok(Outcome::Roll { frames, shared_wb: wb.is_some() })
+    Ok(Outcome::Roll { frames, shared_wb: wb.is_some(), unreadable })
 }
 
 fn read_match(steps: &Steps, frames: &mut [Frame], template: &Negative) -> Result<Outcome> {
@@ -337,6 +380,9 @@ fn read_match(steps: &Steps, frames: &mut [Frame], template: &Negative) -> Resul
     let rd = reference.settings.clone();
     if !reference.has_picked(&picked_key(&rd, rd.negative.border)) {
         steps.decode(std::slice::from_mut(reference), &[0])?;
+        if let Some(e) = &reference.unreadable {
+            return Err(bad(c, e.clone()));
+        }
         if let Some(src) = reference.decoded.take() {
             reference.picked = Some((picked_key(&rd, rd.negative.border), Arc::new(overall(&src, &rd))));
         }
@@ -386,6 +432,9 @@ fn read_match(steps: &Steps, frames: &mut [Frame], template: &Negative) -> Resul
         .par_iter()
         .zip(unread)
         .map(|(f, unread)| {
+            if let Some(e) = &f.unreadable {
+                return Err(e.clone());
+            }
             let mut d = (*f.settings).clone();
             let measured = match d.negative.measured.filter(|_| rolled(&d)) {
                 Some(m) => Ok((m, d.negative.scan_space, d.negative.roll.clone())),
@@ -416,7 +465,11 @@ fn read_match(steps: &Steps, frames: &mut [Frame], template: &Negative) -> Resul
             let ((matched, error), d) = match outcome {
                 Ok(o) => o,
                 Err(e) => {
-                    report.push(json!({"id": id, "skipped": e}));
+                    let mut skipped = json!({"id": id, "skipped": e});
+                    if f.unreadable.is_some() {
+                        skipped["unreadable"] = json!(true);
+                    }
+                    report.push(skipped);
                     return None;
                 }
             };
@@ -457,7 +510,7 @@ impl Read {
         }
         let c = job.command;
         match (job.plan, outcome) {
-            (Plan::Roll { lead, process, choices, template, picked }, Outcome::Roll { frames, shared_wb }) => {
+            (Plan::Roll { lead, process, choices, template, picked }, Outcome::Roll { frames, shared_wb, unreadable }) => {
                 let label = "Convert Roll";
                 // the picked film edge, as it reads in the space the roll was measured in: under a shared
                 // white balance that is one colour on every raw frame
@@ -499,6 +552,9 @@ impl Read {
                 let n = ops.len();
                 s.commit(label, Op::Batch { ops })?;
                 let mut out = json!({"changed": n, "process": process.name(), "frames": report});
+                if !unreadable.is_empty() {
+                    out["unreadable"] = json!(unreadable);
+                }
                 if sharpened > 0 {
                     out["sharpening"] = json!("set for film grain");
                 }

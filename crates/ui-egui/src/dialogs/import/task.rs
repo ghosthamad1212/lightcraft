@@ -573,8 +573,9 @@ fn convert_roll(app: &mut LightcraftApp, ctx: &egui::Context, task: &ImportTask)
     let (mut msg, said) = (summary.clone(), warnings.clone());
     let started = crate::negative_job::start(app, crate::negative_job::ROLL, &p, move |app, ctx, end| {
         match end {
-            Some(Ok(_)) => {
-                msg.push_str(&crate::i18n::tr_format!(" · {n} converted", n = ids.len()));
+            Some(Ok(r)) => {
+                let n = r["changed"].as_u64().unwrap_or(0);
+                msg.push_str(&crate::i18n::tr_format!(" · {n} converted", n = n));
                 if !moved_on && at == (app.session.selection.clone(), app.session.source) {
                     let _ = app.run("library.select", json!({"ids": ids}));
                 }

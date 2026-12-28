@@ -293,6 +293,32 @@ fn a_film_edge_picked_on_one_frame_sets_the_rolls_base_and_matching_keeps_it() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A scan moved or damaged since its import does not hold up the roll: the others are converted
+/// and matched, and the answer names the ones left out.
+#[test]
+fn a_roll_with_an_unreadable_scan_converts_and_matches_the_rest() {
+    let (dir, _) = exposure_roll("unreadable");
+    let mut s = Session::new().with_fs();
+    let r = s.execute("library.import", &json!({"paths": [dir.to_string_lossy()]})).unwrap();
+    let mut ids: Vec<crate::PhotoId> = r["imported"].as_array().unwrap().iter().filter_map(|v| v.as_u64()).map(crate::PhotoId).collect();
+    ids.sort_by_key(|id| s.catalog.photo(*id).unwrap().file_name.clone());
+    let all: Vec<u64> = ids.iter().take(3).map(|i| i.0).collect();
+    // the first is the active one, whose settings the roll takes
+    std::fs::remove_file(dir.join("a_normal.png")).unwrap();
+    s.selection = crate::Selection::single(ids[0]);
+    let r = s.execute("develop.negativeRoll", &json!({"ids": all, "preset": "Portra 400"})).unwrap();
+    assert_eq!(r["changed"], 2, "{r}");
+    assert_eq!(r["unreadable"][0]["id"], all[0], "{r}");
+    let enabled = |s: &Session, i: usize| s.develop_of(ids[i]).unwrap().negative.enabled;
+    assert!(!enabled(&s, 0) && enabled(&s, 1) && enabled(&s, 2));
+    s.selection = crate::Selection::single(ids[1]);
+    let r = s.execute("develop.negativeMatch", &json!({"ids": all})).unwrap();
+    assert!(r["frames"].as_array().unwrap().iter().any(|f| f["id"] == all[0] && f["unreadable"] == true), "{r}");
+    // with nothing readable there is nothing to convert
+    assert!(s.execute("develop.negativeRoll", &json!({"ids": [all[0]]})).is_err());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// A click that misses the film edge and lands in the picture stores a base denser than the picture's
 /// own thinnest part, which prints it dark: the pick says so, and so does the conversion until the
 /// base is cleared or picked again.
