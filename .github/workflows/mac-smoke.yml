@@ -8,8 +8,8 @@ permissions:
   contents: write
   actions: read
 env:
-  BUILD_RUN: "52247110710"
-  BUILD_SHA: 380185d1c9fd67fa86276ea0bf935a0d0a93e12c
+  BUILD_RUN: "52273106466"
+  BUILD_SHA: bace08411c24b5cb9c8d32345e8e7a757df5c67f
 jobs:
   shipped:
     name: Launch the downloaded build (${{ matrix.os }})
@@ -91,12 +91,11 @@ jobs:
         env: { GH_TOKEN: "${{ github.token }}" }
         run: bash .smoke/publish.sh "shipped-${{ matrix.os }}" "$PWD/shots"
   driven:
-    if: false
     name: Fixed commit, driven through the film screens (${{ matrix.os }})
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-15-intel, macos-26]
+        os: [macos-15-intel]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 120
     steps:
