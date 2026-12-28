@@ -5,7 +5,7 @@ on:
     branches: [ci/mac-smoke]
 concurrency: { group: mac-smoke, cancel-in-progress: true }
 permissions:
-  contents: read
+  contents: write
   actions: read
 env:
   BUILD_RUN: "52189487455"
@@ -62,15 +62,37 @@ jobs:
           sleep 20
           screencapture -x shots/a3-quarantined.png
           pgrep -fl LightCraft || echo 'NOT RUNNING'
+      - name: Seal the bundle (ad-hoc) and check it as a download
+        timeout-minutes: 5
+        run: |
+          pkill -x LightCraft || true
+          mkdir fixed fixedq && ditto -x -k dl/*.zip fixed
+          F="$(echo "$PWD"/fixed/*.app)"
+          codesign --force --sign - "$F"
+          { codesign --verify --deep --strict --verbose=2 "$F"; spctl --assess --type execute -vv "$F" || true; } 2>&1 | tee shots/signing.txt
+          (cd fixed && ditto -c -k --norsrc --noextattr --noacl --keepParent *.app ../LightCraft-mac-signed.zip)
+          ditto -x -k LightCraft-mac-signed.zip fixedq
+          Q="$(echo "$PWD"/fixedq/*.app)"
+          codesign --verify --deep --strict "$Q"
+          xattr -w com.apple.quarantine "0083;$(printf %x "$(date +%s)");Safari;" "$Q"
+          killall CoreServicesUIAgent 2>/dev/null || true
+          open -n "$Q" &
+          sleep 20
+          screencapture -x shots/a4-sealed-quarantined.png
+      - uses: actions/upload-artifact@v4
+        if: matrix.os == 'macos-15'
+        with: { name: LightCraft-mac-signed, path: LightCraft-mac-signed.zip, retention-days: 14 }
       - name: Collect crash reports and logs
         if: always()
         timeout-minutes: 5
         run: |
           cp ~/Library/Logs/DiagnosticReports/*ightCraft* shots/ 2>/dev/null || true
           find ~/Library -name 'lightcraft*.log' -exec sh -c 'echo "=== $1"; cat "$1"' _ {} \; | tee shots/app.log
-      - uses: actions/upload-artifact@v4
+      - name: Publish pictures
         if: always()
-        with: { name: 'shots-shipped-${{ matrix.os }}', path: shots }
+        timeout-minutes: 5
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: bash .smoke/publish.sh "shipped-${{ matrix.os }}" "$PWD/shots"
   driven:
     name: Same commit, driven through every film screen
     runs-on: macos-15
@@ -97,6 +119,8 @@ jobs:
           sleep 5; kill -0 $APP 2>/dev/null && { echo 'still running after quit'; kill $APP; } || true
           cat shots/stdout.log
           ls -laR exports "$HOME/TestRoll" "$HOME/Pictures" | tee shots/files.txt
-      - uses: actions/upload-artifact@v4
+      - name: Publish pictures
         if: always()
-        with: { name: shots-driven, path: shots }
+        timeout-minutes: 5
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: bash tools/.smoke/publish.sh driven "$PWD/shots"
