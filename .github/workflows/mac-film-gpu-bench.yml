@@ -22,7 +22,8 @@ jobs:
       - name: Machine
         run: sysctl -n machdep.cpu.brand_string hw.ncpu hw.memsize; system_profiler SPDisplaysDataType
       - name: GPU against CPU tests on Metal
-        run: cargo test --release --locked -p lightcraft-gpu --test it -- film:: equivalence:: --nocapture
+        run: |
+          cargo test --release --locked -p lightcraft-gpu --test it -- film:: equivalence:: --nocapture
       - name: Build the command-line tool
         run: cargo build --release --locked -p lightcraft-cli
       - name: Time 24 MP exports
