@@ -77,13 +77,16 @@ for preset in ["Standard", "Portra 800"]:
                 path = os.path.join(work, f"{mode}-{i}-{preset.replace(' ', '')}.{kind}")
                 if os.path.exists(path):
                     os.remove(path)
-                extra = ["tiffCompression=none", "bitDepth=16"] if kind == "tif" else []
+                extra = ["tiffCompression=none", "bitDepth=8"] if kind == "tif" else []
                 t = time.monotonic()
-                r = subprocess.run([cli, "run", "--import", frame, "develop.negative", f"preset={preset}", "app.export", f"path={path}", *extra],
+                r = subprocess.run([cli, "run", "--import", frame, "develop.negative", f"preset={preset}", "app.export", f"path={path}", "percent=100", *extra],
                                    env={**os.environ, **env}, capture_output=True, text=True)
                 times[kind].append(time.monotonic() - t)
                 if r.returncode or not os.path.exists(path):
                     sys.exit(f"{mode} failed:\n{r.stdout}\n{r.stderr}")
+                # a GPU mode that fell back to the CPU would compare the CPU with itself
+                if mode != "cpu" and "rendering on the CPU" in r.stderr:
+                    sys.exit(f"{mode} did not use the GPU:\n{r.stderr[-2000:]}")
                 if kind == "tif":
                     out[mode, i] = path
         print(f"{preset:10} {mode:16} whole run per frame, seconds: " +
@@ -92,7 +95,7 @@ for preset in ["Standard", "Portra 800"]:
         for i in range(len(frames)):
             x, depth = samples(out[a, i])
             y, _ = samples(out[b, i])
-            assert len(x) == len(y)
+            assert len(x) == len(y) == w * h * 3, (len(x), len(y))
             step = 257 if depth == 16 else 1  # report in 8-bit steps
             total = worst = 0
             for p, q in zip(x, y):
@@ -104,7 +107,7 @@ for preset in ["Standard", "Portra 800"]:
             ok &= mean < 0.5 and worst <= 3
 if os.environ.get("PROFILE"):
     for mode, env in MODES:
-        r = subprocess.run([cli, "run", "--import", frames[0], "develop.negative", "preset=Portra 800", "app.export", f"path={work}/p-{mode}.jpg"],
+        r = subprocess.run([cli, "run", "--import", frames[0], "develop.negative", "preset=Portra 800", "app.export", f"path={work}/p-{mode}.jpg", "percent=100"],
                            env={**os.environ, **env, "LIGHTCRAFT_PROFILE": "1"}, capture_output=True, text=True)
         print(f"--- {mode}\n{r.stderr[-6000:]}")
 sys.exit(0 if ok else "outputs differ beyond the bounds")
