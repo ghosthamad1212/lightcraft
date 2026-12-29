@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Time `lightcraft-cli` Convert Negative exports with the GPU off, with only the film math on the
-CPU, and with everything on the GPU; then compare the files. Usage: film_gpu_bench.py CLI WORKDIR [WIDTH HEIGHT]"""
-import array, math, os, random, struct, subprocess, sys, time
+"""Time full-size `lightcraft-cli` Convert Negative exports with the GPU off, with only the film math
+on the CPU, and with everything on the GPU; then compare the files. Usage: film_gpu_bench.py CLI WORKDIR [WIDTH HEIGHT]"""
+import array, json, math, os, random, struct, subprocess, sys, time
 
 cli, work = os.path.abspath(sys.argv[1]), sys.argv[2]
 w, h = (int(sys.argv[3]), int(sys.argv[4])) if len(sys.argv) > 4 else (6000, 4000)
@@ -60,54 +60,49 @@ def samples(path):
         a.byteswap()
     return a, tags[258][0]
 
-frames = []
-for i in range(3):
-    p = os.path.join(work, f"scan{i}.tif")
-    write_tiff(p, i)
-    frames.append(p)
+frame = os.path.join(work, "scan.tif")
+write_tiff(frame, 0)
 
+# Each mode is one process that exports several times: the first export pays for whatever the
+# graphics driver does once (kernel compilation, allocations), the later ones are what a roll costs.
 MODES = [("cpu", {"LIGHTCRAFT_GPU": "0"}), ("gpu_film_on_cpu", {"LIGHTCRAFT_GPU_FILM": "0"}), ("gpu", {})]
+EXPORTS = [("jpg", []), ("jpg", []), ("jpg", []), ("tif8", ["tiffCompression=none", "bitDepth=8"]),
+           ("tif16", ["tiffCompression=none", "bitDepth=16"]), ("tif16", ["tiffCompression=none", "bitDepth=16"])]
 ok = True
-for preset in ["Standard", "Portra 800"]:
-    out = {}
-    for mode, env in MODES:
-        times = {"jpg": [], "tif": []}
-        for kind in times:
-            for i, frame in enumerate(frames):
-                path = os.path.join(work, f"{mode}-{i}-{preset.replace(' ', '')}.{kind}")
-                if os.path.exists(path):
-                    os.remove(path)
-                extra = ["tiffCompression=none", "bitDepth=8"] if kind == "tif" else []
-                t = time.monotonic()
-                r = subprocess.run([cli, "run", "--import", frame, "develop.negative", f"preset={preset}", "app.export", f"path={path}", "percent=100", *extra],
-                                   env={**os.environ, **env}, capture_output=True, text=True)
-                times[kind].append(time.monotonic() - t)
-                if r.returncode or not os.path.exists(path):
-                    sys.exit(f"{mode} failed:\n{r.stdout}\n{r.stderr}")
-                # a GPU mode that fell back to the CPU would compare the CPU with itself
-                if mode != "cpu" and "rendering on the CPU" in r.stderr:
-                    sys.exit(f"{mode} did not use the GPU:\n{r.stderr[-2000:]}")
-                if kind == "tif":
-                    out[mode, i] = path
-        print(f"{preset:10} {mode:16} whole run per frame, seconds: " +
-              "  ".join(f"{k} {sum(v) / len(v):.2f} ({' '.join(f'{x:.2f}' for x in v)})" for k, v in times.items()), flush=True)
-    for a, b in [("cpu", "gpu"), ("gpu_film_on_cpu", "gpu")]:
-        for i in range(len(frames)):
-            x, depth = samples(out[a, i])
-            y, _ = samples(out[b, i])
-            assert len(x) == len(y) == w * h * 3, (len(x), len(y))
-            step = 257 if depth == 16 else 1  # report in 8-bit steps
-            total = worst = 0
-            for p, q in zip(x, y):
-                d = abs(p - q)
-                total += d
-                worst = max(worst, d)
-            mean, worst = total / len(x) / step, worst / step
-            print(f"{preset:10} frame {i} {a} vs {b}: mean {mean:.4f}  max {worst:.3f} (8-bit steps)", flush=True)
-            ok &= mean < 0.5 and worst <= 3
-if os.environ.get("PROFILE"):
-    for mode, env in MODES:
-        r = subprocess.run([cli, "run", "--import", frames[0], "develop.negative", "preset=Portra 800", "app.export", f"path={work}/p-{mode}.jpg", "percent=100"],
-                           env={**os.environ, **env, "LIGHTCRAFT_PROFILE": "1"}, capture_output=True, text=True)
-        print(f"--- {mode}\n{r.stderr[-6000:]}")
+out = {}
+for mode, env in MODES:
+    cmd = [cli, "run", "--import", frame, "develop.negative", "preset=Portra 800"]
+    paths = []
+    for n, (kind, extra) in enumerate(EXPORTS):
+        path = os.path.join(work, f"{mode}-{n}.{kind[:3]}")
+        if os.path.exists(path):
+            os.remove(path)
+        cmd += ["app.export", f"path={path}", "percent=100", *extra]
+        paths.append(path)
+        out[mode, kind] = path
+    t = time.monotonic()
+    r = subprocess.run(cmd, env={**os.environ, **env, "LIGHTCRAFT_PROFILE": "1"}, capture_output=True, text=True)
+    total = time.monotonic() - t
+    if r.returncode or not all(map(os.path.exists, paths)):
+        sys.exit(f"{mode} failed:\n{r.stdout[-3000:]}\n{r.stderr[-3000:]}")
+    # a GPU mode that fell back to the CPU would compare the CPU with itself
+    if mode != "cpu" and ("rendering on the CPU" in r.stderr or "gpu finish" not in r.stderr):
+        sys.exit(f"{mode} did not use the GPU:\n{r.stderr[-3000:]}")
+    ms = [json.loads(line)["ms"] for line in r.stdout.splitlines() if line.startswith('{"command":"app.export"')]
+    print(f"{mode:16} export seconds: " + "  ".join(f"{k} {v / 1000:.2f}" for (k, _), v in zip(EXPORTS, ms)) + f"   (process {total:.1f})", flush=True)
+    print(f"--- {mode} stages\n{r.stderr}", flush=True)
+for a, b in [("cpu", "gpu"), ("gpu_film_on_cpu", "gpu")]:
+    for kind in ["tif8", "tif16"]:
+        x, depth = samples(out[a, kind])
+        y, _ = samples(out[b, kind])
+        assert len(x) == len(y) == w * h * 3, (len(x), len(y))
+        step = 257 if depth == 16 else 1  # report in 8-bit steps
+        total = worst = 0
+        for p, q in zip(x, y):
+            d = abs(p - q)
+            total += d
+            worst = max(worst, d)
+        mean, worst = total / len(x) / step, worst / step
+        print(f"{kind} {a} vs {b}: mean {mean:.4f}  max {worst:.3f} (8-bit steps)", flush=True)
+        ok &= mean < 0.5 and worst <= 3
 sys.exit(0 if ok else "outputs differ beyond the bounds")

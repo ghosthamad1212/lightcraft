@@ -129,7 +129,7 @@ pub fn last_fallback() -> Option<String> {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Fallback {
     /// The GPU was not tried: it is unavailable, disabled or closing ([`unavailable_reason`]), or
-    /// the request is one only the CPU renders (high bit depth, soft proof, HDR range overlay).
+    /// the request is one only the CPU renders (device-profile soft proof, HDR range overlay).
     NotTried,
     /// The render was tried on the GPU and failed, for this reason (the same text
     /// [`last_fallback`] reports). The CPU renders it instead.
@@ -617,16 +617,14 @@ pub fn render(src: &Arc<Rgb32f>, info: &SourceInfo, s: &DevelopSettings, req: &R
 }
 
 /// Whether the GPU renders requests of this kind at all (a given render can still fall back to
-/// the CPU): the kernel writes 8-bit output and the float HDR render (`F32Hdr`, in
-/// [`Rendered::deep`](lightcraft_pipeline::Rendered::deep)); 16-bit and linear float exports render
-/// on the CPU, and so do soft proofs against an output-device profile (`device_proof`: its 3D table
-/// is CPU-side) and Visualize HDR, which draws the float render over the 8-bit one. [`try_render`]
-/// follows it, and the loupe sizes its slider-drag drafts by it (issue #330), so the two can't drift
-/// apart.
-pub fn handles(depth: lightcraft_pipeline::OutputDepth, device_proof: bool, overlay: lightcraft_pipeline::Overlay) -> bool {
-    matches!(depth, lightcraft_pipeline::OutputDepth::U8 | lightcraft_pipeline::OutputDepth::F32Hdr)
-        && !device_proof
-        && overlay != lightcraft_pipeline::Overlay::HdrRange
+/// the CPU). The kernel writes 8-bit output, and linear float samples that serve the float HDR
+/// render, linear float exports and (quantised on the way back) 16-bit ones, in
+/// [`Rendered::deep`](lightcraft_pipeline::Rendered::deep). Soft proofs against an output-device
+/// profile (`device_proof`: its 3D table is CPU-side) and Visualize HDR, which draws the float
+/// render over the 8-bit one, render on the CPU. [`try_render`] follows it, and the loupe sizes its
+/// slider-drag drafts by it (issue #330), so the two can't drift apart.
+pub fn handles(device_proof: bool, overlay: lightcraft_pipeline::Overlay) -> bool {
+    !device_proof && overlay != lightcraft_pipeline::Overlay::HdrRange
 }
 
 /// [`render`], reporting why this render made no GPU image: [`Fallback::NotTried`] when the GPU
@@ -754,7 +752,7 @@ fn run(
         let effective = s.effective();
         let s: &DevelopSettings = &effective;
         let device_proof = req.proof.is_some_and(|p| lightcraft_pipeline::proof_profile(p.profile).is_some());
-        if !enabled() || !handles(req.depth, device_proof, req.overlay) {
+        if !enabled() || !handles(device_proof, req.overlay) {
             return Err(Fallback::NotTried);
         }
         let s = &*lightcraft_pipeline::settings_for(s, req);
@@ -847,7 +845,7 @@ pub(crate) fn validate_wgsl(name: &str, src: &str) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
-    use lightcraft_pipeline::{OutputDepth, Overlay};
+    use lightcraft_pipeline::Overlay;
 
     /// The helper refuses what a driver would: a function defined twice (what an automatic merge of two branches
     /// touching the same kernel can leave).
@@ -859,16 +857,13 @@ mod tests {
         assert!(super::validate_wgsl("twice", &twice).is_err());
     }
 
-    // Given a request the 8-bit kernel can't draw (high bit depth, a soft proof, Visualize HDR),
-    // the GPU doesn't take it; the loupe and diagnostic overlays it can draw stay on the GPU
+    // Given a request the kernel can't draw (a device-profile soft proof, Visualize HDR), the GPU
+    // doesn't take it; the loupe and diagnostic overlays it can draw stay on the GPU
     #[test]
-    fn the_gpu_handles_8_bit_unproofed_renders_without_the_hdr_range() {
-        assert!(super::handles(OutputDepth::U8, false, Overlay::None));
-        assert!(super::handles(OutputDepth::U8, false, Overlay::Spots(50)));
-        assert!(super::handles(OutputDepth::F32Hdr, false, Overlay::None));
-        assert!(!super::handles(OutputDepth::U16, false, Overlay::None));
-        assert!(!super::handles(OutputDepth::F32Linear, false, Overlay::None));
-        assert!(!super::handles(OutputDepth::U8, true, Overlay::None));
-        assert!(!super::handles(OutputDepth::U8, false, Overlay::HdrRange));
+    fn the_gpu_leaves_device_proofs_and_the_hdr_range_to_the_cpu() {
+        assert!(super::handles(false, Overlay::None));
+        assert!(super::handles(false, Overlay::Spots(50)));
+        assert!(!super::handles(true, Overlay::None));
+        assert!(!super::handles(false, Overlay::HdrRange));
     }
 }

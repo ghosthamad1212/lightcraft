@@ -855,7 +855,7 @@ pub fn render(
     });
     // soft proofing as the CPU's `finish` sets it up (an output-device table never gets here: see `render`)
     fp.proof = req.proof.map(|pr| pr.params(req.space));
-    // a float render is `finish_deep`: its samples are the output space's, whatever the display
+    // a float or 16-bit render is `finish_deep`: its samples are the output space's, whatever the display
     let deep = req.depth != lightcraft_pipeline::OutputDepth::U8;
     if let Some(d) = req.display.as_ref().filter(|_| !deep) {
         fp.for_display(d, req.proof);
@@ -1015,8 +1015,15 @@ fn read_deep(cx: &mut Cx<'_>, out: &Buf, plan: &Plan<'_>, req: &RenderRequest) -
         fail(FailKind::Fatal, format!("the GPU returned an incomplete image ({unwritten} of {n} pixels unwritten)"));
         return None;
     }
-    let samples = words.into_iter().map(|v| f32::from_bits(v & !DEEP_WRITTEN)).collect();
-    let deep = DeepImage { width: w, height: h, space: req.space, samples: DeepSamples::F32(samples) };
+    let linear = words.into_iter().map(|v| f32::from_bits(v & !DEEP_WRITTEN));
+    // the kernel writes linear samples; a 16-bit render is encoded here, as `finish_deep` does
+    let samples = if req.depth == lightcraft_pipeline::OutputDepth::U16 {
+        let trc = req.space.trc();
+        DeepSamples::U16(linear.map(|v| (trc.encode(v).clamp(0.0, 1.0) * 65535.0 + 0.5) as u16).collect())
+    } else {
+        DeepSamples::F32(linear.collect())
+    };
+    let deep = DeepImage { width: w, height: h, space: req.space, samples };
     let deep = match plan.keep {
         Some(k) => deep.crop(k.x, k.y, k.w, k.h),
         None => deep,

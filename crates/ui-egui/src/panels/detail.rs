@@ -775,11 +775,8 @@ fn visible_texture_aspect(app: &LightcraftApp, id: PhotoId, d: &DevelopSettings,
 /// Whether the GPU draws the view (by the GPU's own rule, `handles`; `ready` first: `available`
 /// would wait for a device still being created).
 fn gpu_draws_view(app: &LightcraftApp, overlay: lightcraft_pipeline::Overlay) -> bool {
-    lightcraft_engine::gpu::handles(
-        lightcraft_pipeline::OutputDepth::U8,
-        app.ui.soft_proof && lightcraft_pipeline::proof_profile(app.ui.proof.profile).is_some(),
-        overlay,
-    ) && lightcraft_engine::gpu::ready()
+    lightcraft_engine::gpu::handles(app.ui.soft_proof && lightcraft_pipeline::proof_profile(app.ui.proof.profile).is_some(), overlay)
+        && lightcraft_engine::gpu::ready()
         && lightcraft_engine::gpu::available()
 }
 

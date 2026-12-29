@@ -127,6 +127,6 @@ fn failed_gpu_renders_fall_back_with_a_reason() {
     assert!(lightcraft_gpu::available());
 
     // a request the GPU never renders is not a fallback
-    let deep = RenderRequest { depth: lightcraft_pipeline::OutputDepth::U16, ..RenderRequest::fit(256, 256) };
-    assert_eq!(lightcraft_gpu::try_render(&src, &info, &s, &deep, None).err(), Some(Fallback::NotTried));
+    let range = RenderRequest { overlay: lightcraft_pipeline::Overlay::HdrRange, ..RenderRequest::fit(256, 256) };
+    assert_eq!(lightcraft_gpu::try_render(&src, &info, &s, &range, None).err(), Some(Fallback::NotTried));
 }
