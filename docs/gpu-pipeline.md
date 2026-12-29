@@ -30,6 +30,15 @@ per-pixel decision. At 6000 × 4000 with lens warp + perspective the mask takes
 ~2.7 ms (32 threads; ~24.5 ms on one) instead of ~30 ms (~580 ms), and only
 when warped geometry rebuilds.
 
+## Convert Negative
+
+The film conversion (`lightcraft_film::Converter` inside `negative::apply`) runs on the device in
+`wgsl/film.wgsl`; Scan Deblur, which comes before it, stays on the CPU. The shader's parameters,
+their offsets and the model's constants come from the film crate (`lightcraft_film::shader`), so only
+the arithmetic is written twice: change both together. `tests/it/film.rs` holds them to the bounds of
+the other equivalence tests. `LIGHTCRAFT_GPU_FILM=0` keeps the conversion on the CPU with the rest
+still on the GPU. A source with a camera local tone map (ProRAW) converts on the CPU.
+
 ## Backends, environment variables and troubleshooting (issue #136)
 wgpu loads the driver of **every** backend in an instance's set while it enumerates adapters — even
 when it then picks another one. A Vulkan driver that crashes there (issue #136: an access violation

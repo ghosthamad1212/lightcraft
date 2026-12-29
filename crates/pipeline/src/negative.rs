@@ -141,6 +141,37 @@ impl Stage {
     }
 }
 
+/// A conversion's numbers for its GPU twin (`lightcraft-gpu`, `wgsl/film.wgsl`), from the same
+/// converters, matrices and constants as the CPU stage.
+pub struct ShaderStage {
+    /// [`Converter::shader_params`] of the conversion.
+    pub converter: Vec<u32>,
+    /// Those of the paper print whose colour a per-frame picture takes, when it does.
+    pub print: Option<Vec<u32>>,
+    /// Rec.2020 → scan space, and the converted positive → Rec.2020, row by row.
+    pub into: [[f32; 3]; 3],
+    pub back: [[f32; 3]; 3],
+    /// [`PRINT_COLOUR`] and [`PRINT_CHROMA`].
+    pub print_colour: f32,
+    pub print_chroma: f32,
+}
+
+/// The shader form of the conversion `s` asks for; `None` when it converts no negative.
+pub fn shader_stage(s: &DevelopSettings) -> Option<ShaderStage> {
+    if !enabled(s) {
+        return None;
+    }
+    let n = &s.negative;
+    let print = takes_print_colour(n).then(|| converter(&Negative { tone: "paper".into(), ..n.clone() }));
+    let print = match print {
+        Some(c) => Some(c.shader_params()?),
+        None => None,
+    };
+    let converter = converter(n).shader_params()?;
+    let (into, back) = spaces(n);
+    Some(ShaderStage { converter, print, into: into.to_f32(), back: back.to_f32(), print_colour: PRINT_COLOUR, print_chroma: PRINT_CHROMA })
+}
+
 /// `own` with its colour drawn [`PRINT_COLOUR`] of the way to that of `print` (both linear
 /// Rec.2020), keeping its lightness. The print's colour is scaled to `own`'s lightness, so that a
 /// darker picture does not take a lighter one's amount of colour.

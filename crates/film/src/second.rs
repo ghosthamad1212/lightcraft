@@ -115,8 +115,11 @@ pub(crate) fn ends(frames: &[&[[f32; 3]]]) -> Vec<Option<Ends>> {
         .collect()
 }
 
+pub(crate) const SHADER_CONSTANTS: [(&str, f32); 5] =
+    [("FIRST_SHARE", FIRST_SHARE), ("SECOND_DARK", DARK), ("CURVE_FROM", CURVE_FROM), ("CURVE_TO", CURVE_TO), ("SECOND_FLOOR", FLOOR)];
+
 /// The second print of one frame.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Second {
     thin: [f32; 3],
     /// One over the density range between the ends.
@@ -129,6 +132,15 @@ impl Second {
         let d = ends.map(|e| e.map(|v| -libm::log2f(v.max(FLOOR))));
         let range = [0, 1, 2].map(|ch| d[1][ch] - d[0][ch]);
         range.iter().all(|r| r.is_finite() && *r > LEAST_RANGE * 0.5).then(|| Self { thin: d[0], scale: range.map(|r| 1.0 / r) })
+    }
+
+    /// This print's numbers for the GPU ([`crate::shader`]), its matrices and curves included.
+    pub(crate) fn shader_words(&self, w: &mut crate::shader::Words) {
+        w.put("S_THIN", &self.thin);
+        w.put("S_SCALE", &self.scale);
+        w.put("S_UNMIX", UNMIX.as_flattened());
+        w.put("S_MIX", MIX.as_flattened());
+        w.put("S_CURVE", CURVE.as_flattened());
     }
 
     /// The linear positive of linear scan samples.

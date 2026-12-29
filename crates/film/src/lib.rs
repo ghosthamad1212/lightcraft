@@ -45,6 +45,7 @@ pub mod preset;
 pub mod print;
 pub mod roll;
 pub mod second;
+pub mod shader;
 pub mod spectral;
 mod surround;
 pub mod tone;

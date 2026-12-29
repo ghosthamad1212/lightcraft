@@ -14,13 +14,13 @@ use lightcraft_geom::{Orientation, Point, Rect};
 use lightcraft_pipeline::{Quality, RenderRequest, SourceInfo, StageCache, render};
 use lightcraft_raster::{Rgb32f, Rgba8};
 
-const MEAN_LSB: f64 = 0.5;
-const MAX_LSB: u8 = 3;
+pub(crate) const MEAN_LSB: f64 = 0.5;
+pub(crate) const MAX_LSB: u8 = 3;
 /// Float renders have no dither to allow for: the bounds of [`check_hdr`], in 8-bit steps.
 const HDR_MEAN_STEPS: f64 = 0.02;
 const HDR_MAX_STEPS: f64 = 1.0;
 
-fn gpu() -> bool {
+pub(crate) fn gpu() -> bool {
     let ok = lightcraft_gpu::available();
     if !ok {
         let why = lightcraft_gpu::unavailable_reason().unwrap_or_default();
@@ -179,12 +179,12 @@ fn proraw_tone() -> Arc<lightcraft_pipeline::proraw::ProRawTone> {
     Arc::new(lightcraft_pipeline::proraw::ProRawTone::new(knots, -0.3, Some(-4.0)).unwrap())
 }
 
-fn scene(i: usize, w: usize, h: usize) -> Arc<Rgb32f> {
+pub(crate) fn scene(i: usize, w: usize, h: usize) -> Arc<Rgb32f> {
     Arc::new(lightcraft_scenes::demo_library()[i].render(w, h))
 }
 
 /// (mean |Δ|, max |Δ|, share of channels with |Δ| > 1).
-fn diff(a: &Rgba8, b: &Rgba8) -> (f64, u8, f64) {
+pub(crate) fn diff(a: &Rgba8, b: &Rgba8) -> (f64, u8, f64) {
     assert_eq!((a.width, a.height), (b.width, b.height));
     let (mut sum, mut max, mut over) = (0u64, 0u8, 0u64);
     for (p, q) in a.data.iter().zip(&b.data) {

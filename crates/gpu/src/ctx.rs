@@ -66,6 +66,11 @@ const MODULES: &[Module] = &[
         ],
     },
     Module {
+        src: include_str!("wgsl/film.wgsl"),
+        bindings: &[("a", false, "f32"), ("b", false, "f32"), ("c", false, "f32"), ("dst", true, "f32")],
+        entries: &["film_k", "film_colour_k"],
+    },
+    Module {
         src: include_str!("wgsl/nrcj.wgsl"),
         bindings: &[("a", false, "f32"), ("b", false, "f32"), ("dst", true, "f32")],
         entries: &[
@@ -476,6 +481,10 @@ fn module_source(m: &Module, consts: &str) -> String {
         s += &format!("@group(0) @binding({}) var<storage, {access}> {name}: array<{ty}>;\n", i + 1);
     }
     s += include_str!("wgsl/common.wgsl");
+    // the film conversion's offsets and constants, only where they are read
+    if m.entries.contains(&"film_k") {
+        s += &lightcraft_pipeline::negative::film::shader::shader_constants();
+    }
     s += m.src;
     s
 }

@@ -231,6 +231,13 @@ impl Curve {
         Self { x, y, slope }
     }
 
+    /// The curve's points for the GPU ([`crate::shader`]).
+    pub(crate) fn shader_words(&self, w: &mut crate::shader::Words) {
+        w.put("FR_X", &self.x);
+        w.put("FR_Y", &self.y);
+        w.put("FR_SLOPE", &self.slope);
+    }
+
     pub fn apply(&self, u: f32) -> f32 {
         let u = if u.is_finite() { u.clamp(0.0, 1.0) } else { 0.0 };
         let i = self.x[1..4].iter().filter(|x| u > **x).count();

@@ -6,6 +6,7 @@
 
 mod equivalence;
 mod fallback;
+mod film;
 #[cfg(not(target_arch = "wasm32"))]
 mod gpu_probe;
 #[cfg(feature = "sam")]
