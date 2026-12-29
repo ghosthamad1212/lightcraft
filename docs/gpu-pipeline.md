@@ -215,7 +215,9 @@ walks the drive.
   space or a display). The float HDR render (`OutputDepth::F32Hdr`) takes the GPU path too: the
   `finish` kernel keeps values up to the edit's peak, encodes with the exact sRGB curve and writes
   three linear floats per pixel into `out` (within 1 step of 8 on the sRGB curve of the CPU's float
-  render, 0.02 on average: `hdr_float_render_matches`). These render on the CPU: 16-bit and linear float exports,
+  render, 0.02 on average: `hdr_float_render_matches`). 16-bit and linear float
+  exports take the same path (16-bit samples are encoded from the linear ones on readback:
+  `deep_renders_match`). These render on the CPU:
   Visualize HDR (it draws the float render over the 8-bit one), soft proofs to an output device's
   profile (a printer or paper profile), and photos with a content-aware Fill spot (no GPU kernel
   for it).
