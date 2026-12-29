@@ -647,6 +647,9 @@ impl Converter {
                 let e = film::exposure_encoded_raw(scan, self.enc, self.factor[ch], self.exponent[ch]);
                 *v = ((e - 1.0) * self.scale).min(LEVELS_CAP);
             }
+            let capped = levels.iter().take_while(|v| **v >= LEVELS_CAP).count();
+            // (never capped: a corner no scan value reaches)
+            t.cap[ch] = capped.checked_sub(1).map_or(2.0, |i| i as f32 * step);
             for (i, v) in output.iter_mut().enumerate() {
                 *v = self.output_entry(i as f32 * step, ch, t.folded);
             }
@@ -707,7 +710,7 @@ impl Converter {
             // take the exact path; the rest interpolate.
             *v = if u >= t.black[ch] || u.is_nan() {
                 0.0
-            } else if u < EXACT_BELOW {
+            } else if u < LEVELS_EXACT_BELOW || (u >= t.cap[ch] && u < t.cap[ch] + 1.0 / (TABLE_SIZE - 1) as f32) {
                 self.levelled(n, ch)
             } else {
                 lookup(table, u).max(0.0)
@@ -752,6 +755,10 @@ const LEVELS_CAP: f32 = 16.0;
 /// changes faster there than an interpolation can follow.
 const EXACT_BELOW: f32 = 8.0 / (TABLE_SIZE - 1) as f32;
 
+/// The same for the levels table, which reaches further: there a film's colour matrix magnifies an
+/// interpolation's error in the densest highlights to a visible step.
+const LEVELS_EXACT_BELOW: f32 = 128.0 / (TABLE_SIZE - 1) as f32;
+
 /// The per-channel transfer functions of a [`Converter`] sampled over their input range, so that
 /// a sample costs an interpolation per channel and stage instead of a `powf`. 48 KiB: keep one
 /// in static memory and refill it per converter with [`Converter::tables`].
@@ -766,6 +773,10 @@ pub struct Tables {
     /// exactly 0, as on the exact path, rather than an interpolation's few millionths (which a
     /// lifting gamma would make visible).
     black: [f32; 3],
+    /// Per channel, the last entry of `levels` at [`LEVELS_CAP`]: the curve turns a corner between
+    /// it and the next, which an interpolation would cut (and a film's colour matrix magnifies), so
+    /// scan values there take the exact path too.
+    cap: [f32; 3],
     /// The toning (which mixes channels, so cannot be a table) is identity, and `output` ends
     /// in the host's encoding; otherwise it ends sRGB-encoded for the toning to follow.
     folded: bool,
@@ -773,7 +784,7 @@ pub struct Tables {
 
 impl Tables {
     pub const fn blank() -> Self {
-        Self { levels: [[0.0; TABLE_SIZE]; 3], output: [[0.0; TABLE_SIZE]; 3], black: [0.0; 3], folded: false }
+        Self { levels: [[0.0; TABLE_SIZE]; 3], output: [[0.0; TABLE_SIZE]; 3], black: [0.0; 3], cap: [0.0; 3], folded: false }
     }
 }
 
@@ -1040,6 +1051,41 @@ mod tests {
         c.tables(&mut t);
         let odd = [f32::NAN, 0.5, f32::INFINITY];
         assert!(c.convert_with(&t, odd).iter().zip(c.convert(odd)).all(|(a, b)| (a - b).abs() < 1e-3));
+    }
+
+    #[test]
+    fn tables_hold_where_the_levels_stop() {
+        // The densest film, where the levels meet their cap: a film's colour matrix magnifies what
+        // an interpolation across that corner gets wrong, to a visible step in bright lamps.
+        let mut t = std::boxed::Box::new(Tables::blank());
+        for preset in preset::PRESETS {
+            let c = Converter::new(&Analysis::manual(BASE), &preset.params(&Sliders::default()), Encoding::Linear, None);
+            c.tables(&mut t);
+            let mut worst = 0.0f32;
+            for ch in 0..3 {
+                // (where this channel's levels stop, by halving)
+                let (mut lo, mut hi) = (0.0f32, 1.0f32);
+                for _ in 0..40 {
+                    let mid = 0.5 * (lo + hi);
+                    if c.levelled(mid, ch) >= LEVELS_CAP { lo = mid } else { hi = mid }
+                }
+                for i in 0..80 {
+                    let mut neg = [0.0f32; 3];
+                    neg[ch] = hi * (0.97 + 0.001 * i as f32);
+                    for j in 1..=12 {
+                        for k in 1..=12 {
+                            neg[(ch + 1) % 3] = hi * 0.4 * j as f32;
+                            neg[(ch + 2) % 3] = hi * 0.4 * k as f32;
+                            let (exact, fast) = (c.convert(neg), c.convert_with(&t, neg));
+                            for o in 0..3 {
+                                worst = worst.max((color::srgb_encode(exact[o]) - color::srgb_encode(fast[o])).abs());
+                            }
+                        }
+                    }
+                }
+            }
+            assert!(worst < 2e-3, "{}: the tables stray by {worst} (an 8-bit level is 0.0039)", preset.name);
+        }
     }
 
     #[test]
