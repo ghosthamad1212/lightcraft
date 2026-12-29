@@ -8,8 +8,13 @@ permissions:
   contents: read
 jobs:
   bench:
-    runs-on: macos-15
-    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        # hosted runners come and go: take whichever of these gets one
+        runner: [macos-15, macos-26, macos-15-intel]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 120
     env:
       CARGO_INCREMENTAL: 0
       CARGO_PROFILE_RELEASE_DEBUG: false
