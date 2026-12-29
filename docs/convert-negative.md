@@ -90,6 +90,11 @@ coloured and toned. A preset carries what belongs to the film (the contrast of e
 mask colour, a tone profile, a colour model, warmth and toning); the measurement carries what belongs
 to the scan. Without a measurement the preset's typical mask colour stands in for the film base.
 
+The default conversion is a print between two readings of the frame: the paper print, placed by the
+roll and the meter, and the frame read by itself between its own extremes. It keeps some of the colour
+of warm light. A picked gray point, the grey line, or the automatic balance switched off use the paper
+print alone.
+
 In the pipeline it is the first step of the scene-linear stage ([`crates/pipeline/src/negative.rs`](../crates/pipeline/src/negative.rs)),
 before the camera's local tone mapping and white balance, so the measurement, the selectors and the
 conversion all read the same scan values, and the automatic adjustments (Auto, auto white balance and
