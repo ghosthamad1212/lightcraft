@@ -1,0 +1,29 @@
+# Times Convert Negative exports on a hosted Mac's Metal GPU against the CPU and checks that the two
+# give the same pictures. Runs on pushes to its own branch only.
+name: Mac film GPU bench
+on:
+  push:
+    branches: [film/gpu-film-math-bench]
+permissions:
+  contents: read
+jobs:
+  bench:
+    runs-on: macos-15
+    timeout-minutes: 90
+    env:
+      CARGO_INCREMENTAL: 0
+      CARGO_PROFILE_RELEASE_DEBUG: false
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install Rust
+        run: rustup toolchain install stable --profile minimal && rustup default stable
+      - name: Machine
+        run: sysctl -n machdep.cpu.brand_string hw.ncpu hw.memsize; system_profiler SPDisplaysDataType
+      - name: GPU against CPU tests on Metal
+        run: cargo test --release --locked -p lightcraft-gpu --test it -- film:: equivalence:: --nocapture
+      - name: Build the command-line tool
+        run: cargo build --release --locked -p lightcraft-cli
+      - name: Time 24 MP exports
+        run: PROFILE=1 python3 -I tools/film_gpu_bench.py target/release/lightcraft-cli "$RUNNER_TEMP/bench"
