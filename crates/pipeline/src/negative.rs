@@ -102,9 +102,9 @@ const WARMTH_SLOPE: f64 = 2.5;
 const WARMTH_RANGE: (f64, f64) = (-0.03, 0.35);
 
 /// The gain on blue that keeps (or removes) some of the warmth of the light in the frame of `n`:
-/// 1 when nothing is measured.
+/// 1 when nothing is measured, or for a photo converted before this was done.
 fn warmth_gain(n: &Negative) -> f32 {
-    let Some((m, key)) = n.measured.and_then(|m| Some((m, m.key?))) else { return 1.0 };
+    let Some((m, key)) = n.measured.filter(|m| m.mixed).and_then(|m| Some((m, m.key?))) else { return 1.0 };
     let place = |i: usize| {
         let density = |v: f64| -v.max(1e-4).log10();
         let black = density(m.black[i]);
@@ -144,7 +144,7 @@ const FRAME_CHROMA: f32 = 0.8;
 /// colour, and a monochrome positive has none.
 fn takes_frame_reading(n: &Negative) -> bool {
     let automatic = !matches!(AutoBalance::parse(&n.auto_balance).unwrap_or_default(), AutoBalance::Off | AutoBalance::GreyLine);
-    if !automatic || (n.advanced && n.gray.is_some()) || n.measured.is_none_or(|m| m.frame.is_none()) {
+    if !automatic || (n.advanced && n.gray.is_some()) || n.measured.is_none_or(|m| !m.mixed || m.frame.is_none()) {
         return false;
     }
     let p = params(n).0;
@@ -656,6 +656,7 @@ pub fn stored(m: &Measurement) -> NegativeMeasurement {
             balance: d(f.balance),
             lift: f64::from(f.knots.lift),
         }),
+        mixed: true,
     }
 }
 
@@ -821,6 +822,8 @@ mod tests {
         assert!(takes_frame_reading(&n));
         let not = [
             Negative { measured: None, ..n.clone() },
+            // converted before the mix: keeps its look
+            Negative { measured: Some(NegativeMeasurement { mixed: false, ..measured }), ..n.clone() },
             Negative { advanced: true, gray: Some([0.3, 0.2, 0.1]), ..n.clone() },
             Negative { auto_balance: "off".into(), ..n.clone() },
             Negative { advanced: true, tone: "per_frame".into(), ..n.clone() },
@@ -1160,6 +1163,7 @@ mod tests {
                     balance: [f64::INFINITY, 0.0, f64::NAN],
                     lift: f64::NAN,
                 }),
+                mixed: true,
             }),
             presat: Some(f64::NAN),
             auto_balance: "blend".into(),

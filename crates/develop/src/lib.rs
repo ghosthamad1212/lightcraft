@@ -68,9 +68,10 @@ impl DevelopSettings {
                     n.entry(k).or_insert(Value::Null);
                 }
                 if let Some(m) = n.get_mut("measured").and_then(Value::as_object_mut) {
-                    for k in ["key", "grade", "shadow", "placed", "ends"] {
+                    for k in ["key", "grade", "shadow", "placed", "ends", "frame"] {
                         m.entry(k).or_insert(Value::Null);
                     }
+                    m.entry("mixed").or_insert(Value::Bool(false));
                 }
             }
             o.insert("negative".into(), n);

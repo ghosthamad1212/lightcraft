@@ -437,6 +437,7 @@ impl Default for NegativeMeasurement {
             placed: None,
             ends: None,
             frame: None,
+            mixed: false,
         }
     }
 }
@@ -512,6 +513,7 @@ impl Negative {
                 balance: f.balance.map(|v| if v.is_finite() { v.clamp(0.4, 2.5) } else { 1.0 }),
                 lift: fit(f.lift, -0.5, 0.5, 0.0),
             }),
+            mixed: m.mixed,
         });
         n
     }
@@ -557,6 +559,11 @@ pub struct NegativeMeasurement {
     /// and on a roll with fixed points.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub frame: Option<NegativeFrame>,
+    /// Measured for the conversion that mixes the frame's own reading into the paper print and keeps
+    /// some of the warmth of warm light. False in older settings: a photo converted before keeps its
+    /// look until it is measured again.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub mixed: bool,
 }
 
 /// One frame's own levels, curve and balance for the `per_frame` tone.

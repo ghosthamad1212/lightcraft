@@ -120,8 +120,15 @@ fn a_copied_conversion_leaves_nothing_of_the_one_it_replaces() {
     old.negative.gray2 = Some([0.2; 3]);
     old.negative.presat = Some(4.0);
     old.negative.scan_space = Some([[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 2.0]]);
-    old.negative.measured =
-        old.negative.measured.map(|m| NegativeMeasurement { grade: Some([0.3; 3]), placed: Some([0.4; 3]), ends: Some([[0.1; 3]; 2]), ..m });
+    let frame = NegativeFrame { black: [0.5; 3], white: [0.1; 3], knots: [0.1, 0.4, 0.8], balance: [1.0; 3], lift: 0.0 };
+    old.negative.measured = old.negative.measured.map(|m| NegativeMeasurement {
+        grade: Some([0.3; 3]),
+        placed: Some([0.4; 3]),
+        ends: Some([[0.1; 3]; 2]),
+        frame: Some(frame),
+        mixed: true,
+        ..m
+    });
     let new = on();
     let copied = extract_groups(&new, &[SettingsGroup::Negative]);
     assert_eq!(presets::apply_partial(&old, &copied, 1.0).negative, new.negative);
