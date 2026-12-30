@@ -10,6 +10,10 @@ on:
       runner:
         description: macOS runner label (macos-15, macos-26, or macos-15-intel which cross-compiles for Apple silicon)
         default: macos-26
+      gpu_check:
+        description: Only check on this Mac's graphics chip that Convert Negative matches the processor (no app)
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -36,6 +40,13 @@ jobs:
           rustup toolchain install stable --profile minimal --target aarch64-apple-darwin
           rustup default stable
           rustc --version
+      - name: Compare the graphics chip with the processor
+        if: ${{ inputs.gpu_check }}
+        env:
+          CARGO_PROFILE_RELEASE_LTO: off
+          CARGO_PROFILE_RELEASE_CODEGEN_UNITS: 16
+          LIGHTCRAFT_GPU_ALLOW_SOFTWARE: 1
+        run: cargo test --release -p lightcraft-gpu --test it -- --nocapture --test-threads 1
       - name: Prepare a version for this commit
         run: |
           set -euo pipefail
@@ -48,7 +59,7 @@ jobs:
             echo "LIGHTCRAFT_VERSION=$base-nightly.${date//-/}.$GITHUB_RUN_NUMBER.$GITHUB_RUN_ATTEMPT.g${sha:0:12}"
           } >>"$GITHUB_ENV"
       - name: Build the app bundle (Apple-silicon runner)
-        if: ${{ !contains(inputs.runner, 'intel') }}
+        if: ${{ !inputs.gpu_check && !contains(inputs.runner, 'intel') }}
         env:
           LIGHTCRAFT_BUILD_CHANNEL: nightly-v1
           CARGO_TARGET_DIR: ${{ runner.temp }}/targets
@@ -58,7 +69,7 @@ jobs:
       # macOS says the app "is damaged and can't be opened"; an ad-hoc seal gets the ordinary
       # "not opened" notice instead, which System Settings > Privacy & Security can override.
       - name: Seal the bundle with an ad-hoc signature
-        if: ${{ !contains(inputs.runner, 'intel') }}
+        if: ${{ !inputs.gpu_check && !contains(inputs.runner, 'intel') }}
         run: |
           set -euo pipefail
           zip="$(echo "$RUNNER_TEMP"/dist/*.zip)"
@@ -72,7 +83,7 @@ jobs:
           ditto -x -k "$zip" "$check"
           codesign --verify --deep --strict --verbose=2 "$check"/*.app
       - name: Build the app bundle (cross-compiled on an Intel runner)
-        if: ${{ contains(inputs.runner, 'intel') }}
+        if: ${{ !inputs.gpu_check && contains(inputs.runner, 'intel') }}
         env:
           LIGHTCRAFT_BUILD_CHANNEL: nightly-v1
           LIGHTCRAFT_OVERRIDE_VERSION: ${{ env.LIGHTCRAFT_VERSION }}
@@ -105,12 +116,14 @@ jobs:
           codesign --force --sign - "$APP"
           (cd "$RUNNER_TEMP/dist" && ditto -c -k --keepParent LightCraft.app "lightcraft-$LIGHTCRAFT_VERSION-macos-aarch64-adhoc.zip" && rm -rf LightCraft.app)
       - uses: actions/upload-artifact@v4
+        if: ${{ !inputs.gpu_check }}
         with:
           name: lightcraft-macos-aarch64-unsigned
           path: ${{ runner.temp }}/dist/*.zip
           if-no-files-found: error
           retention-days: 14
       - name: Run the colour and negative tests
+        if: ${{ !inputs.gpu_check }}
         # Tests check behaviour, not speed: without link-time optimisation they build much faster.
         env:
           CARGO_PROFILE_RELEASE_LTO: off
