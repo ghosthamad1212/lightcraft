@@ -1154,19 +1154,26 @@ fn film_on_device() -> bool {
 
 /// Convert Negative (`negative::apply`) of the `n` pixels of `scan` on the device.
 fn convert_negative(cx: &mut Cx<'_>, scan: &Buf, n: usize, stage: &lightcraft_pipeline::negative::ShaderStage) -> Buf {
-    let words = |converter: &[u32]| {
-        let mut p: Vec<u32> = stage.into.iter().chain(&stage.back).flatten().map(|v| v.to_bits()).collect();
+    let words = |converter: &[u32], back: &[[f32; 3]; 3]| {
+        let mut p: Vec<u32> = stage.into.iter().chain(back).flatten().map(|v| v.to_bits()).collect();
         p.extend_from_slice(converter);
         p
     };
     let own = cx.gpu.buffer(n * 3);
-    map(cx, "film_k", n, &words(&stage.converter), [Some(scan), None, None], &own);
-    let Some(print) = &stage.print else { return own };
+    map(cx, "film_k", n, &words(&stage.converter, &stage.back), [Some(scan), None, None], &own);
+    let (second, back, kernel, p) = if let Some(print) = &stage.print {
+        // read the same way as the per-frame positive, as on the CPU
+        (print, &stage.back, "film_colour_k", vec![stage.print_colour, stage.print_chroma, stage.warmth])
+    } else if let Some((frame, back)) = &stage.frame {
+        (frame, back, "film_frame_k", vec![stage.frame_light, stage.frame_colour, stage.frame_chroma, stage.warmth])
+    } else {
+        return own;
+    };
     let other = cx.gpu.buffer(n * 3);
-    map(cx, "film_k", n, &words(print), [Some(scan), None, None], &other);
+    map(cx, "film_k", n, &words(second, back), [Some(scan), None, None], &other);
     let out = cx.gpu.buffer(n * 3);
-    let p = [stage.print_colour.to_bits(), stage.print_chroma.to_bits()];
-    map(cx, "film_colour_k", n, &p, [Some(&own), Some(&other), None], &out);
+    let p: Vec<u32> = p.into_iter().map(f32::to_bits).collect();
+    map(cx, kernel, n, &p, [Some(&own), Some(&other), None], &out);
     out
 }
 

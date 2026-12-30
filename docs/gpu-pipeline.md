@@ -35,7 +35,8 @@ when warped geometry rebuilds.
 The film conversion (`lightcraft_film::Converter` inside `negative::apply`) runs on the device in
 `wgsl/film.wgsl`; Scan Deblur, which comes before it, stays on the CPU. The shader's parameters,
 their offsets and the model's constants come from the film crate (`lightcraft_film::shader`), so only
-the arithmetic is written twice: change both together. `tests/it/film.rs` holds them to the bounds of
+the arithmetic is written twice: change both together. A print into which the frame's
+own reading is mixed converts twice (`film_k`) and mixes the two in `film_frame_k`. `tests/it/film.rs` holds them to the bounds of
 the other equivalence tests. `LIGHTCRAFT_GPU_FILM=0` keeps the conversion on the CPU with the rest
 still on the GPU. A source with a camera local tone map (ProRAW) converts on the CPU.
 

@@ -159,6 +159,17 @@ fn takes_frame_reading(n: &Negative) -> bool {
     p.tone == Tone::Paper && !p.monochrome
 }
 
+/// The per-frame converter of [`takes_frame_reading`] and its positive's way to Rec.2020.
+fn frame_reading(n: &Negative) -> Option<(Converter, [[f32; 3]; 3])> {
+    takes_frame_reading(n).then(|| (converter(&Negative { advanced: true, tone: "per_frame".into(), ..n.clone() }), shown_per_frame().to_f32()))
+}
+
+/// How far the print's colour goes to the frame's own reading, and the gain on blue ([`warmed`])
+/// after two conversions of `n` are mixed.
+fn frame_mix(n: &Negative) -> (f32, f32) {
+    if grey_picked(n) && takes_frame_reading(n) { (FRAME_COLOUR_PICKED, 1.0) } else { (FRAME_COLOUR, warmth_gain(n)) }
+}
+
 /// Whether the conversion of `n` is per frame with its colour drawn from the paper print: not
 /// without the frame's own measurement, and not for a monochrome positive, which has none.
 fn takes_print_colour(n: &Negative) -> bool {
@@ -190,13 +201,13 @@ impl Stage {
             (c, tables)
         };
         let print = takes_print_colour(n).then(|| tabled(converter(&Negative { tone: "paper".into(), ..n.clone() })));
-        let frame = takes_frame_reading(n).then(|| {
-            let (c, t) = tabled(converter(&Negative { advanced: true, tone: "per_frame".into(), ..n.clone() }));
-            (c, t, shown_per_frame().to_f32())
+        let frame = frame_reading(n).map(|(c, back)| {
+            let (c, t) = tabled(c);
+            (c, t, back)
         });
         let (converter, tables) = tabled(converter(n));
         let (into, back) = spaces(n);
-        let (frame_colour, warmth) = if grey_picked(n) && frame.is_some() { (FRAME_COLOUR_PICKED, 1.0) } else { (FRAME_COLOUR, warmth_gain(n)) };
+        let (frame_colour, warmth) = frame_mix(n);
         Self { converter, tables, into: into.to_f32(), back: back.to_f32(), print, frame, frame_colour, warmth }
     }
 
@@ -247,6 +258,15 @@ pub struct ShaderStage {
     /// [`PRINT_COLOUR`] and [`PRINT_CHROMA`].
     pub print_colour: f32,
     pub print_chroma: f32,
+    /// [`Converter::shader_params`] of the frame's own reading and its positive → Rec.2020, when
+    /// the print is drawn toward it.
+    pub frame: Option<(Vec<u32>, [[f32; 3]; 3])>,
+    /// [`FRAME_LIGHT`], how far the colour goes, and [`FRAME_CHROMA`].
+    pub frame_light: f32,
+    pub frame_colour: f32,
+    pub frame_chroma: f32,
+    /// The gain on blue once `print` or `frame` is mixed in.
+    pub warmth: f32,
 }
 
 /// The shader form of the conversion `s` asks for; `None` when it converts no negative.
@@ -260,9 +280,26 @@ pub fn shader_stage(s: &DevelopSettings) -> Option<ShaderStage> {
         Some(c) => Some(c.shader_params()?),
         None => None,
     };
+    let frame = match frame_reading(n) {
+        Some((c, back)) => Some((c.shader_params()?, back)),
+        None => None,
+    };
     let converter = converter(n).shader_params()?;
     let (into, back) = spaces(n);
-    Some(ShaderStage { converter, print, into: into.to_f32(), back: back.to_f32(), print_colour: PRINT_COLOUR, print_chroma: PRINT_CHROMA })
+    let (frame_colour, warmth) = frame_mix(n);
+    Some(ShaderStage {
+        converter,
+        print,
+        into: into.to_f32(),
+        back: back.to_f32(),
+        print_colour: PRINT_COLOUR,
+        print_chroma: PRINT_CHROMA,
+        frame,
+        frame_light: FRAME_LIGHT,
+        frame_colour,
+        frame_chroma: FRAME_CHROMA,
+        warmth,
+    })
 }
 
 /// `own` with its colour drawn [`PRINT_COLOUR`] of the way to that of `print` (both linear

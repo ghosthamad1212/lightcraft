@@ -29,6 +29,11 @@ fn scan(i: usize, w: usize, h: usize, stops: f32) -> Arc<Rgb32f> {
 
 type Edit = fn(&mut Negative);
 
+/// A key with more density in the red layer than the light of the scene gives it.
+fn warm_light(n: &mut Negative) {
+    n.measured.iter_mut().for_each(|m| m.key.iter_mut().for_each(|k| k[0] *= 0.8));
+}
+
 const CASES: &[(&str, Edit)] = &[
     ("standard paper", |_| {}),
     ("portra 400", |n| n.preset = "Portra 400".into()),
@@ -67,6 +72,13 @@ const CASES: &[(&str, Edit)] = &[
         n.advanced = true;
         n.gray = Some([0.3, 0.14, 0.06]);
         n.gray2 = Some([0.09, 0.035, 0.014]);
+    }),
+    ("print alone", |n| n.measured.iter_mut().for_each(|m| m.mixed = false)),
+    ("warm light", warm_light),
+    ("per frame, warm light", |n| {
+        warm_light(n);
+        n.advanced = true;
+        n.tone = "per_frame".into();
     }),
     ("deblur", |n| (n.deblur, n.deblur_radius) = (60.0, 1.5)),
 ];

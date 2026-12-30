@@ -413,8 +413,49 @@ fn film_k(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) 
     dst[3u * i + 2u] = out.z;
 }
 
+fn not_finite(c: vec3<f32>) -> bool {
+    return any((bitcast<vec3<u32>>(c) & vec3<u32>(0x7f800000u)) == vec3<u32>(0x7f800000u));
+}
+
+// `negative::warmed`.
+fn warmed(c: vec3<f32>, gain: f32) -> vec3<f32> {
+    let weights = vec3<f32>(0.2627, 0.678, 0.0593);
+    let out = vec3<f32>(c.x, c.y, c.z * gain);
+    let before = dot(weights, c);
+    let after = dot(weights, out);
+    if (before > 0.0 && after > 0.0) {
+        return out * before / after;
+    }
+    return out;
+}
+
+// `negative::toward_frame`: a (the paper print) drawn toward b (the frame read by itself).
+// P[1] = how far in lightness, P[2] = in colour, P[3] = how strong b's colour, P[4] = the warmth.
+@compute @workgroup_size(256)
+fn film_frame_k(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
+    let i = lin_index(g, nw);
+    if (i >= pu(0u)) {
+        return;
+    }
+    let own = vec3<f32>(a[3u * i], a[3u * i + 1u], a[3u * i + 2u]);
+    let other = vec3<f32>(b[3u * i], b[3u * i + 1u], b[3u * i + 2u]);
+    let p = oklab(own);
+    let f = oklab(other);
+    let l = p.x + pf(1u) * (f.x - p.x);
+    let kp = (1.0 - pf(2u)) * clamp(l / max(p.x, 0.05), 0.0, 1.5);
+    let kf = pf(2u) * pf(3u) * clamp(l / max(f.x, 0.05), 0.0, 1.5);
+    var out = oklab_inv(vec3<f32>(l, kp * p.y + kf * f.y, kp * p.z + kf * f.z));
+    if (not_finite(out)) {
+        out = own;
+    }
+    out = warmed(out, pf(4u));
+    dst[3u * i] = out.x;
+    dst[3u * i + 1u] = out.y;
+    dst[3u * i + 2u] = out.z;
+}
+
 // `negative::with_colour_of`: a (own) with its colour drawn toward b's (the paper print's).
-// P[1] = how far, P[2] = how strong.
+// P[1] = how far, P[2] = how strong, P[3] = the warmth.
 @compute @workgroup_size(256)
 fn film_colour_k(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
     let i = lin_index(g, nw);
@@ -427,9 +468,10 @@ fn film_colour_k(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workg
     let t = oklab(other);
     let k = pf(2u) * clamp(o.x / max(t.x, 0.05), 0.0, 1.5);
     var out = oklab_inv(vec3<f32>(o.x, o.y + pf(1u) * (k * t.y - o.y), o.z + pf(1u) * (k * t.z - o.z)));
-    if (any((bitcast<vec3<u32>>(out) & vec3<u32>(0x7f800000u)) == vec3<u32>(0x7f800000u))) {
+    if (not_finite(out)) {
         out = own;
     }
+    out = warmed(out, pf(3u));
     dst[3u * i] = out.x;
     dst[3u * i + 1u] = out.y;
     dst[3u * i + 2u] = out.z;
