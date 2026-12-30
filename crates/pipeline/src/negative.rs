@@ -138,13 +138,21 @@ const FRAME_COLOUR: f32 = 0.3;
 /// strength, so strong colours do not print stronger than on the paper alone.
 const FRAME_CHROMA: f32 = 0.8;
 
-/// Whether the conversion of `n` is a paper print into which the frame's own reading is mixed, and
-/// which keeps some of the warmth of its light: only while the balance is automatic. A picked
-/// neutral has to come out grey, the grey line and a balance switched off are the user's word on the
-/// colour, and a monochrome positive has none.
+/// [`FRAME_COLOUR`] once a grey is picked: both readings are then balanced on it, so mixing them
+/// keeps it grey, and the paper print alone, which a pick turns as a whole, misses by more than
+/// before the pick. Chosen the same way, with picks on what is grey in the reference pictures.
+const FRAME_COLOUR_PICKED: f32 = 0.7;
+
+fn grey_picked(n: &Negative) -> bool {
+    n.advanced && n.gray.is_some()
+}
+
+/// Whether the conversion of `n` is a paper print into which the frame's own reading is mixed: only
+/// while the balance is automatic or on a picked grey. The grey line and a balance switched off are
+/// the user's word on the colour, and a monochrome positive has none.
 fn takes_frame_reading(n: &Negative) -> bool {
     let automatic = !matches!(AutoBalance::parse(&n.auto_balance).unwrap_or_default(), AutoBalance::Off | AutoBalance::GreyLine);
-    if !automatic || (n.advanced && n.gray.is_some()) || n.measured.is_none_or(|m| !m.mixed || m.frame.is_none()) {
+    if !automatic || n.measured.is_none_or(|m| !m.mixed || m.frame.is_none()) {
         return false;
     }
     let p = params(n).0;
@@ -167,7 +175,10 @@ struct Stage {
     print: Option<(Converter, Box<Tables>)>,
     /// The per-frame positive of the same frame and its way to Rec.2020, for [`takes_frame_reading`].
     frame: Option<(Converter, Box<Tables>, [[f32; 3]; 3])>,
-    /// [`warmth_gain`] of the frame, applied where the two conversions are mixed.
+    /// How far the colour goes to `frame`'s.
+    frame_colour: f32,
+    /// [`warmth_gain`] of the frame, applied where the two conversions are mixed. A picked neutral
+    /// has to come out grey, so none is kept then.
     warmth: f32,
 }
 
@@ -185,7 +196,8 @@ impl Stage {
         });
         let (converter, tables) = tabled(converter(n));
         let (into, back) = spaces(n);
-        Self { converter, tables, into: into.to_f32(), back: back.to_f32(), print, frame, warmth: warmth_gain(n) }
+        let (frame_colour, warmth) = if grey_picked(n) && frame.is_some() { (FRAME_COLOUR_PICKED, 1.0) } else { (FRAME_COLOUR, warmth_gain(n)) };
+        Self { converter, tables, into: into.to_f32(), back: back.to_f32(), print, frame, frame_colour, warmth }
     }
 
     /// Converts `row` (linear Rec.2020 samples of the scan) in place.
@@ -216,7 +228,7 @@ impl Stage {
         }
         if let Some((own, back)) = frame {
             for (px, own) in row.iter_mut().zip(own) {
-                *px = warmed(toward_frame(*px, mul(back, own)), self.warmth);
+                *px = warmed(toward_frame(*px, mul(back, own), self.frame_colour), self.warmth);
             }
         }
     }
@@ -234,15 +246,15 @@ fn with_colour_of(own: [f32; 3], print: [f32; 3]) -> [f32; 3] {
     if out.iter().all(|v| v.is_finite()) { out } else { own }
 }
 
-/// The paper print `print` drawn [`FRAME_LIGHT`] of the way in lightness and [`FRAME_COLOUR`] in
+/// The paper print `print` drawn [`FRAME_LIGHT`] of the way in lightness and `colour` of it in
 /// colour to `frame`, the same frame read by itself (both linear Rec.2020). Each one's colour is
 /// first scaled to the lightness of the result, so neither's brightness changes the amount of it.
-fn toward_frame(print: [f32; 3], frame: [f32; 3]) -> [f32; 3] {
+fn toward_frame(print: [f32; 3], frame: [f32; 3], colour: f32) -> [f32; 3] {
     use lightcraft_color::perceptual::{oklab_from_2020, oklab_to_2020};
     let ([pl, pa, pb], [fl, fa, fb]) = (oklab_from_2020(print), oklab_from_2020(frame));
     let l = pl + FRAME_LIGHT * (fl - pl);
     let scaled = |own: f32| (l / own.max(0.05)).clamp(0.0, 1.5);
-    let (p, f) = ((1.0 - FRAME_COLOUR) * scaled(pl), FRAME_COLOUR * FRAME_CHROMA * scaled(fl));
+    let (p, f) = ((1.0 - colour) * scaled(pl), colour * FRAME_CHROMA * scaled(fl));
     let out = oklab_to_2020([l, p * pa + f * fa, p * pb + f * fb]);
     if out.iter().all(|v| v.is_finite()) { out } else { print }
 }
@@ -807,24 +819,24 @@ mod tests {
     }
 
     #[test]
-    fn a_print_is_drawn_toward_the_frames_own_reading_until_a_grey_is_picked() {
+    fn a_print_is_drawn_toward_the_frames_own_reading_while_its_balance_is_automatic_or_picked() {
         use lightcraft_color::perceptual::oklab_from_2020;
         let (print, own) = ([0.3, 0.2, 0.1], [0.5, 0.5, 0.45]);
         let l = |c| oklab_from_2020(c)[0];
-        let out = toward_frame(print, own);
+        let out = toward_frame(print, own, FRAME_COLOUR);
         assert!(l(out) > l(print) && l(out) < l(own), "between the two: {out:?}");
-        let grey = toward_frame([0.2; 3], [0.4; 3]);
+        let grey = toward_frame([0.2; 3], [0.4; 3], FRAME_COLOUR);
         assert!((grey[0] - grey[2]).abs() < 1e-3, "greys stay grey: {grey:?}");
 
         let measured = measure(&scan(120, 80), 0.12).unwrap();
         assert!(measured.frame.is_some());
         let n = Negative { enabled: true, measured: Some(measured), ..Negative::default() };
         assert!(takes_frame_reading(&n));
+        assert!(takes_frame_reading(&Negative { advanced: true, gray: Some([0.3, 0.2, 0.1]), ..n.clone() }));
         let not = [
             Negative { measured: None, ..n.clone() },
             // converted before the mix: keeps its look
             Negative { measured: Some(NegativeMeasurement { mixed: false, ..measured }), ..n.clone() },
-            Negative { advanced: true, gray: Some([0.3, 0.2, 0.1]), ..n.clone() },
             Negative { auto_balance: "off".into(), ..n.clone() },
             Negative { advanced: true, tone: "per_frame".into(), ..n.clone() },
             Negative { advanced: true, tone: "linear".into(), ..n },
@@ -1017,6 +1029,28 @@ mod tests {
         s.negative.gray = None;
         apply(&mut none, &s);
         assert_eq!(simple.data, none.data, "Simple ignores the gray point");
+    }
+
+    #[test]
+    fn a_picked_gray_is_gray_with_the_frames_own_reading_in_the_print_too() {
+        let (w, h) = (120, 80);
+        let raw = scan(w, h);
+        let (one, two) = (w * h / 2 + w / 3, w * h / 3 + w * 2 / 3);
+        let mut s = DevelopSettings::default();
+        s.negative = Negative { enabled: true, advanced: true, measured: Some(measure(&raw, 0.12).unwrap()), ..s.negative };
+        s.negative.gray = Some(scan_colour(raw.data[one]));
+        assert!(takes_frame_reading(&s.negative));
+        let spread = |c: [f32; 3]| c.iter().cloned().fold(f32::MIN, f32::max) - c.iter().cloned().fold(f32::MAX, f32::min);
+        let check = |s: &DevelopSettings, spots: &[usize]| {
+            let mut out = raw.clone();
+            apply(&mut out, s);
+            for at in spots {
+                assert!(spread(out.data[*at]) < 0.02, "{:?}", out.data[*at]);
+            }
+        };
+        check(&s, &[one]);
+        s.negative.gray2 = Some(scan_colour(raw.data[two]));
+        check(&s, &[one, two]);
     }
 
     #[test]
