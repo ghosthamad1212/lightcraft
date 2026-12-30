@@ -194,6 +194,27 @@ fn x_grey(dmax: f32) -> f32 {
     libm::logf(f / (1.0 - f)) / steepness(dmax)
 }
 
+/// The paper's constants by name, for the GPU twin of [`Print::apply`] ([`crate::shader`]).
+pub(crate) const SHADER_CONSTANTS: [(&str, f32); 15] = [
+    ("BELOW_BLACK", BELOW_BLACK),
+    ("DMIN", DMIN),
+    ("X_DEEPEST", X_DEEPEST),
+    ("DEEPEST_HI", DEEPEST.0),
+    ("DEEPEST_LO", DEEPEST.1),
+    ("SHADOW", SHADOW),
+    ("HIGHLIGHT_COLOUR", HIGHLIGHT_COLOUR),
+    ("SHADOW_COLOUR", SHADOW_COLOUR),
+    ("SHADOW_COLOUR_FLOOR", SHADOW_COLOUR_FLOOR),
+    ("YELLOW_BLUE", YELLOW_BLUE),
+    ("DARK_YB", DARK_YB),
+    ("THIN_KEY", THIN_KEY),
+    ("THIN_SPAN", THIN_SPAN),
+    ("RED_GREEN", RED_GREEN),
+    ("SHOULDER", SHOULDER),
+];
+pub(crate) const SHADER_CROSSTALK: [(&str, f32); 3] =
+    [("CROSSTALK_WARM", CROSSTALK.0), ("CROSSTALK_COOL", CROSSTALK.1), ("DARK_WARM_YELLOW", DARK_WARM_YELLOW)];
+
 /// A print of one frame: where its key sits and how hard it is printed.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Print {
@@ -287,6 +308,23 @@ impl Print {
             lift,
             on_roll: grade_given,
         }
+    }
+
+    /// This print's numbers for the GPU, in a fixed order ([`crate::shader`]).
+    pub(crate) fn shader_words(&self, w: &mut crate::shader::Words) {
+        w.put("PR_STOPS", &[self.stops]);
+        w.put("PR_SPAN", &[self.span]);
+        w.put("PR_KEY", &[self.key]);
+        w.put("PR_CONTRAST", &[self.contrast]);
+        w.put("PR_HIGHLIGHTS", &[self.highlights]);
+        w.put("PR_COLOUR", &[self.colour]);
+        w.put("PR_X_MID", &[self.x_mid]);
+        w.put("PR_DMAX", &[self.dmax]);
+        w.put("PR_STEEP", &[steepness(self.dmax)]);
+        w.put("PR_FILTRATION", &self.filtration);
+        w.put("PR_TOP", &[self.top]);
+        w.put("PR_WARM", &[self.warm]);
+        w.put("PR_LIFT", &[self.lift]);
     }
 
     /// The same print for a frame `denser` (levelled density, negative for a thinner one) than its

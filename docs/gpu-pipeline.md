@@ -30,6 +30,15 @@ per-pixel decision. At 6000 × 4000 with lens warp + perspective the mask takes
 ~2.7 ms (32 threads; ~24.5 ms on one) instead of ~30 ms (~580 ms), and only
 when warped geometry rebuilds.
 
+## Convert Negative
+
+The film conversion (`lightcraft_film::Converter` inside `negative::apply`) runs on the device in
+`wgsl/film.wgsl`; Scan Deblur, which comes before it, stays on the CPU. The shader's parameters,
+their offsets and the model's constants come from the film crate (`lightcraft_film::shader`), so only
+the arithmetic is written twice: change both together. `tests/it/film.rs` holds them to the bounds of
+the other equivalence tests. `LIGHTCRAFT_GPU_FILM=0` keeps the conversion on the CPU with the rest
+still on the GPU. A source with a camera local tone map (ProRAW) converts on the CPU.
+
 ## Backends, environment variables and troubleshooting (issue #136)
 wgpu loads the driver of **every** backend in an instance's set while it enumerates adapters — even
 when it then picks another one. A Vulkan driver that crashes there (issue #136: an access violation
@@ -71,7 +80,9 @@ Overrides (read once at launch):
   used. Handy to keep test runs or a long export off the card the screens hang on.
 - `LIGHTCRAFT_GPU_ALLOW_SOFTWARE=1`: accept a software adapter (llvmpipe / lavapipe, WARP), which is
   otherwise refused because the CPU pipeline is faster. For running the GPU tests on a machine
-  without a GPU (below); the app never sets it.
+  without a GPU (below); the app never sets it. The graphics of a virtual Intel Mac (Metal's
+  "Apple Paravirtual device" on x86_64) is refused and let through the same way: it exports about
+  4× slower than that machine's CPU.
 
 **DX12 shader compiler (issue #471).** Every instance (window and compute) compiles DX12 shaders with
 FXC (`d3dcompiler_47.dll`, part of Windows; `lightcraft_gpu::backend::backend_options`). wgpu's
@@ -206,7 +217,9 @@ walks the drive.
   space or a display). The float HDR render (`OutputDepth::F32Hdr`) takes the GPU path too: the
   `finish` kernel keeps values up to the edit's peak, encodes with the exact sRGB curve and writes
   three linear floats per pixel into `out` (within 1 step of 8 on the sRGB curve of the CPU's float
-  render, 0.02 on average: `hdr_float_render_matches`). These render on the CPU: 16-bit and linear float exports,
+  render, 0.02 on average: `hdr_float_render_matches`). 16-bit and linear float
+  exports take the same path (16-bit samples are encoded from the linear ones on readback:
+  `deep_renders_match`). These render on the CPU:
   Visualize HDR (it draws the float render over the 8-bit one), soft proofs to an output device's
   profile (a printer or paper profile), and photos with a content-aware Fill spot (no GPU kernel
   for it).

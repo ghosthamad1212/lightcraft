@@ -66,6 +66,11 @@ const MODULES: &[Module] = &[
         ],
     },
     Module {
+        src: include_str!("wgsl/film.wgsl"),
+        bindings: &[("a", false, "f32"), ("b", false, "f32"), ("c", false, "f32"), ("dst", true, "f32")],
+        entries: &["film_k", "film_colour_k"],
+    },
+    Module {
         src: include_str!("wgsl/nrcj.wgsl"),
         bindings: &[("a", false, "f32"), ("b", false, "f32"), ("dst", true, "f32")],
         entries: &[
@@ -476,6 +481,10 @@ fn module_source(m: &Module, consts: &str) -> String {
         s += &format!("@group(0) @binding({}) var<storage, {access}> {name}: array<{ty}>;\n", i + 1);
     }
     s += include_str!("wgsl/common.wgsl");
+    // the film conversion's offsets and constants, only where they are read
+    if m.entries.contains(&"film_k") {
+        s += &lightcraft_pipeline::negative::film::shader::shader_constants();
+    }
     s += m.src;
     s
 }
@@ -495,9 +504,9 @@ impl Gpu {
         // the card LIGHTCRAFT_GPU_ADAPTER names, else the high-performance one
         let adapter = crate::backend::pick_adapter(&instance, backends)?;
         let info = adapter.get_info();
-        if refuse_adapter(info.device_type, software_allowed()) {
-            log::info!("gpu: only a software adapter ({}), using the CPU pipeline", info.name);
-            return Err(format!("software adapter ({}) skipped: the CPU pipeline is faster", info.name));
+        if let Some(why) = refuse_adapter(&info.name, info.device_type, std::env::consts::ARCH, software_allowed()) {
+            log::info!("gpu: {why}; using the CPU pipeline");
+            return Err(why);
         }
         if info.device_type == wgpu::DeviceType::Cpu {
             log::info!("gpu: LIGHTCRAFT_GPU_ALLOW_SOFTWARE: using the software adapter {}", info.name);
@@ -953,10 +962,19 @@ fn copy_chunks_per_task(bytes: usize) -> usize {
 /// normally reset a hung GPU much sooner).
 const READBACK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
 
-/// Whether to turn down an adapter of `device_type`: a software rasterizer (llvmpipe / lavapipe,
-/// WARP) is slower than the CPU pipeline, so it is refused unless `allow_software`.
-fn refuse_adapter(device_type: wgpu::DeviceType, allow_software: bool) -> bool {
-    device_type == wgpu::DeviceType::Cpu && !allow_software
+/// Why to turn down an adapter, if it is slower than the CPU pipeline and `allow_software` is off:
+/// a software rasterizer (llvmpipe / lavapipe, WARP), or the graphics of a virtual Intel Mac
+/// (measured on 24 MP exports: about 21 s against 5 s on the CPU; a virtual Apple-silicon Mac's
+/// device of the same name is about 4× faster than its CPU, so it is kept).
+pub(crate) fn refuse_adapter(name: &str, device_type: wgpu::DeviceType, arch: &str, allow_software: bool) -> Option<String> {
+    let kind = if device_type == wgpu::DeviceType::Cpu {
+        "software adapter"
+    } else if arch == "x86_64" && name.contains("Paravirtual") {
+        "virtual machine graphics"
+    } else {
+        return None;
+    };
+    (!allow_software).then(|| format!("{kind} ({name}) skipped: the CPU pipeline is faster"))
 }
 
 /// `LIGHTCRAFT_GPU_ALLOW_SOFTWARE=1`: accept a software adapter. For tests on machines without a
@@ -1689,12 +1707,17 @@ mod tests {
     #[test]
     fn software_adapters_need_the_opt_in() {
         use wgpu::DeviceType::{Cpu, DiscreteGpu, IntegratedGpu, Other, VirtualGpu};
-        assert!(super::refuse_adapter(Cpu, false), "llvmpipe / WARP are refused by default");
-        assert!(!super::refuse_adapter(Cpu, true), "LIGHTCRAFT_GPU_ALLOW_SOFTWARE accepts them");
+        let refused = |name, t, arch, allow| super::refuse_adapter(name, t, arch, allow).is_some();
+        assert!(refused("llvmpipe", Cpu, "x86_64", false), "llvmpipe / WARP are refused by default");
+        assert!(!refused("llvmpipe", Cpu, "x86_64", true), "LIGHTCRAFT_GPU_ALLOW_SOFTWARE accepts them");
         for t in [DiscreteGpu, IntegratedGpu, VirtualGpu, Other] {
-            assert!(!super::refuse_adapter(t, false), "{t:?}");
-            assert!(!super::refuse_adapter(t, true), "{t:?}");
+            assert!(!refused("Apple M1", t, "aarch64", false), "{t:?}");
+            assert!(!refused("Intel UHD Graphics 630", t, "x86_64", false), "{t:?}");
         }
+        // the same name on both virtual Macs; only the Intel one is slower than its CPU
+        assert!(refused("Apple Paravirtual device", Other, "x86_64", false));
+        assert!(!refused("Apple Paravirtual device", Other, "x86_64", true));
+        assert!(!refused("Apple Paravirtual device", Other, "aarch64", false));
     }
 
     #[test]

@@ -281,6 +281,18 @@ impl Colour {
         Self { gains, matrix: recipe.matrix, presat, mids, shadow_tint: recipe.shadow_tint, mixes, weighted, is_identity }
     }
 
+    /// The colour stage's numbers for the GPU ([`crate::shader`]).
+    pub(crate) fn shader_words(&self, w: &mut crate::shader::Words) {
+        w.put("K_GAINS", &self.gains);
+        w.put("K_MATRIX", self.matrix.as_flattened());
+        w.put("K_PRESAT", &[self.presat]);
+        w.put("K_MIDS", &self.mids);
+        w.put("K_TINT", &self.shadow_tint);
+        w.flag("K_IDENTITY", self.is_identity);
+        w.flag("K_MIXES", self.mixes);
+        w.flag("K_WEIGHTED", self.weighted);
+    }
+
     /// One linear positive sample (levelled, 0..1-ish) through the colour pipeline.
     pub fn apply(&self, mut p: [f32; 3]) -> [f32; 3] {
         if self.is_identity {
@@ -341,6 +353,16 @@ impl Toning {
         let saturation = (1.0 + finite(p.saturation, 0.0).clamp(-50.0, 50.0) / 50.0).max(0.0);
         let is_identity = highs == [0.0; 3] && lows == [0.0; 3] && (saturation - 1.0).abs() < 1e-6;
         Self { highs, highs_reach: reach(p.highs_range), lows, lows_reach: reach(p.lows_range), saturation, is_identity }
+    }
+
+    /// The toning's numbers for the GPU ([`crate::shader`]).
+    pub(crate) fn shader_words(&self, w: &mut crate::shader::Words) {
+        w.put("T_HIGHS", &self.highs);
+        w.put("T_HIGHS_REACH", &[self.highs_reach]);
+        w.put("T_LOWS", &self.lows);
+        w.put("T_LOWS_REACH", &[self.lows_reach]);
+        w.put("T_SATURATION", &[self.saturation]);
+        w.flag("T_IDENTITY", self.is_identity);
     }
 
     /// One encoded RGB sample (0..1) toned and saturated, 0..1.

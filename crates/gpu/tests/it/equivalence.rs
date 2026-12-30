@@ -14,13 +14,13 @@ use lightcraft_geom::{Orientation, Point, Rect};
 use lightcraft_pipeline::{Quality, RenderRequest, SourceInfo, StageCache, render};
 use lightcraft_raster::{Rgb32f, Rgba8};
 
-const MEAN_LSB: f64 = 0.5;
-const MAX_LSB: u8 = 3;
+pub(crate) const MEAN_LSB: f64 = 0.5;
+pub(crate) const MAX_LSB: u8 = 3;
 /// Float renders have no dither to allow for: the bounds of [`check_hdr`], in 8-bit steps.
 const HDR_MEAN_STEPS: f64 = 0.02;
 const HDR_MAX_STEPS: f64 = 1.0;
 
-fn gpu() -> bool {
+pub(crate) fn gpu() -> bool {
     let ok = lightcraft_gpu::available();
     if !ok {
         let why = lightcraft_gpu::unavailable_reason().unwrap_or_default();
@@ -179,12 +179,12 @@ fn proraw_tone() -> Arc<lightcraft_pipeline::proraw::ProRawTone> {
     Arc::new(lightcraft_pipeline::proraw::ProRawTone::new(knots, -0.3, Some(-4.0)).unwrap())
 }
 
-fn scene(i: usize, w: usize, h: usize) -> Arc<Rgb32f> {
+pub(crate) fn scene(i: usize, w: usize, h: usize) -> Arc<Rgb32f> {
     Arc::new(lightcraft_scenes::demo_library()[i].render(w, h))
 }
 
 /// (mean |Δ|, max |Δ|, share of channels with |Δ| > 1).
-fn diff(a: &Rgba8, b: &Rgba8) -> (f64, u8, f64) {
+pub(crate) fn diff(a: &Rgba8, b: &Rgba8) -> (f64, u8, f64) {
     assert_eq!((a.width, a.height), (b.width, b.height));
     let (mut sum, mut max, mut over) = (0u64, 0u8, 0u64);
     for (p, q) in a.data.iter().zip(&b.data) {
@@ -974,9 +974,6 @@ fn light_v3_operators_match() {
     s.hdr.enabled = true;
     s.hdr.max_ev = 2.0;
     check("V4 HDR preview", &src, &info, &s, &req);
-    // Other high-bit-depth exports use the CPU; the GPU kernel writes 8 bits or the float HDR render.
-    let deep_req = RenderRequest { depth: lightcraft_pipeline::OutputDepth::U16, ..req };
-    assert_eq!(lightcraft_gpu::try_render(&src, &info, &s, &deep_req, None).err(), Some(lightcraft_gpu::Fallback::NotTried));
     s.hdr.enabled = false;
     let cache = StageCache::default();
     for k in 0..3 {
@@ -1453,6 +1450,43 @@ fn check_hdr(name: &str, src: &Arc<Rgb32f>, info: &SourceInfo, s: &DevelopSettin
     let (mean, max, _) = diff(&cpu.image, &gpu.image);
     assert!(mean < MEAN_LSB && max <= MAX_LSB, "{name}: 8-bit image mean {mean:.4}, max {max}");
     assert_eq!(cpu.histogram.total, gpu.histogram.total, "{name}");
+}
+
+/// 16-bit and linear float renders (TIFF, PNG and JPEG XL exports) match the CPU's in every output
+/// space, within the bounds of the float HDR render.
+#[test]
+fn deep_renders_match() {
+    use lightcraft_color::transfer::linear_to_srgb;
+    use lightcraft_pipeline::{DeepSamples, OutputDepth, OutputSpace};
+    if !gpu() {
+        return;
+    }
+    let src = scene(1, 900, 600);
+    let raw = SourceInfo { raw: true, ..Default::default() };
+    let mut s = DevelopSettings::default();
+    typical(&mut s);
+    for space in [OutputSpace::Srgb, OutputSpace::DisplayP3, OutputSpace::AdobeRgb, OutputSpace::ProPhoto, OutputSpace::Rec2020] {
+        for depth in [OutputDepth::U16, OutputDepth::F32Linear] {
+            let req = RenderRequest { depth, space, ..RenderRequest::fit(640, 640) };
+            let cpu = render(&src, &raw, &s, &req);
+            let device = lightcraft_gpu::try_render(&src, &raw, &s, &req, None).expect("a deep render on the GPU");
+            let (c, g) = (cpu.deep.expect("CPU samples").samples, device.deep.expect("GPU samples").samples);
+            // as display-encoded 0..1, so both depths are held to one bound
+            let encoded = |v: &DeepSamples| -> Vec<f32> {
+                match v {
+                    DeepSamples::U16(v) => v.iter().map(|v| f32::from(*v) / 65535.0).collect(),
+                    DeepSamples::F32(v) => v.iter().map(|v| linear_to_srgb(*v)).collect(),
+                }
+            };
+            assert_eq!(std::mem::discriminant(&c), std::mem::discriminant(&g), "{space:?} {depth:?}");
+            let (c, g) = (encoded(&c), encoded(&g));
+            assert_eq!(c.len(), g.len(), "{space:?} {depth:?}");
+            let steps: Vec<f64> = c.iter().zip(&g).map(|(a, b)| f64::from((a - b).abs()) * 255.0).collect();
+            let (mean, max) = (steps.iter().sum::<f64>() / steps.len() as f64, steps.iter().fold(0.0, |m: f64, v| m.max(*v)));
+            eprintln!("{space:?} {depth:?}: mean {mean:.4}  max {max:.3} (8-bit steps)");
+            assert!(mean < HDR_MEAN_STEPS && max <= HDR_MAX_STEPS, "{space:?} {depth:?}: mean {mean:.4}, max {max:.3} steps");
+        }
+    }
 }
 
 /// The float HDR render matches the CPU's on every process, through every stage with an HDR rule:

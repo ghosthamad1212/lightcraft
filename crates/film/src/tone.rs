@@ -107,7 +107,7 @@ impl Tone {
 /// Steepness the contrast slider adds at ±50.
 const CONTRAST_STEEPNESS: f32 = 4.0;
 /// Steepest logistic allowed.
-const MAX_STEEPNESS: f32 = 10.0;
+pub(crate) const MAX_STEEPNESS: f32 = 10.0;
 
 /// The folded tone curve of one conversion.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -151,6 +151,22 @@ impl Curve {
             soft_highs: finite(p.soft_highs, 0.0).clamp(0.0, 100.0) / 100.0 * 2.0,
             soft_lows: finite(p.soft_lows, 0.0).clamp(0.0, 100.0) / 100.0 * 2.0,
         }
+    }
+
+    /// The folded curve's numbers for the GPU ([`crate::shader`]).
+    pub(crate) fn shader_words(&self, w: &mut crate::shader::Words) {
+        w.put("C_K_LO", &[self.k_lo]);
+        w.put("C_K_HI", &[self.k_hi]);
+        w.put("C_LIGHTS", &[self.lights]);
+        w.put("C_DARKS", &[self.darks]);
+        w.put("C_LIFT", &[self.lift]);
+        w.put("C_EXPAND_LOWS", &[self.expand_lows]);
+        w.put("C_CEILING", &[self.ceiling]);
+        w.put("C_GLOW", &[self.glow]);
+        w.put("C_EXPAND_HIGHS", &[self.expand_highs]);
+        w.put("C_SOFT_HIGHS", &[self.soft_highs]);
+        w.put("C_SOFT_LOWS", &[self.soft_lows]);
+        w.flag("C_IDENTITY", self.is_identity());
     }
 
     /// True when the curve changes nothing, so a host can skip the encode / decode around it.

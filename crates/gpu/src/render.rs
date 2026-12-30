@@ -855,7 +855,7 @@ pub fn render(
     });
     // soft proofing as the CPU's `finish` sets it up (an output-device table never gets here: see `render`)
     fp.proof = req.proof.map(|pr| pr.params(req.space));
-    // a float render is `finish_deep`: its samples are the output space's, whatever the display
+    // a float or 16-bit render is `finish_deep`: its samples are the output space's, whatever the display
     let deep = req.depth != lightcraft_pipeline::OutputDepth::U8;
     if let Some(d) = req.display.as_ref().filter(|_| !deep) {
         fp.for_display(d, req.proof);
@@ -1015,8 +1015,15 @@ fn read_deep(cx: &mut Cx<'_>, out: &Buf, plan: &Plan<'_>, req: &RenderRequest) -
         fail(FailKind::Fatal, format!("the GPU returned an incomplete image ({unwritten} of {n} pixels unwritten)"));
         return None;
     }
-    let samples = words.into_iter().map(|v| f32::from_bits(v & !DEEP_WRITTEN)).collect();
-    let deep = DeepImage { width: w, height: h, space: req.space, samples: DeepSamples::F32(samples) };
+    let linear = words.into_iter().map(|v| f32::from_bits(v & !DEEP_WRITTEN));
+    // the kernel writes linear samples; a 16-bit render is encoded here, as `finish_deep` does
+    let samples = if req.depth == lightcraft_pipeline::OutputDepth::U16 {
+        let trc = req.space.trc();
+        DeepSamples::U16(linear.map(|v| (trc.encode(v).clamp(0.0, 1.0) * 65535.0 + 0.5) as u16).collect())
+    } else {
+        DeepSamples::F32(linear.collect())
+    };
+    let deep = DeepImage { width: w, height: h, space: req.space, samples };
     let deep = match plan.keep {
         Some(k) => deep.crop(k.x, k.y, k.w, k.h),
         None => deep,
@@ -1086,7 +1093,21 @@ fn linear(cx: &mut Cx<'_>, sampled: &Buf, info: &SourceInfo, plan: &Plan<'_>, ho
     let (w, h) = (plan.w, plan.h);
     let n = w * h;
     let s = &*plan.settings;
-    let img = if lightcraft_pipeline::lin_needs_cpu_stage(info, s) {
+    // Convert Negative runs on the device (`film.wgsl`); Scan Deblur, which comes before it, on the CPU.
+    let film =
+        (film_on_device() && !lightcraft_pipeline::local_tone::enabled(info, s)).then(|| lightcraft_pipeline::negative::shader_stage(s)).flatten();
+    let converted = film.map(|stage| {
+        let scan = (s.negative.deblur > 0.0).then(|| {
+            let mut img = match host.sampled.take() {
+                Some(i) => i,
+                None => cx.read_rgb(sampled, w, h),
+            };
+            lightcraft_pipeline::negative::deblur(&mut img, s, plan.px_per_long / plan.native_long.max(1) as f64);
+            cx.gpu.upload(rgb_words(&img))
+        });
+        convert_negative(cx, scan.as_ref().unwrap_or(sampled), n, &stage)
+    });
+    let img = if converted.is_none() && lightcraft_pipeline::lin_needs_cpu_stage(info, s) {
         // the camera's local tone mapping (ProRAW gain table, a per-photo option) or Convert Negative:
         // the whole scene-linear stage on the CPU
         let mut img = match host.sampled.take() {
@@ -1101,7 +1122,7 @@ fn linear(cx: &mut Cx<'_>, sampled: &Buf, info: &SourceInfo, plan: &Plan<'_>, ho
         let mut p = vec![m.is_some() as u32];
         p.extend(m.unwrap_or_default().iter().flatten().map(|v| v.to_bits()));
         let out = cx.gpu.buffer(n * 3);
-        map(cx, "wb_k", n, &p, [Some(sampled), None, None], &out);
+        map(cx, "wb_k", n, &p, [Some(converted.as_ref().unwrap_or(sampled)), None, None], &out);
         let out = defringe(cx, out, plan);
         let out = spots(cx, out, plan);
         if plan.eyes.is_empty() {
@@ -1122,6 +1143,31 @@ fn linear(cx: &mut Cx<'_>, sampled: &Buf, info: &SourceInfo, plan: &Plan<'_>, ho
     let mut host_img = cx.read_rgb(&img, w, h);
     lightcraft_pipeline::lens_blur::apply_with(&mut host_img, s, &plan.frame, plan.px_per_long, plan.mattes.as_deref(), plan.lens_subject.as_deref());
     cx.gpu.upload(rgb_words(&host_img))
+}
+
+/// Whether Convert Negative may run on the device; `LIGHTCRAFT_GPU_FILM=0` keeps it on the CPU
+/// (to compare the two, or around a driver that gets it wrong).
+fn film_on_device() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| !std::env::var("LIGHTCRAFT_GPU_FILM").is_ok_and(|v| matches!(v.trim(), "0" | "off" | "false" | "no")))
+}
+
+/// Convert Negative (`negative::apply`) of the `n` pixels of `scan` on the device.
+fn convert_negative(cx: &mut Cx<'_>, scan: &Buf, n: usize, stage: &lightcraft_pipeline::negative::ShaderStage) -> Buf {
+    let words = |converter: &[u32]| {
+        let mut p: Vec<u32> = stage.into.iter().chain(&stage.back).flatten().map(|v| v.to_bits()).collect();
+        p.extend_from_slice(converter);
+        p
+    };
+    let own = cx.gpu.buffer(n * 3);
+    map(cx, "film_k", n, &words(&stage.converter), [Some(scan), None, None], &own);
+    let Some(print) = &stage.print else { return own };
+    let other = cx.gpu.buffer(n * 3);
+    map(cx, "film_k", n, &words(print), [Some(scan), None, None], &other);
+    let out = cx.gpu.buffer(n * 3);
+    let p = [stage.print_colour.to_bits(), stage.print_chroma.to_bits()];
+    map(cx, "film_colour_k", n, &p, [Some(&own), Some(&other), None], &out);
+    out
 }
 
 /// Defringe (`optics::defringe`) of the white-balanced image.
