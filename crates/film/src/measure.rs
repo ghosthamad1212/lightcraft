@@ -647,6 +647,8 @@ pub(crate) struct Greys {
     pub balance: [f32; 3],
     /// Their share of all the samples.
     pub share: f32,
+    /// How far apart in density they are on the film (standard deviation, log2 of green's scan value).
+    pub spread: f32,
 }
 
 /// [`grey_balance`], with the samples it rests on.
@@ -666,6 +668,7 @@ pub(crate) fn greys(m: &Measurement, px: &[[f32; 3]]) -> Option<Greys> {
         let c = Converter::new(&a, &Params { tone: Tone::Linear, balance: b, ..Params::default() }, Encoding::Linear, None);
         let mut log_sum = [0.0f64; 3];
         let mut n = 0usize;
+        let (mut dense, mut dense_sq) = (0.0f64, 0.0f64);
         for run in &runs {
             let o = c.balanced_lanes(&run.positive);
             let l = o.map(|v| lanes::logf(&lanes::map(&v, |v| v.max(1e-4))));
@@ -675,6 +678,8 @@ pub(crate) fn greys(m: &Measurement, px: &[[f32; 3]]) -> Option<Greys> {
                     for (acc, v) in log_sum.iter_mut().zip(&run.log) {
                         *acc += f64::from(v[i]);
                     }
+                    dense += f64::from(run.log[1][i]);
+                    dense_sq += f64::from(run.log[1][i] * run.log[1][i]);
                     n += 1;
                 }
             }
@@ -682,8 +687,10 @@ pub(crate) fn greys(m: &Measurement, px: &[[f32; 3]]) -> Option<Greys> {
         if n * 50 < total {
             break;
         }
+        let mean = dense / n as f64;
+        let spread = libm::sqrt((dense_sq / n as f64 - mean * mean).max(0.0)) as f32;
         b = neutral_balance(m, log_sum.map(|v| libm::exp2f((v / n as f64) as f32)));
-        balance = Some(Greys { balance: b, share: n as f32 / total as f32 });
+        balance = Some(Greys { balance: b, share: n as f32 / total as f32, spread });
     }
     balance
 }

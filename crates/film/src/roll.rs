@@ -273,8 +273,68 @@ fn measure_one_film(frames: &[Samples], process: Process, o: &MeasureOptions) ->
         _ => vec![None; frames.len()],
     };
     let mut out: Vec<Measurement> = measured.into_iter().zip(ends).zip(own).map(|((m, ends), frame)| Measurement { ends, frame, ..m }).collect();
+    if process == Process::Adaptive && !o.grey_line {
+        hold_to_roll(frames, &mut out);
+    }
     light_from_roll(frames, &mut out);
     Ok(out)
+}
+
+/// The furthest a frame's white point may lie in colour from its roll's: each channel's density
+/// range over the mean of the three, against the median of the roll's frames. The light of a scene
+/// moves it by less than this on every roll measured so far; a frame filled with one colour moves
+/// it much further.
+const MOST_APART: f32 = 0.1;
+/// The fewest frames whose median says what is usual on a roll.
+const USUAL_FRAMES: usize = 4;
+/// The share of near-grey samples in a frame, and their spread in density (standard
+/// deviation, log2), from which its colour is its light's: one coloured thing spans only a few tones.
+const GREY_ALL_OVER: (f32, f32) = (0.3, 0.3);
+
+/// Keeps the white points of a frame filled with one colour near its roll's. Such a frame (a blue sky,
+/// the sea, leaves, a red cloth) has no white in it: its brightest point is the colour itself, and
+/// made white it takes that colour out of the picture, so the sky prints green or grey. A frame that
+/// is grey from its shadows to its lights once its own light is taken out ([`GREY_ALL_OVER`]) is
+/// under another light, and keeps its own. Level and balance stay the frame's own.
+fn hold_to_roll(frames: &[Samples], ms: &mut [Measurement]) {
+    if ms.len() < USUAL_FRAMES {
+        return;
+    }
+    // the channels' density ranges over their mean, and that mean
+    let ranges = |white: [f32; 3], base: [f32; 3]| {
+        let d = [0, 1, 2].map(|ch| libm::log2f(base[ch].max(MIN_TRANSMITTANCE) / white[ch].max(MIN_TRANSMITTANCE)));
+        let mean = (d[0] + d[1] + d[2]) / 3.0;
+        (mean > 0.05).then(|| (d.map(|v| v / mean), mean))
+    };
+    let usual = |whites: Vec<([f32; 3], [f32; 3])>| {
+        let all: Vec<[f32; 3]> = whites.into_iter().filter_map(|(w, b)| Some(ranges(w, b)?.0)).collect();
+        [0, 1, 2].map(|ch| median(all.iter().map(|r| r[ch]).collect()).unwrap_or(1.0))
+    };
+    let held = |white: [f32; 3], base: [f32; 3], usual: [f32; 3]| {
+        let Some((own, mean)) = ranges(white, base) else { return white };
+        let near = [0, 1, 2].map(|ch| own[ch].clamp(usual[ch] - MOST_APART, usual[ch] + MOST_APART));
+        if near == own {
+            return white;
+        }
+        let level = 3.0 * mean / (near[0] + near[1] + near[2]);
+        [0, 1, 2].map(|ch| (base[ch] * libm::exp2f(-near[ch] * level)).min(base[ch]))
+    };
+    let print = usual(ms.iter().map(|m| (m.white, m.base)).collect());
+    let frame = usual(ms.iter().filter_map(|m| Some((m.frame?.white, m.base))).collect());
+    for (m, f) in ms.iter_mut().zip(frames) {
+        let white = held(m.white, m.base, print);
+        let own = m.frame.map(|fit| held(fit.white, m.base, frame));
+        if white == m.white && own == m.frame.map(|fit| fit.white) {
+            continue;
+        }
+        if greys(m, &f.inner).is_some_and(|g| g.share > GREY_ALL_OVER.0 && g.spread > GREY_ALL_OVER.1) {
+            continue;
+        }
+        m.white = white;
+        if let (Some(fit), Some(own)) = (m.frame.as_mut(), own) {
+            fit.white = own;
+        }
+    }
 }
 
 /// How far a per-frame picture's mean brightness goes toward that of the same frame's print on
@@ -1113,6 +1173,29 @@ mod tests {
         let of = |process| measure_roll(std::slice::from_ref(&lit), process, &MeasureOptions::default()).unwrap()[0];
         let (alone, roll) = (of(Process::Frame), of(Process::Adaptive));
         assert!((0..3).all(|c| (alone.white[c] / roll.white[c] - 1.0).abs() < 0.02), "{:?} {:?}", alone.white, roll.white);
+    }
+
+    #[test]
+    fn a_frame_filled_with_blue_sky_stays_blue_on_a_roll() {
+        // a sky from the horizon to its darkest blue, and a roll of ordinary frames around it
+        let (mut sky, w, h) = frame([0.0; 3], 0.0, 0.0);
+        for (i, p) in sky.iter_mut().enumerate().filter(|(_, p)| **p != BASE) {
+            let light = 0.3 + 0.6 * (i / w) as f32 / h as f32;
+            let scene = [0.25, 0.45, 1.0].map(|v| v * light);
+            *p = [0, 1, 2].map(|ch| film::transmittance_at((scene[ch] * 50.0).max(1.0), BASE[ch], crate::NEGATIVE_GAMMA));
+        }
+        let mut roll: Vec<Samples> = [0.0, 0.3, -0.3, 0.2, -0.2].map(|stops| samples(&frame([0.4, 0.3, 0.2], 0.3, stops))).to_vec();
+        roll.push(samples(&(sky, w, h)));
+        let ms = measure_roll(&roll, Process::Adaptive, &MeasureOptions::default()).unwrap();
+        // blue's density range over the mean of all three: what the white point takes out of the picture
+        let blue = |white: [f32; 3], base: [f32; 3]| {
+            let d = [0, 1, 2].map(|c| libm::log2f(base[c] / white[c]));
+            3.0 * d[2] / (d[0] + d[1] + d[2])
+        };
+        let (other, sky) = (&ms[0], &ms[5]);
+        assert!(blue(sky.white, sky.base) - blue(other.white, other.base) < 0.13, "{:?} {:?}", other.white, sky.white);
+        let own = |m: &Measurement| blue(m.frame.unwrap().white, m.base);
+        assert!(own(sky) - own(other) < 0.13, "{} {}", own(other), own(sky));
     }
 
     #[test]
