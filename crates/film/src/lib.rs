@@ -51,6 +51,7 @@ pub mod tone;
 
 pub use analysis::{Analysis, ValueHistogram};
 pub use color::Encoding;
+pub use lanes::cbrtf as cbrt_lanes;
 pub use look::{AutoBalance, Look, WbPreset};
 pub use measure::{ClipMethod, MeasureOptions, Measurement, Samples};
 pub use preset::{PRESETS, Preset, SCAN_SPREAD, Sliders};

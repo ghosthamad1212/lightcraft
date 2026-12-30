@@ -227,8 +227,8 @@ impl Stage {
             }
         }
         if let Some((own, back)) = frame {
-            for (px, own) in row.iter_mut().zip(own) {
-                *px = warmed(toward_frame(*px, mul(back, own), self.frame_colour), self.warmth);
+            for (print, own) in row.chunks_mut(LANES).zip(own.chunks(LANES)) {
+                toward_frame(print, own, back, self.frame_colour, self.warmth);
             }
         }
     }
@@ -246,17 +246,34 @@ fn with_colour_of(own: [f32; 3], print: [f32; 3]) -> [f32; 3] {
     if out.iter().all(|v| v.is_finite()) { out } else { own }
 }
 
-/// The paper print `print` drawn [`FRAME_LIGHT`] of the way in lightness and `colour` of it in
-/// colour to `frame`, the same frame read by itself (both linear Rec.2020). Each one's colour is
-/// first scaled to the lightness of the result, so neither's brightness changes the amount of it.
-fn toward_frame(print: [f32; 3], frame: [f32; 3], colour: f32) -> [f32; 3] {
-    use lightcraft_color::perceptual::{oklab_from_2020, oklab_to_2020};
-    let ([pl, pa, pb], [fl, fa, fb]) = (oklab_from_2020(print), oklab_from_2020(frame));
-    let l = pl + FRAME_LIGHT * (fl - pl);
-    let scaled = |own: f32| (l / own.max(0.05)).clamp(0.0, 1.5);
-    let (p, f) = ((1.0 - colour) * scaled(pl), colour * FRAME_CHROMA * scaled(fl));
-    let out = oklab_to_2020([l, p * pa + f * fa, p * pb + f * fb]);
-    if out.iter().all(|v| v.is_finite()) { out } else { print }
+/// Pixels [`toward_frame`] takes at a time.
+const LANES: usize = 32;
+
+/// The paper prints `print` (at most [`LANES`] pixels, linear Rec.2020) drawn [`FRAME_LIGHT`] of the
+/// way in lightness and `colour` of it in colour to `frame`, the same pixels of the frame read by
+/// itself (`back` takes them to Rec.2020), then [`warmed`]. Each one's colour is first scaled to the
+/// lightness of the result, so neither's brightness changes the amount of it.
+fn toward_frame(print: &mut [[f32; 3]], frame: &[[f32; 3]], back: &[[f32; 3]; 3], colour: f32, warmth: f32) {
+    let [to_lms, from_lms, to_lab, from_lab] = lightcraft_color::perceptual::oklab_matrices();
+    let mul = |m: &[[f32; 3]; 3], v: &[[f32; LANES]; 3]| -> [[f32; LANES]; 3] {
+        m.map(|r| std::array::from_fn(|i| r[0] * v[0][i] + r[1] * v[1][i] + r[2] * v[2][i]))
+    };
+    let lanes = |px: &[[f32; 3]]| -> [[f32; LANES]; 3] { std::array::from_fn(|c| std::array::from_fn(|i| px.get(i).map_or(0.5, |p| p[c]))) };
+    let lab = |rgb: &[[f32; LANES]; 3]| mul(&to_lab, &mul(&to_lms, rgb).map(|v| film::cbrt_lanes(&v)));
+    let p = lab(&lanes(print));
+    let f = lab(&mul(back, &lanes(frame)));
+    let mut out = [[0.0f32; LANES]; 3];
+    for i in 0..LANES {
+        let l = p[0][i] + FRAME_LIGHT * (f[0][i] - p[0][i]);
+        let scaled = |own: f32| (l / own.max(0.05)).clamp(0.0, 1.5);
+        let (kp, kf) = ((1.0 - colour) * scaled(p[0][i]), colour * FRAME_CHROMA * scaled(f[0][i]));
+        (out[0][i], out[1][i], out[2][i]) = (l, kp * p[1][i] + kf * f[1][i], kp * p[2][i] + kf * f[2][i]);
+    }
+    let out = mul(&from_lms, &mul(&from_lab, &out).map(|v| v.map(|v| v * v * v)));
+    for (i, px) in print.iter_mut().enumerate() {
+        let c = [out[0][i], out[1][i], out[2][i]];
+        *px = warmed(if c.iter().all(|v| v.is_finite()) { c } else { *px }, warmth);
+    }
 }
 
 /// Rec.2020 → scan space, and the converted positive → Rec.2020, for `n`.
@@ -823,9 +840,14 @@ mod tests {
         use lightcraft_color::perceptual::oklab_from_2020;
         let (print, own) = ([0.3, 0.2, 0.1], [0.5, 0.5, 0.45]);
         let l = |c| oklab_from_2020(c)[0];
-        let out = toward_frame(print, own, FRAME_COLOUR);
+        let mixed = |print: [f32; 3], own: [f32; 3]| {
+            let mut px = [print];
+            toward_frame(&mut px, &[own], &Mat3::IDENTITY.to_f32(), FRAME_COLOUR, 1.0);
+            px[0]
+        };
+        let out = mixed(print, own);
         assert!(l(out) > l(print) && l(out) < l(own), "between the two: {out:?}");
-        let grey = toward_frame([0.2; 3], [0.4; 3], FRAME_COLOUR);
+        let grey = mixed([0.2; 3], [0.4; 3]);
         assert!((grey[0] - grey[2]).abs() < 1e-3, "greys stay grey: {grey:?}");
 
         let measured = measure(&scan(120, 80), 0.12).unwrap();
