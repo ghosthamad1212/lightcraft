@@ -230,7 +230,7 @@ mod tests {
     }
 
     #[test]
-    fn the_mix_follows_the_sliders_and_steps_aside_for_a_picked_neutral() {
+    fn the_mix_follows_the_sliders_and_keeps_a_picked_neutral_grey() {
         let px = frame(0.2, 3.0);
         let e = ends(&[&px])[0];
         let grey = px[200];
@@ -244,11 +244,16 @@ mod tests {
             o[0] / o[2]
         };
         assert!(red_over_blue(Params { temp: 20.0, ..Params::default() }) > red_over_blue(Params::default()));
-        // a picked neutral, or black and white, is the paper print's alone
+        // a picked neutral comes out grey, with the second print still in the picture around it;
+        // black and white is the paper print's alone
         let a = Analysis::from_scan_values([0.6, 0.3, 0.15], [0.55, 0.27, 0.13], [0.06, 0.03, 0.015], Encoding::Linear).unwrap();
+        // (off the film's own grey, so that both prints have something to correct)
+        let cast = [grey[0], grey[1] * 0.85, grey[2] * 1.2];
         let picked =
-            |ends| Converter::new(&a, &Params { tone: Tone::Paper, ends, ..Params::default() }, Encoding::Linear, Some(grey)).convert(px[100]);
-        assert_eq!(picked(e), picked(None));
+            |ends, at| Converter::new(&a, &Params { tone: Tone::Paper, ends, ..Params::default() }, Encoding::Linear, Some(cast)).convert(at);
+        let spot = picked(e, cast);
+        assert!(spot.iter().all(|v| (v - spot[1]).abs() < 1e-3) && spot[1] > 0.0, "{spot:?}");
+        assert_ne!(picked(e, px[100]), picked(None, px[100]));
         let mono = print(e, Params { monochrome: true, ..Params::default() }).convert(grey);
         assert!((mono[0] - mono[2]).abs() < 1e-5, "{mono:?}");
     }

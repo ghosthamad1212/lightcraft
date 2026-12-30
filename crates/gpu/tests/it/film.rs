@@ -67,6 +67,8 @@ const CASES: &[(&str, Edit)] = &[
     ("picked grey", |n| {
         n.advanced = true;
         n.gray = Some([0.2, 0.09, 0.04]);
+        // (with a second print to balance on it)
+        n.measured.iter_mut().for_each(|m| m.ends = Some([[0.5, 0.25, 0.12], [0.02, 0.008, 0.003]]));
     }),
     ("two greys", |n| {
         n.advanced = true;

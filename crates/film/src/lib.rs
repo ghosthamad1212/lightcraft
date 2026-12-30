@@ -252,8 +252,9 @@ pub struct Converter {
     /// The per-channel gammas are the automatic balance on a paper print (not a picked neutral), so
     /// [`SHADOW_WARMTH`] applies.
     auto_balance: bool,
-    /// The second print mixed into the paper print, with its exposure gain and brightness gamma.
-    second: Option<(second::Second, f32, f32)>,
+    /// The second print mixed into the paper print, with its exposure gain per channel (alike
+    /// unless a neutral was picked) and brightness gamma.
+    second: Option<(second::Second, [f32; 3], f32)>,
 }
 
 impl Converter {
@@ -288,7 +289,8 @@ impl Converter {
         // A picked grey sets the balance on its own: the automatic one corrects the same cast, and
         // on top of the pick it would tint the picked spot itself. A pick without colour to read
         // (bare film) is none.
-        let neutral = neutral.map(levelled).filter(|n| look::neutralise(*n).is_some());
+        let picked = neutral.map(|at| (at, levelled(at))).filter(|(_, n)| look::neutralise(*n).is_some());
+        let neutral = picked.map(|(_, n)| n);
         let auto = if neutral.is_some() { [1.0; 3] } else { p.balance };
         // Brightness, the profile's mid-tone gamma and the per-channel balance as one exponent per
         // channel on the linear positive (a gamma in encoded space is close to the same gamma on
@@ -361,12 +363,22 @@ impl Converter {
             print,
             toning: look::Toning::new(p),
             auto_balance: p.tone == Tone::Paper && neutral.is_none() && !p.monochrome,
-            // a picked neutral has to come out grey, which the paper print alone sees to
-            second: p
-                .ends
-                .filter(|_| p.tone == Tone::Paper && neutral.is_none() && !p.monochrome)
-                .and_then(second::Second::new)
-                .map(|s| (s, gain, brightness / p.tone.gamma())),
+            second: p.ends.filter(|_| p.tone == Tone::Paper && !p.monochrome).and_then(second::Second::new).and_then(|s| {
+                // a picked neutral has to come out grey: there the second print is given the first
+                // one's levelled colour, at its own brightness, which the colour stage makes grey
+                // (a pick so far from grey there that it would tear the rest leaves the first alone)
+                let gains = picked.map_or([gain; 3], |(at, n)| {
+                    let scan = match enc {
+                        Encoding::Srgb => at.map(color::srgb_decode),
+                        Encoding::Linear => at,
+                    };
+                    let own = s.apply(&scan.map(|v| [v])).map(|[v]| v.max(1e-4));
+                    let level = gain * (own[0] + own[1] + own[2]) / (n[0] + n[1] + n[2]).max(1e-6);
+                    [0, 1, 2].map(|ch| level * n[ch] / own[ch])
+                });
+                let usable = gains.iter().all(|g| (0.2..=5.0).contains(&(g / gain)));
+                usable.then_some((s, gains, brightness / p.tone.gamma()))
+            }),
         }
     }
 
@@ -550,7 +562,7 @@ impl Converter {
             };
             let mut s = second.apply(&scan);
             for i in 0..N {
-                let v = self.graded([0, 1, 2].map(|ch| s[ch][i] * gain));
+                let v = self.graded([0, 1, 2].map(|ch| s[ch][i] * gain[ch]));
                 for ch in 0..3 {
                     s[ch][i] = v[ch];
                 }

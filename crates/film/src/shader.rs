@@ -50,9 +50,9 @@ fn layout(c: &Converter) -> Words {
     c.print.unwrap_or_else(|| print::Print::new(0.4, None, 0.0, 3.0, print::Surface::Glossy)).shader_words(&mut w);
 
     w.flag("HAS_SECOND", c.second.is_some());
-    let (s, gain, brightness) = c.second.unwrap_or((second::Second::default(), 1.0, 1.0));
+    let (s, gain, brightness) = c.second.unwrap_or((second::Second::default(), [1.0; 3], 1.0));
     s.shader_words(&mut w);
-    w.put("S_GAIN", &[gain]);
+    w.put("S_GAIN", &gain);
     w.put("S_BRIGHTNESS", &[brightness]);
     w
 }

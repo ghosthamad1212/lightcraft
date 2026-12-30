@@ -352,7 +352,7 @@ fn printed(p: vec3<f32>, neg: vec3<f32>) -> vec3<f32> {
     }
     var y = print_apply(d);
     if (on(F_HAS_SECOND)) {
-        var s = graded(second_print(neg) * w(F_S_GAIN));
+        var s = graded(second_print(neg) * w3(F_S_GAIN));
         let b = w(F_S_BRIGHTNESS);
         if (b != 1.0) {
             s = pw3(s, vec3<f32>(b));

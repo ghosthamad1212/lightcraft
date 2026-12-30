@@ -529,7 +529,11 @@ fn measurement_of(m: &NegativeMeasurement) -> Measurement {
 /// The converter of `n`, for linear samples in its scan space ([`Negative::scan_space`]).
 pub fn converter(n: &Negative) -> Converter {
     let n = &n.sanitized();
-    let (p, a) = params(n);
+    let (mut p, a) = params(n);
+    // (a photo whose grey was picked before the second print was balanced on it keeps its look)
+    if grey_picked(n) && n.measured.is_none_or(|m| !m.mixed) {
+        p.ends = None;
+    }
     if n.advanced
         && let (Some(g1), Some(g2)) = (n.gray, n.gray2)
     {
@@ -1139,6 +1143,20 @@ mod tests {
             }
         };
         check(&s, &[one]);
+
+        // a grey picked before the second print was balanced on it: still the paper print alone
+        let converted = |mixed: bool, second: bool| {
+            let mut s = s.clone();
+            s.negative.measured.iter_mut().for_each(|m| {
+                m.mixed = mixed;
+                m.ends = second.then_some([[0.5, 0.25, 0.12], [0.06, 0.03, 0.015]]);
+            });
+            let mut out = raw.clone();
+            apply(&mut out, &s);
+            out.data
+        };
+        assert!(converted(false, true) == converted(false, false));
+        assert!(converted(true, true) != converted(true, false));
         s.negative.gray2 = Some(scan_colour(raw.data[two]));
         check(&s, &[one, two]);
     }
