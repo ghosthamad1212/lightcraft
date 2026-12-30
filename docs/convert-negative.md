@@ -70,9 +70,9 @@ earlier edit), **Set Sliders from References…** sets Exposure, Contrast, Satur
 the selected frames. Each picture is found among the frames by its shapes, so it may be cropped (to
 about 60 % of the width) or turned, and its file name need not say which frame it is; a picture that
 shows none of them is left out and said so. A frame with a picture of its own is set to what brings
-it closest to that picture. The other frames all get the same five values: what best brings the
-referenced frames together to their pictures, held toward 0, since each frame was also printed for
-itself. Sliders set before do not count, nothing else changes, and one Undo takes it back. Two or
+it closest to that picture. The other frames all get the same values, what the pictures
+share: their Saturation, half of their Temp and Tint, and Exposure and Contrast only as far as the
+pictures agree on them, since each frame was also printed for itself. Sliders set before do not count, nothing else changes, and one Undo takes it back. Two or
 three pictures from different scenes of the roll are a good number; one says little about the roll.
 To use the result on the next roll, save a film stock from a frame that has no picture of its own.
 

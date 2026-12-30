@@ -1013,6 +1013,25 @@ fn a_frame_follows_its_own_reference_and_the_others_only_what_the_references_sha
 }
 
 #[test]
+fn references_that_disagree_on_brightness_pass_on_their_saturation_alone() {
+    let (dir, mut s, ids) = scene_roll("agree");
+    let paths: Vec<String> = [(0, -0.6), (1, 0.2)]
+        .map(|(i, v)| {
+            let path = dir.join(format!("{i}.out"));
+            save_png(&path, &print_of(&mut s, ids[i], &[("negative.exposure", v), ("negative.saturation", -20.0)]));
+            path.to_string_lossy().into_owned()
+        })
+        .to_vec();
+    let all: Vec<u64> = ids.iter().map(|i| i.0).collect();
+    s.execute("develop.negativeReferences", &json!({"paths": paths, "ids": all})).unwrap();
+    let at = |i: usize| s.develop_of(ids[i]).unwrap().negative.clone();
+    let (shown, other) = ((at(0).exposure + at(1).exposure) / 2.0, at(2));
+    assert!(shown < -0.05 && other.exposure.abs() < shown.abs() / 2.0, "{shown} {}", other.exposure);
+    assert!(other.saturation < -2.0, "{}", other.saturation);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn a_reference_that_shows_no_frame_is_left_out_and_alone_changes_nothing() {
     let (dir, mut s, ids) = scene_roll("none");
     let other = lightcraft_scenes::demo_library()[6].render(240, 160);

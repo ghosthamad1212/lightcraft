@@ -52,6 +52,20 @@ const HOLD: f64 = 1.0;
 /// what the roll's cannot be told apart then, and held as loosely as with several it takes the
 /// other frames further from their prints than no reference does.
 const HOLD_ONE: f64 = 3.0;
+/// How much of the shared Temp and Tint the frames without a reference take: part of it is each
+/// referenced frame's own light.
+const SHARED_COLOUR: f64 = 0.5;
+
+/// How much of a slider the frames without a reference take, 0 to 1, when the references by
+/// themselves ask for `own`: brightness and contrast are mostly set frame by frame, so they are the
+/// roll's only as far as the references agree on them and go beyond what one frame usually takes
+/// (`usual`). One reference has nothing to agree with and is doubted by the usual amount.
+fn agreed(own: &[f64], usual: f64) -> f64 {
+    let n = own.len() as f64;
+    let mean = own.iter().sum::<f64>() / n;
+    let apart = if own.len() > 1 { own.iter().map(|v| (v - mean).powi(2)).sum::<f64>() / (n - 1.0) } else { usual * usual };
+    mean * mean / (mean * mean + usual * usual + apart)
+}
 
 /// A picture's edges: the size of the brightness gradient at each pixel.
 type Edges = Image<f32>;
@@ -458,15 +472,26 @@ fn run(s: &mut Session, p: &Value) -> Result<Value> {
         return Err(bad(c, format!("no reference could be used ({})", why.join("; "))));
     }
     let (at, pairs): (Vec<usize>, Vec<Pair>) = pairs.into_iter().unzip();
-    let x = solve(&pairs, if pairs.len() == 1 { HOLD_ONE } else { HOLD });
+    // what each reference asks for by itself
+    let own: Vec<[f64; 5]> = pairs.iter().map(|pair| solve(std::slice::from_ref(pair), HOLD)).collect();
+    // what they pass on to the frames without one
+    let shared = solve(&pairs, if pairs.len() == 1 { HOLD_ONE } else { HOLD });
+    let x: [f64; 5] = std::array::from_fn(|i| {
+        let agreed = || agreed(&own.iter().map(|v| v[i]).collect::<Vec<_>>(), REACH[i].0);
+        match i {
+            0 => (shared[0] * agreed() * 100.0).round() / 100.0,
+            1 => (shared[1] * agreed()).round(),
+            2 => shared[2],
+            _ => (shared[i] * SHARED_COLOUR).round(),
+        }
+    });
     let named =
         |x: [f64; 5]| -> serde_json::Map<String, Value> { STOCK_SLIDERS.iter().zip(x).map(|((name, _), v)| (name.to_string(), json!(v))).collect() };
     // (a frame with a picture of its own is printed like that picture, not like the average of all)
     let mut shown = Vec::with_capacity(pairs.len());
-    let own = |d: &DevelopSettings| STOCK_SLIDERS.map(|(_, id)| controls::get(d, id).unwrap_or(0.0));
-    for (i, pair) in at.into_iter().zip(&pairs) {
-        let to = solve(std::slice::from_ref(pair), HOLD);
-        report[i]["before"] = json!(pair.difference(&pair.prints(own(&pair.frame.d))));
+    let before = |d: &DevelopSettings| STOCK_SLIDERS.map(|(_, id)| controls::get(d, id).unwrap_or(0.0));
+    for ((i, pair), to) in at.into_iter().zip(&pairs).zip(own) {
+        report[i]["before"] = json!(pair.difference(&pair.prints(before(&pair.frame.d))));
         report[i]["after"] = json!(pair.difference(&pair.prints(to)));
         report[i]["values"] = Value::Object(named(to));
         shown.push((pair.frame.id, to));
@@ -491,7 +516,7 @@ pub fn specs() -> Vec<CommandSpec> {
         "Set Sliders from References",
         [],
         None,
-        "{paths: 1..10 picture files (finished pictures of frames on the roll, such as a lab's scans; two or three are a good number), ids?: photo ids (default the selection)} — set a converted roll's Exposure, Contrast, Saturation, Temp and Tint from reference pictures: each reference is found among the converted negatives of `ids` by its shapes (it may be cropped or turned), and set to what brings it closest to its own reference; every other frame gets the same five values, what brings all the referenced frames closest, held toward 0 since a few frames show a roll only roughly; what the sliders were set to before does not count; nothing but the sliders changes; one undo step → {changed, values: {exposure, contrast, saturation, temp, tint}, references: [{path, id, match, values, before, after} or {path, skipped}]} (`values` on top: the other frames' sliders, in a reference: that frame's own; `match`: how alike the shapes are, 1 at best; `before`, `after`: the mean CIEDE2000 colour difference to the reference; `skipped`: why a reference was left out); an error, and no change, when no reference shows one of the frames",
+        "{paths: 1..10 picture files (finished pictures of frames on the roll, such as a lab's scans; two or three are a good number), ids?: photo ids (default the selection)} — set a converted roll's Exposure, Contrast, Saturation, Temp and Tint from reference pictures: each reference is found among the converted negatives of `ids` by its shapes (it may be cropped or turned), and set to what brings it closest to its own reference; every other frame gets what the references share: of the five values that bring all the referenced frames closest, Saturation, half of Temp and Tint, and Exposure and Contrast as far as the references agree on them, held toward 0 since a few frames show a roll only roughly; what the sliders were set to before does not count; nothing but the sliders changes; one undo step → {changed, values: {exposure, contrast, saturation, temp, tint}, references: [{path, id, match, values, before, after} or {path, skipped}]} (`values` on top: the other frames' sliders, in a reference: that frame's own; `match`: how alike the shapes are, 1 at best; `before`, `after`: the mean CIEDE2000 colour difference to the reference; `skipped`: why a reference was left out); an error, and no change, when no reference shows one of the frames",
         has_selection,
         run
     )]
