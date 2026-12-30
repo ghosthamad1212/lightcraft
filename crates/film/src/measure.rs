@@ -572,6 +572,8 @@ pub(crate) fn measure_binned(s: &Samples, hist: &ValueHistogram, base: Option<[f
         return Ok(lined);
     }
     if o.neutral {
+        // the room for its lamps a roll's frames get; before the balance, which belongs to the points
+        m.white = raise_white(m.black, m.white, lamp_room(hist, &m));
         m.balance = grey_balance(&m, px).unwrap_or_else(|| neutral_balance(&m, median));
         m.balance_mean = neutral_balance(&m, log_mean(px));
     }

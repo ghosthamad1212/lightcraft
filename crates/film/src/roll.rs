@@ -1104,6 +1104,18 @@ mod tests {
     }
 
     #[test]
+    fn a_photo_measured_alone_gets_the_room_for_its_lamps_a_roll_of_one_does() {
+        let mut lit = samples(&frame([0.0; 3], 0.0, 0.0));
+        let densest = lit.inner.iter().fold([1.0f32; 3], |a, p| [0, 1, 2].map(|c| a[c].min(p[c])));
+        for p in lit.inner.iter_mut().step_by(1000) {
+            *p = densest.map(|v| v / 4.0);
+        }
+        let of = |process| measure_roll(std::slice::from_ref(&lit), process, &MeasureOptions::default()).unwrap()[0];
+        let (alone, roll) = (of(Process::Frame), of(Process::Adaptive));
+        assert!((0..3).all(|c| (alone.white[c] / roll.white[c] - 1.0).abs() < 0.02), "{:?} {:?}", alone.white, roll.white);
+    }
+
+    #[test]
     fn a_film_whose_edge_colour_drifts_with_the_scan_level_is_not_chained_into_one() {
         // a long roll scanned dark and then bright, with a few frames in between: neighbours are
         // close in edge colour, the two ends are not
