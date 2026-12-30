@@ -532,6 +532,36 @@ fn match_evens_out_a_roll_without_tinting_it_or_losing_its_roll_measurement() {
 }
 
 #[test]
+fn a_frame_measured_again_with_its_roll_keeps_what_the_roll_knew_and_leaves_the_others() {
+    let mut s = Session::with_demo();
+    let ids: Vec<crate::PhotoId> = s.visible_cloned().iter().take(4).copied().collect();
+    let of = |s: &Session, i: usize| s.develop_of(ids[i]).unwrap().negative.clone();
+    let again = json!({"again": true});
+    s.selection = crate::Selection::single(ids[1]);
+    assert!(s.execute("develop.negativeRoll", &again).is_err(), "not converted yet");
+    s.execute("develop.negativeRoll", &json!({"ids": ids[..3].iter().map(|i| i.0).collect::<Vec<_>>()})).unwrap();
+    // a scan of the same folder converted alone is no part of the roll
+    s.selection = crate::Selection::single(ids[3]);
+    s.execute("develop.negative", &json!({})).unwrap();
+    assert!(s.execute("develop.negativeRoll", &again).is_err(), "it has no roll to be measured with");
+
+    s.selection = crate::Selection::single(ids[1]);
+    s.execute("develop.negative", &json!({"exposure": 0.4})).unwrap();
+    s.execute("develop.negativePick", &json!({"x": 0.4, "y": 0.4, "target": "gray"})).unwrap();
+    let rolled: Vec<_> = (0..4).map(|i| of(&s, i)).collect();
+    let r = s.execute("develop.negativeRoll", &again).unwrap();
+    assert_eq!((&r["changed"], &r["again"], r["frames"].as_array().unwrap().len()), (&json!(1), &json!(3), 1), "{r}");
+    assert_eq!(of(&s, 1), rolled[1], "the same scans and choices measure the same");
+
+    let r = s.execute("develop.negativeRoll", &json!({"again": true, "border": 25})).unwrap();
+    assert_eq!((&r["changed"], &r["frames"][0]["id"]), (&json!(1), &json!(ids[1].0)), "{r}");
+    let now = of(&s, 1);
+    assert_ne!(now.measured, rolled[1].measured);
+    assert_eq!((now.border, &now.roll, now.exposure, now.gray), (25.0, &rolled[1].roll, 0.4, rolled[1].gray));
+    assert!([0, 2, 3].iter().all(|i| of(&s, *i) == rolled[*i]), "the other frames stay");
+}
+
+#[test]
 fn match_evens_out_a_black_and_white_roll_by_exposure_alone() {
     let (dir, names) = exposure_roll("mono");
     let mut s = Session::new().with_fs();

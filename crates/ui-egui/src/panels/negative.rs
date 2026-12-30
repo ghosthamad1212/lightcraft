@@ -1213,7 +1213,13 @@ fn setup_section(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &lightcraft_deve
         padded(ui, |ui| {
             ui.horizontal(|ui| {
                 if flat_button(ui, "negative-measure", "Measure Again", 0.0, false, true) {
-                    set(app, ui, json!({"measure": true, "border": border_of(ui, id, n)}));
+                    let border = border_of(ui, id, n);
+                    if n.roll.is_empty() {
+                        set(app, ui, json!({"measure": true, "border": border}));
+                    } else if let Err(e) = app.run("develop.negativeRoll", json!({"again": true, "border": border})) {
+                        // (its roll tells what one frame cannot: it is measured with the others)
+                        app.toast(ui.ctx(), e);
+                    }
                     border_used(ui, id, n);
                 }
                 if roll.len() > 1 && flat_button(ui, "negative-measureRoll", "Measure Each Frame", 0.0, false, true) {

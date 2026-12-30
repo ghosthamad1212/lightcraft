@@ -14,7 +14,7 @@ use rayon::prelude::*;
 use serde_json::{Value, json};
 
 use super::{
-    AT_ONCE, Choices, MATCH_LEAN, MATCHED, SCAN, Space, bad, base_warning, compact, film_detail, mean_of, measure_one, overall, picked_key,
+    AT_ONCE, Choices, MATCH_LEAN, MATCHED, SCAN, Space, bad, base_warning, compact, film_detail, flag, mean_of, measure_one, overall, picked_key,
     samples_key, samples_of, solve_match, str_param,
 };
 use crate::PhotoId;
@@ -147,6 +147,8 @@ enum Plan {
         template: Box<Negative>,
         /// The film base picked on the lead frame, and the space it was read in.
         picked: Option<([f64; 3], Space)>,
+        /// Only the lead is set: it is measured again, with the frames of its roll.
+        again: bool,
     },
     /// Match Frames: the first frame is the reference, the others are matched to it.
     Match { template: Box<Negative> },
@@ -216,7 +218,36 @@ impl NegativeJob {
         Ok(Self { command, library, frames, plan })
     }
 
+    /// The active photo with the frames it was converted with, to measure it again without losing
+    /// what they tell of the film: the converted photos of its folder measured as it was.
+    fn prepare_again(s: &mut Session, c: &'static str, p: &Value) -> Result<(&'static str, Vec<Frame>, Plan)> {
+        let id = s.active().ok_or_else(|| bad(c, "no active photo"))?;
+        let choices = Choices::read(p, c)?.with_stock(s, p, c)?;
+        let mut template = s.develop_of(id).unwrap_or_default().negative.clone();
+        let process = roll::Process::parse(&template.roll).filter(|_| template.enabled && template.measured.is_some());
+        let process = process.ok_or_else(|| bad(c, "the active photo was not converted with a roll"))?;
+        let folder = s.catalog.photo(id).and_then(|x| lightcraft_catalog::folder_of(x));
+        let mut mates: Vec<_> = s
+            .catalog
+            .photos()
+            .filter(|x| {
+                let n = &x.develop.negative;
+                x.id == id
+                    || (!x.deleted && n.enabled && n.measured.is_some() && n.roll == template.roll && lightcraft_catalog::folder_of(x) == folder)
+            })
+            .map(|x| (x.file_name.clone(), x.id))
+            .collect();
+        mates.sort();
+        choices.apply(&mut template);
+        let lead = mates.iter().position(|(_, x)| *x == id).unwrap_or(0);
+        let frames = mates.into_iter().filter_map(|(_, x)| Frame::new(s, x)).collect();
+        Ok((c, frames, Plan::Roll { lead, process, choices: Box::new(choices), template: Box::new(template), picked: None, again: true }))
+    }
+
     fn prepare_roll(s: &mut Session, c: &'static str, p: &Value) -> Result<(&'static str, Vec<Frame>, Plan)> {
+        if flag(p, "again", c)?.unwrap_or(false) {
+            return Self::prepare_again(s, c, p);
+        }
         let process = match str_param(p, "process") {
             Some(name) => roll::Process::parse(name).ok_or_else(|| bad(c, format!("unknown roll process `{name}` (roll, roll_fixed or frame)")))?,
             None if p.get("process").is_some_and(|v| !v.is_null()) => return Err(bad(c, "`process` must be a name")),
@@ -240,7 +271,7 @@ impl NegativeJob {
         // the second gray point only means something beside the first
         template.gray2 = None;
         let frames = ids.iter().map(|id| Frame::new(s, *id).ok_or_else(|| bad(c, "no such photo"))).collect::<Result<_>>()?;
-        Ok((c, frames, Plan::Roll { lead, process, choices: Box::new(choices), template: Box::new(template), picked }))
+        Ok((c, frames, Plan::Roll { lead, process, choices: Box::new(choices), template: Box::new(template), picked, again: false }))
     }
 
     fn prepare_match(s: &mut Session, c: &'static str, p: &Value) -> Result<(&'static str, Vec<Frame>, Plan)> {
@@ -262,6 +293,9 @@ impl NegativeJob {
 
     /// The photos whose settings the job sets.
     pub fn targets(&self) -> Vec<PhotoId> {
+        if let Plan::Roll { lead, again: true, .. } = self.plan {
+            return self.frames.get(lead).map(|f| f.id).into_iter().collect();
+        }
         let skip = usize::from(matches!(self.plan, Plan::Match { .. }));
         self.frames.iter().skip(skip).map(|f| f.id).collect()
     }
@@ -274,9 +308,15 @@ impl NegativeJob {
             t.progress(0, steps.total);
         }
         let outcome = match &mut self.plan {
-            Plan::Roll { lead, process, template, .. } => {
+            Plan::Roll { lead, process, template, again, .. } => {
                 let lead_id = self.frames.get(*lead).map(|f| f.id);
                 let outcome = read_roll(&steps, &mut self.frames, *process, template)?;
+                if let Outcome::Roll { unreadable, .. } = &outcome
+                    && *again
+                    && let Some(u) = unreadable.iter().find(|u| u["id"].as_u64() == lead_id.map(|id| id.0))
+                {
+                    return Err(bad(self.command, u["error"].as_str().unwrap_or("the scan could not be read")));
+                }
                 // (frames left out moved the others up)
                 *lead = self.frames.iter().position(|f| Some(f.id) == lead_id).unwrap_or(0);
                 outcome
@@ -505,13 +545,14 @@ impl Read {
                 s.media.keep_picked(f.id, file, key.clone(), picked.clone());
             }
         }
-        if !job.frames.iter().all(|f| f.unchanged(s)) {
+        let targets = job.targets();
+        if !job.frames.iter().filter(|f| targets.contains(&f.id) || matches!(job.plan, Plan::Match { .. })).all(|f| f.unchanged(s)) {
             return Ok(None);
         }
         let c = job.command;
         match (job.plan, outcome) {
-            (Plan::Roll { lead, process, choices, template, picked }, Outcome::Roll { frames, shared_wb, unreadable }) => {
-                let label = "Convert Roll";
+            (Plan::Roll { lead, process, choices, template, picked, again }, Outcome::Roll { frames, shared_wb, unreadable }) => {
+                let label = if again { "Measure Again" } else { "Convert Roll" };
                 // the picked film edge, as it reads in the space the roll was measured in: under a shared
                 // white balance that is one colour on every raw frame
                 let lead_space = frames.get(lead).and_then(|m| m.space);
@@ -524,6 +565,7 @@ impl Read {
                     .frames
                     .iter()
                     .zip(&frames)
+                    .filter(|(f, _)| targets.contains(&f.id))
                     .filter_map(|(f, m)| {
                         let mut d = (*s.develop_of(f.id)?).clone();
                         if !d.negative.enabled && film_detail(&mut d, &template) {
@@ -536,11 +578,18 @@ impl Read {
                             roll: if process == roll::Process::Frame { String::new() } else { process.name().to_string() },
                             ..(*template).clone()
                         };
+                        if again && d.negative.scan_space != template.scan_space {
+                            // picked colours were read in the old space
+                            d.negative.base = None;
+                            d.negative.gray = None;
+                            d.negative.gray2 = None;
+                        }
                         let from = match picked {
                             Some(b) if m.film == lead_film && (m.space == lead_space || (shared_wb && m.space.is_some())) => {
                                 d.negative.base = Some(b);
                                 "picked"
                             }
+                            _ if d.negative.base.is_some() => "picked",
                             _ if m.from_border => "border",
                             _ => "image",
                         };
@@ -552,6 +601,9 @@ impl Read {
                 let n = ops.len();
                 s.commit(label, Op::Batch { ops })?;
                 let mut out = json!({"changed": n, "process": process.name(), "frames": report});
+                if again {
+                    out["again"] = json!(job.frames.len());
+                }
                 if !unreadable.is_empty() {
                     out["unreadable"] = json!(unreadable);
                 }

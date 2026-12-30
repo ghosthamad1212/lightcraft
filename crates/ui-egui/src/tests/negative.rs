@@ -229,6 +229,9 @@ fn the_roll_converts_together_and_syncs_the_film() {
     assert_eq!(of(&h, ids[0]).base, picked, "Sync keeps the film base picked on the frame being edited");
 
     click(&mut h, "section:neg-setup");
+    let roll = of(&h, ids[0]).roll;
+    click(&mut h, "button:negative-measure");
+    assert!(!roll.is_empty() && of(&h, ids[0]).roll == roll, "measuring a frame again keeps it on its roll");
     click(&mut h, "button:negative-measureRoll");
     assert_ne!(of(&h, ids[1]).measured, of(&h, ids[0]).measured, "each frame measured from its own scan");
     assert_eq!(of(&h, ids[1]).preset, "Gold 200");

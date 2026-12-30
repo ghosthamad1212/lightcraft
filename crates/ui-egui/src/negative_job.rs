@@ -137,6 +137,9 @@ fn measured_text(r: &Value) -> String {
     if let Some(w) = r["baseWarning"].as_str() {
         return crate::i18n::tr(w).to_string();
     }
+    if let Some(n) = r["again"].as_u64() {
+        return crate::i18n::tr("Measured again together with its roll of {n} frames").replace("{n}", &n.to_string());
+    }
     let n = r["changed"].as_u64().unwrap_or(0);
     // Measure Each Frame runs the same job: it must not claim the frames were measured together
     if r["process"] == "frame" {
