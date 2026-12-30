@@ -80,7 +80,9 @@ Overrides (read once at launch):
   used. Handy to keep test runs or a long export off the card the screens hang on.
 - `LIGHTCRAFT_GPU_ALLOW_SOFTWARE=1`: accept a software adapter (llvmpipe / lavapipe, WARP), which is
   otherwise refused because the CPU pipeline is faster. For running the GPU tests on a machine
-  without a GPU (below); the app never sets it.
+  without a GPU (below); the app never sets it. The graphics of a virtual Intel Mac (Metal's
+  "Apple Paravirtual device" on x86_64) is refused and let through the same way: it exports about
+  4× slower than that machine's CPU.
 
 **DX12 shader compiler (issue #471).** Every instance (window and compute) compiles DX12 shaders with
 FXC (`d3dcompiler_47.dll`, part of Windows; `lightcraft_gpu::backend::backend_options`). wgpu's

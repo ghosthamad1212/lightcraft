@@ -694,8 +694,9 @@ pub fn adopt_window_device(device: wgpu::Device, queue: wgpu::Queue, info: wgpu:
     let _work = exit::enter().ok_or("LightCraft is closing")?;
     let mut declined = None;
     let g = GPU.get_or_init(|| {
-        let adopted = if info.device_type == wgpu::DeviceType::Cpu {
-            Err(format!("software adapter ({}) skipped: the CPU pipeline is faster", info.name))
+        // (never adopted, even with LIGHTCRAFT_GPU_ALLOW_SOFTWARE: that opt-in is for a device of its own)
+        let adopted = if let Some(why) = ctx::refuse_adapter(&info.name, info.device_type, std::env::consts::ARCH, false) {
+            Err(why)
         } else if !backend::may_adopt_window_device(&info.name) {
             // (the photos render on the card LIGHTCRAFT_GPU_ADAPTER names, on a device of its own)
             Err(format!("LIGHTCRAFT_GPU_ADAPTER names another card than the window's ({})", info.name))
