@@ -917,6 +917,24 @@ fn reference_pictures_set_every_frames_sliders_from_the_frames_they_show() {
 }
 
 #[test]
+fn a_frame_follows_its_own_reference_and_the_others_only_what_the_references_share() {
+    let (dir, mut s, ids) = scene_roll("own");
+    // one print made darker and one lighter: the roll's own print lies between them
+    let paths: Vec<String> = [(0, -0.4), (1, 0.4)]
+        .map(|(i, v)| {
+            let path = dir.join(format!("{i}.out"));
+            save_png(&path, &print_of(&mut s, ids[i], &[("negative.exposure", v)]));
+            path.to_string_lossy().into_owned()
+        })
+        .to_vec();
+    let all: Vec<u64> = ids.iter().map(|i| i.0).collect();
+    s.execute("develop.negativeReferences", &json!({"paths": paths, "ids": all})).unwrap();
+    let at = |i: usize| s.develop_of(ids[i]).unwrap().negative.exposure;
+    assert!(at(0) < at(2) - 0.1 && at(1) > at(2) + 0.1, "{} {} {}", at(0), at(1), at(2));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn a_reference_that_shows_no_frame_is_left_out_and_alone_changes_nothing() {
     let (dir, mut s, ids) = scene_roll("none");
     let other = lightcraft_scenes::demo_library()[6].render(240, 160);

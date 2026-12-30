@@ -1,7 +1,9 @@
 //! Set a roll's print sliders from reference pictures: a few finished pictures of frames on the
 //! roll (a lab's scans, prints, an earlier edit) say how light, contrasty and colourful the roll
 //! should print, and Exposure, Contrast, Saturation, Temp and Tint are moved until the converted
-//! frames come as close to them as those five sliders can. Nothing else is kept from a reference.
+//! frames come as close to them as those five sliders can: each frame shown in a reference to its own
+//! picture, the other frames, more carefully, by what all the references share. Nothing else is kept
+//! from a reference.
 //!
 //! Each reference is found among the frames by its shapes alone (edges, at any crop down to about
 //! 60 % of the frame, in any of the four orientations), so its colours never decide which frame it is.
@@ -44,9 +46,12 @@ const ALIKE: f64 = 0.5;
 /// effect is measured with. In [`STOCK_SLIDERS`]' order.
 const REACH: [(f64, f64); 5] = [(0.25, 0.1), (10.0, 4.0), (12.0, 4.0), (8.0, 3.0), (8.0, 3.0)];
 /// How strongly the sliders are held to 0, against one reference's mean difference: two or three
-/// frames show a roll's print only roughly, since each was also printed for itself. Between 0.5
-/// and 2 the frames that were not references came out alike.
+/// frames show a roll's print only roughly, since each was also printed for itself.
 const HOLD: f64 = 1.0;
+/// The same for the frames without a reference when there is only one: what is its frame's own and
+/// what the roll's cannot be told apart then, and held as loosely as with several it takes the
+/// other frames further from their prints than no reference does.
+const HOLD_ONE: f64 = 3.0;
 
 /// A picture's edges: the size of the brightness gradient at each pixel.
 type Edges = Image<f32>;
@@ -292,19 +297,20 @@ fn apart(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
 }
 
 /// What the fit makes small: the pairs' mean differences added up, and the pull to 0.
-fn cost(pairs: &[Pair], prints: &[Vec<[f64; 3]>], x: [f64; 5]) -> f64 {
+fn cost(pairs: &[Pair], prints: &[Vec<[f64; 3]>], x: [f64; 5], hold: f64) -> f64 {
     let pull: f64 = x.iter().zip(REACH).map(|(v, (reach, _))| (v / reach) * (v / reach)).sum();
-    pairs.iter().zip(prints).map(|(p, now)| p.difference(now)).sum::<f64>() + HOLD * pull
+    pairs.iter().zip(prints).map(|(p, now)| p.difference(now)).sum::<f64>() + hold * pull
 }
 
 /// The sliders that bring the frames closest to their references (Gauss-Newton on the frames' own
-/// prints, so whatever tone and paper they convert with is what is fitted).
-fn solve(pairs: &[Pair]) -> [f64; 5] {
+/// prints, so whatever tone and paper they convert with is what is fitted), held to 0 by `hold` and
+/// rounded as the sliders show them.
+fn solve(pairs: &[Pair], hold: f64) -> [f64; 5] {
     let ends = STOCK_SLIDERS.map(|(_, id)| controls::find(id).map_or((0.0, 0.0), |c| (c.min, c.max)));
     let at = |x: [f64; 5]| -> Vec<Vec<[f64; 3]>> { pairs.par_iter().map(|p| p.prints(x)).collect() };
     let mut x = [0.0; 5];
     let mut now = at(x);
-    let mut best = cost(pairs, &now, x);
+    let mut best = cost(pairs, &now, x, hold);
     for _ in 0..5 {
         let nudged: Vec<Vec<Vec<[f64; 3]>>> = (0..5)
             .into_par_iter()
@@ -316,7 +322,7 @@ fn solve(pairs: &[Pair]) -> [f64; 5] {
             .collect();
         let (mut m, mut v) = ([[0.0; 5]; 5], [0.0; 5]);
         for i in 0..5 {
-            let k = 2.0 * HOLD / (REACH[i].0 * REACH[i].0);
+            let k = 2.0 * hold / (REACH[i].0 * REACH[i].0);
             m[i][i] = k;
             v[i] = -k * x[i];
         }
@@ -343,7 +349,7 @@ fn solve(pairs: &[Pair]) -> [f64; 5] {
         let better = [1.0, 0.5, 0.25].into_iter().find_map(|part| {
             let to: [f64; 5] = std::array::from_fn(|i| (x[i] + part * step[i]).clamp(ends[i].0, ends[i].1));
             let prints = at(to);
-            let c = cost(pairs, &prints, to);
+            let c = cost(pairs, &prints, to, hold);
             (c < best).then_some((to, prints, c))
         });
         let Some((to, prints, c)) = better else { break };
@@ -353,7 +359,7 @@ fn solve(pairs: &[Pair]) -> [f64; 5] {
             break;
         }
     }
-    x
+    std::array::from_fn(|i| if i == 0 { (x[i] * 100.0).round() / 100.0 } else { x[i].round() })
 }
 
 /// The solution of `m · x = v` for a symmetric positive definite `m` (elimination needs no pivots).
@@ -452,21 +458,31 @@ fn run(s: &mut Session, p: &Value) -> Result<Value> {
         return Err(bad(c, format!("no reference could be used ({})", why.join("; "))));
     }
     let (at, pairs): (Vec<usize>, Vec<Pair>) = pairs.into_iter().unzip();
-    let x = solve(&pairs);
-    // as the sliders show it
-    let x: [f64; 5] = std::array::from_fn(|i| if i == 0 { (x[i] * 100.0).round() / 100.0 } else { x[i].round() });
+    let x = solve(&pairs, if pairs.len() == 1 { HOLD_ONE } else { HOLD });
+    let named =
+        |x: [f64; 5]| -> serde_json::Map<String, Value> { STOCK_SLIDERS.iter().zip(x).map(|((name, _), v)| (name.to_string(), json!(v))).collect() };
+    // (a frame with a picture of its own is printed like that picture, not like the average of all)
+    let mut shown = Vec::with_capacity(pairs.len());
     let own = |d: &DevelopSettings| STOCK_SLIDERS.map(|(_, id)| controls::get(d, id).unwrap_or(0.0));
     for (i, pair) in at.into_iter().zip(&pairs) {
+        let to = solve(std::slice::from_ref(pair), HOLD);
         report[i]["before"] = json!(pair.difference(&pair.prints(own(&pair.frame.d))));
-        report[i]["after"] = json!(pair.difference(&pair.prints(x)));
+        report[i]["after"] = json!(pair.difference(&pair.prints(to)));
+        report[i]["values"] = Value::Object(named(to));
+        shown.push((pair.frame.id, to));
     }
-    let ops: Vec<Op> = frames.iter().filter_map(|f| s.develop_op(f.id, with(&f.d, x), LABEL)).collect();
+    let ops: Vec<Op> = frames
+        .iter()
+        .filter_map(|f| {
+            let to = shown.iter().find(|(id, _)| *id == f.id).map_or(x, |(_, to)| *to);
+            s.develop_op(f.id, with(&f.d, to), LABEL)
+        })
+        .collect();
     let changed = ops.len();
     if changed > 0 {
         s.commit(LABEL, Op::Batch { ops })?;
     }
-    let values: serde_json::Map<String, Value> = STOCK_SLIDERS.iter().zip(x).map(|((name, _), v)| (name.to_string(), json!(v))).collect();
-    Ok(json!({"changed": changed, "values": values, "references": report}))
+    Ok(json!({"changed": changed, "values": named(x), "references": report}))
 }
 
 pub fn specs() -> Vec<CommandSpec> {
@@ -475,7 +491,7 @@ pub fn specs() -> Vec<CommandSpec> {
         "Set Sliders from References",
         [],
         None,
-        "{paths: 1..10 picture files (finished pictures of frames on the roll, such as a lab's scans; two or three are a good number), ids?: photo ids (default the selection)} — set a converted roll's Exposure, Contrast, Saturation, Temp and Tint from reference pictures: each reference is found among the converted negatives of `ids` by its shapes (it may be cropped or turned), and the five sliders are set, the same on every frame, to what brings those frames closest to their references, held toward 0 since a few frames show a roll only roughly; what the sliders were set to before does not count; nothing but the sliders changes; one undo step → {changed, values: {exposure, contrast, saturation, temp, tint}, references: [{path, id, match, before, after} or {path, skipped}]} (`match`: how alike the shapes are, 1 at best; `before`, `after`: the mean CIEDE2000 colour difference to the reference; `skipped`: why a reference was left out); an error, and no change, when no reference shows one of the frames",
+        "{paths: 1..10 picture files (finished pictures of frames on the roll, such as a lab's scans; two or three are a good number), ids?: photo ids (default the selection)} — set a converted roll's Exposure, Contrast, Saturation, Temp and Tint from reference pictures: each reference is found among the converted negatives of `ids` by its shapes (it may be cropped or turned), and set to what brings it closest to its own reference; every other frame gets the same five values, what brings all the referenced frames closest, held toward 0 since a few frames show a roll only roughly; what the sliders were set to before does not count; nothing but the sliders changes; one undo step → {changed, values: {exposure, contrast, saturation, temp, tint}, references: [{path, id, match, values, before, after} or {path, skipped}]} (`values` on top: the other frames' sliders, in a reference: that frame's own; `match`: how alike the shapes are, 1 at best; `before`, `after`: the mean CIEDE2000 colour difference to the reference; `skipped`: why a reference was left out); an error, and no change, when no reference shows one of the frames",
         has_selection,
         run
     )]
