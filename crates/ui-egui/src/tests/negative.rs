@@ -447,6 +447,12 @@ fn a_test_print_picked_from_the_panel_becomes_the_frame() {
     click(&mut h, "testPrint:warmer");
     let second = negative(&h).temp - first.temp;
     assert!(second > 0.0 && second < first.temp - start.temp, "then smaller steps: {second}");
+    // the Tone page has the prints the first one has not
+    assert!(!h.app.widgets.iter().any(|(w, _)| w == "testPrint:richer"));
+    click(&mut h, "button:negativePrints-tone");
+    click(&mut h, "testPrint:richer");
+    assert!(negative(&h).saturation > first.saturation);
+    click(&mut h, "button:negativePrints-small");
     // resting on a print shows it large, without changing the frame
     let r = h.request("ui.hoverWidget", json!({"id": "testPrint:darker"}), T);
     assert_eq!(r["ok"], true, "{r}");

@@ -22,7 +22,7 @@
 
 use egui::{Color32, Sense, vec2};
 use lightcraft_catalog::PhotoId;
-use lightcraft_engine::cmd::{FILM_STOCKS, TEST_PRINTS, TestPrint, has_stock};
+use lightcraft_engine::cmd::{FILM_STOCKS, TEST_PRINTS, TONE_PRINTS, TestPrint, has_stock};
 use lightcraft_pipeline::negative::film::PRESETS;
 use serde_json::{Value, json};
 
@@ -1025,20 +1025,24 @@ pub fn footer(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) {
 /// Long edge the test prints are rendered at (px).
 const PRINT_EDGE: usize = 256;
 
-/// The Test Prints fold: the frame as it is between a step either way of Exposure, Temp and Tint
-/// (of Exposure alone for a black-and-white film). Resting on one shows it large; picking it moves
-/// the slider (`develop.negativeTestPrint`), and the next prints are smaller steps from there.
+/// The Test Prints fold: the frame as it is between a step either way of Exposure, Temp and Tint, or
+/// on the Tone page of Saturation, Shadows and Highlights (a black-and-white film has no prints of
+/// colour). Resting on one shows it large; picking it moves the slider (`develop.negativeTestPrint`),
+/// and the next prints of brightness and colour are smaller steps from there.
 fn prints_section(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId, d: &lightcraft_develop::DevelopSettings, mono: bool) {
-    let key = egui::Id::unique(("negative-print-steps", id.0));
-    let mut small = ui.ctx().data(|m| m.get_temp::<bool>(key)).unwrap_or(false);
-    if let Some(i) = cells(ui, "negativePrintStep", &[("Large Steps", "large"), ("Small Steps", "small")], usize::from(small), &[]) {
-        small = i == 1;
-        ui.ctx().data_mut(|m| m.insert_temp(key, small));
+    const PAGES: [(&str, &str); 3] = [("Large", "large"), ("Small", "small"), ("Tone", "tone")];
+    let key = egui::Id::unique(("negative-print-page", id.0));
+    let mut page = ui.ctx().data(|m| m.get_temp::<usize>(key)).unwrap_or(0);
+    if let Some(i) = cells(ui, "negativePrints", &PAGES, page, &[]) {
+        page = i;
+        ui.ctx().data_mut(|m| m.insert_temp(key, page));
     }
+    let small = page == 1;
+    let prints = if page == 2 { &TONE_PRINTS } else { &TEST_PRINTS };
     ui.add_space(8.0);
     let mut picked = None;
     padded(ui, |ui| {
-        for [less, more] in TEST_PRINTS.iter().take(if mono { 1 } else { 3 }) {
+        for [less, more] in prints.iter().filter(|[p, _]| !(mono && p.colors())) {
             const GAP: f32 = 4.0;
             const CAPTION: f32 = 20.0;
             let w = ((ui.available_width() - 2.0 * GAP) / 3.0).max(24.0);
@@ -1055,7 +1059,7 @@ fn prints_section(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId, d: &l
     if let Some(print) = picked {
         match app.run("develop.negativeTestPrint", json!({"print": print.name, "small": small, "ids": [id.0]})) {
             Ok(_) => {
-                ui.ctx().data_mut(|m| m.insert_temp(key, true));
+                ui.ctx().data_mut(|m| m.insert_temp(key, page.max(1)));
             }
             Err(e) => app.toast(ui.ctx(), e),
         }

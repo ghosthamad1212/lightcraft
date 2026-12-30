@@ -40,7 +40,7 @@ pub(crate) mod negative;
 mod negative_prints;
 mod negative_refs;
 pub use negative::{BlurMeasure, FILM_STOCKS, NegativeJob, Read, STOCK_SLIDERS, base_warning, has_stock};
-pub use negative_prints::{TEST_PRINTS, TestPrint};
+pub use negative_prints::{TEST_PRINTS, TONE_PRINTS, TestPrint};
 mod organize;
 mod prefs;
 mod preset_files;

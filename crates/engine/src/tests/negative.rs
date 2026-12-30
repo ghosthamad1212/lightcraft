@@ -769,33 +769,49 @@ fn a_film_stock_carries_its_colour_curves_and_leaves_the_master_curve() {
 /// A test print picked: only its slider moves, on from where it is, no further than its end.
 #[test]
 fn picking_a_test_print_moves_its_slider_one_step_that_way() {
+    use lightcraft_develop::controls;
     let mut s = Session::with_demo();
     assert!(s.execute("develop.negativeTestPrint", &json!({"print": "lighter"})).is_err(), "not a converted negative");
-    s.execute("develop.negative", &json!({"exposure": 0.4, "contrast": 12, "temp": 10, "tint": -6})).unwrap();
-    let start = print_sliders(&negative(&s));
-    for (print, slider, up) in
-        [("lighter", 0, true), ("darker", 0, false), ("warmer", 3, true), ("cooler", 3, false), ("pinker", 4, true), ("greener", 4, false)]
-    {
-        let moved = |s: &mut Session, small: bool| {
-            let r = s.execute("develop.negativeTestPrint", &json!({"print": print, "small": small})).unwrap();
-            assert_eq!(r["changed"], 1, "{r}");
-            let now = print_sliders(&negative(s));
-            s.execute("edit.undo", &json!({})).unwrap();
-            assert_eq!(print_sliders(&negative(s)), start, "one undo step");
-            for i in (0..5).filter(|i| *i != slider) {
-                assert_eq!(now[i], start[i], "{print} leaves slider {i}");
-            }
-            now[slider] - start[slider]
-        };
-        let (step, small) = (moved(&mut s, false), moved(&mut s, true));
-        assert_eq!(step > 0.0, up, "{print}: {step}");
-        assert!(small * step > 0.0 && small.abs() < step.abs(), "{print}: {small} of {step}");
+    let start = json!({"exposure": 0.4, "contrast": 12, "saturation": 5, "temp": 10, "tint": -6, "shadows": 4, "advanced": true});
+    s.execute("develop.negative", &start).unwrap();
+    let id = s.active().unwrap();
+    let values = |s: &Session| -> Vec<(&str, f64)> {
+        let d = s.develop_of(id).unwrap();
+        controls::CONTROLS.iter().filter(|c| c.id.starts_with("negative.")).map(|c| (c.id, controls::get(&d, c.id).unwrap())).collect()
+    };
+    let start = values(&s);
+    for (less, more, control) in [
+        ("darker", "lighter", "negative.exposure"),
+        ("cooler", "warmer", "negative.temp"),
+        ("greener", "pinker", "negative.tint"),
+        ("duller", "richer", "negative.saturation"),
+        ("darkerShadows", "lighterShadows", "negative.shadows"),
+        ("darkerHighlights", "lighterHighlights", "negative.highlights"),
+    ] {
+        for (print, up) in [(less, false), (more, true)] {
+            let [step, small] = [false, true].map(|small| {
+                let r = s.execute("develop.negativeTestPrint", &json!({"print": print, "small": small})).unwrap();
+                assert_eq!(r["changed"], 1, "{r}");
+                let now = values(&s);
+                s.execute("edit.undo", &json!({})).unwrap();
+                assert_eq!(values(&s), start, "one undo step");
+                let moved: Vec<_> = now.iter().zip(&start).filter(|(a, b)| a != b).map(|(a, b)| (a.0, a.1 - b.1)).collect();
+                assert!(matches!(moved[..], [(c, _)] if c == control), "{print} moves {moved:?}");
+                moved[0].1
+            });
+            assert_eq!(step > 0.0, up, "{print}: {step}");
+            assert!(small * step > 0.0 && small.abs() < step.abs(), "{print}: {small} of {step}");
+        }
     }
-    let end = lightcraft_develop::controls::find("negative.temp").unwrap().max;
+    let end = controls::find("negative.temp").unwrap().max;
     s.execute("develop.negative", &json!({"temp": end - 1.0})).unwrap();
     s.execute("develop.negativeTestPrint", &json!({"print": "warmer"})).unwrap();
     assert_eq!(negative(&s).temp, end);
     assert!(s.execute("develop.negativeTestPrint", &json!({"print": "sideways"})).is_err());
+    // the Simple mode leaves Shadows and Highlights out, so a print of theirs switches the Advanced mode on
+    s.execute("develop.negative", &json!({"advanced": false})).unwrap();
+    s.execute("develop.negativeTestPrint", &json!({"print": "lighterShadows"})).unwrap();
+    assert!(negative(&s).advanced);
 }
 
 #[test]
