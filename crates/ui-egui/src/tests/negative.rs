@@ -429,3 +429,28 @@ fn film_only_mode_keeps_hidden_tools_keys_quiet() {
     press(&mut h, "B");
     assert_eq!(h.app.ui.tool, "brush");
 }
+
+/// The Test Prints fold shows the frame a step each way; the one picked becomes the frame, and the
+/// next ones are a smaller step from it.
+#[test]
+fn a_test_print_picked_from_the_panel_becomes_the_frame() {
+    let mut h = demo();
+    h.request("ui.menu.invoke", json!({"command": "photo.convertNegative"}), T);
+    h.settle(SETTLE);
+    click(&mut h, "section:neg-prints");
+    let start = negative(&h);
+    click(&mut h, "testPrint:warmer");
+    let first = negative(&h);
+    assert!(first.temp > start.temp, "{first:?}");
+    assert_eq!((first.exposure, first.tint), (start.exposure, start.tint));
+    assert!(h.app.hover_preview.is_none(), "the photo shows the print picked, not the next one");
+    click(&mut h, "testPrint:warmer");
+    let second = negative(&h).temp - first.temp;
+    assert!(second > 0.0 && second < first.temp - start.temp, "then smaller steps: {second}");
+    // resting on a print shows it large, without changing the frame
+    let r = h.request("ui.hoverWidget", json!({"id": "testPrint:darker"}), T);
+    assert_eq!(r["ok"], true, "{r}");
+    h.settle(SETTLE);
+    assert!(h.app.hover_preview.as_ref().is_some_and(|p| p.settings.negative.exposure < start.exposure));
+    assert_eq!(negative(&h).exposure, start.exposure);
+}

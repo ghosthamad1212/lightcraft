@@ -7,7 +7,7 @@
 use std::ops::Deref;
 
 use craft::behavior::Metrics;
-use craft::ui::contract::{Access, Common, Component, Cx, NoValue, Outcome, Props as _, Role, Show as _};
+use craft::ui::contract::{Access, Common, Component, Cx, Focus as _, NoValue, Outcome, Props as _, Role, Show as _};
 use craft::ui::primitives::PaintSlot;
 use craft::ui::style::{ComponentStyle, FocusLook, StyleCx};
 use egui::{Color32, Rect, Response, Stroke, Ui};
@@ -60,7 +60,7 @@ impl Component for AreaLeaf {
     }
 
     fn finish(self, cx: Cx<'_, Self>) -> HitAreaOutput {
-        HitAreaOutput { response: cx.response.clone(), ring: None }
+        HitAreaOutput { response: cx.response.clone(), focus_visible: cx.focus_visible(), ring: None }
     }
 }
 
@@ -71,6 +71,8 @@ impl Component for AreaLeaf {
 #[derive(Clone, Debug)]
 pub struct HitAreaOutput {
     pub response: Response,
+    /// It has the keyboard focus and shows it (reached by keyboard, not by a click).
+    pub focus_visible: bool,
     /// The places in the paint list before and after the leaf's own paint (its keyboard focus ring), for
     /// [`HitAreaOutput::face_under_ring`].
     ring: Option<(PaintSlot, PaintSlot)>,

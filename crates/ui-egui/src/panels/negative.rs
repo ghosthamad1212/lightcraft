@@ -12,7 +12,8 @@
 //! - pinned at the foot, Copy, Paste and Reset (with a roll selected also Sync and Match), Export
 //!   and, outside film-only mode, Done.
 //!
-//! The rest is in folds, closed at first: Look, Tone, Color Balance, Scan Detail, and Setup (the
+//! The rest is in folds, closed at first: Test Prints (the frame a step lighter, warmer and so on,
+//! to pick the best of), Look, Tone, Color Balance, Scan Detail, and Setup (the
 //! measured area, the edge margin, measuring again, the switch and the Simple / Advanced mode).
 //! The accent marks the next step: Convert until the frames are converted, then Export.
 //!
@@ -21,7 +22,7 @@
 
 use egui::{Color32, Sense, vec2};
 use lightcraft_catalog::PhotoId;
-use lightcraft_engine::cmd::{FILM_STOCKS, has_stock};
+use lightcraft_engine::cmd::{FILM_STOCKS, TEST_PRINTS, TestPrint, has_stock};
 use lightcraft_pipeline::negative::film::PRESETS;
 use serde_json::{Value, json};
 
@@ -631,12 +632,13 @@ fn step_button(ui: &mut egui::Ui, widget: &str, label: &str, strong: bool, enabl
 }
 
 /// The folds past the essentials (`section:{id}`), in order; each starts closed.
+const PRINTS: &str = "neg-prints";
 const LOOK: &str = "neg-look";
 const TONE: &str = "neg-tone";
 const COLOR: &str = "neg-color";
 const DETAIL: &str = "neg-detail";
 const SETUP: &str = "neg-setup";
-const FOLDS: [&str; 5] = [LOOK, TONE, COLOR, DETAIL, SETUP];
+const FOLDS: [&str; 6] = [PRINTS, LOOK, TONE, COLOR, DETAIL, SETUP];
 
 /// A section title, small spaced capitals, that folds its section shut and open (`section:{id}`, kept in
 /// [`crate::state::UiState::folded_sections`]). Says whether the section is open.
@@ -900,6 +902,7 @@ pub fn show(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) {
         }
     }
     if n.enabled {
+        fold(app, ui, PRINTS, "Test Prints", |app, ui| prints_section(app, ui, id, &d, mono));
         fold(app, ui, LOOK, "Look", |app, ui| look_section(app, ui, &d));
         fold(app, ui, TONE, "Tone", |app, ui| tone_section(app, ui, &d));
         fold(app, ui, COLOR, "Color Balance", |app, ui| color_section(app, ui, &d));
@@ -1017,6 +1020,107 @@ pub fn footer(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) {
         });
     });
     ui.add_space(10.0);
+}
+
+/// Long edge the test prints are rendered at (px).
+const PRINT_EDGE: usize = 256;
+
+/// The Test Prints fold: the frame as it is between a step either way of Exposure, Temp and Tint
+/// (of Exposure alone for a black-and-white film). Resting on one shows it large; picking it moves
+/// the slider (`develop.negativeTestPrint`), and the next prints are smaller steps from there.
+fn prints_section(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId, d: &lightcraft_develop::DevelopSettings, mono: bool) {
+    let key = egui::Id::unique(("negative-print-steps", id.0));
+    let mut small = ui.ctx().data(|m| m.get_temp::<bool>(key)).unwrap_or(false);
+    if let Some(i) = cells(ui, "negativePrintStep", &[("Large Steps", "large"), ("Small Steps", "small")], usize::from(small), &[]) {
+        small = i == 1;
+        ui.ctx().data_mut(|m| m.insert_temp(key, small));
+    }
+    ui.add_space(8.0);
+    let mut picked = None;
+    padded(ui, |ui| {
+        for [less, more] in TEST_PRINTS.iter().take(if mono { 1 } else { 3 }) {
+            const GAP: f32 = 4.0;
+            const CAPTION: f32 = 20.0;
+            let w = ((ui.available_width() - 2.0 * GAP) / 3.0).max(24.0);
+            let h = (w * 0.75).round();
+            let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), h + CAPTION + 4.0), Sense::hover());
+            for (i, print) in [Some(less), None, Some(more)].into_iter().enumerate() {
+                let cell = egui::Rect::from_min_size(row.min + vec2(i as f32 * (w + GAP), 0.0), vec2(w, h + CAPTION));
+                if print_cell(app, ui, id, d, print, small, cell, h) {
+                    picked = print;
+                }
+            }
+        }
+    });
+    if let Some(print) = picked {
+        match app.run("develop.negativeTestPrint", json!({"print": print.name, "small": small, "ids": [id.0]})) {
+            Ok(_) => {
+                ui.ctx().data_mut(|m| m.insert_temp(key, true));
+            }
+            Err(e) => app.toast(ui.ctx(), e),
+        }
+    }
+}
+
+/// One of the test prints in `cell`, its picture `height` high over its name: `print`, or the frame
+/// as it is, which there is nothing to pick on. Says whether it was picked.
+#[allow(clippy::too_many_arguments)]
+fn print_cell(
+    app: &mut LightcraftApp,
+    ui: &mut egui::Ui,
+    id: PhotoId,
+    d: &lightcraft_develop::DevelopSettings,
+    print: Option<&TestPrint>,
+    small: bool,
+    cell: egui::Rect,
+    height: f32,
+) -> bool {
+    let t = Tokens::get(ui.ctx());
+    let label = crate::i18n::tr(print.map_or("Now", |p| p.label));
+    let settings = print.map_or_else(|| d.clone(), |p| p.of(d, small));
+    // (a slider at its end has no further print)
+    let enabled = settings != *d;
+    let area = print.map(|p| {
+        crate::widgets::HitArea::new(label, egui::Id::unique(("test-print", p.name)))
+            .widget(format!("testPrint:{}", p.name))
+            .enabled(enabled)
+            .show_at(ui, cell)
+    });
+    let hovered = enabled && area.as_ref().is_some_and(|a| a.hovered());
+    let picture = egui::Rect::from_min_size(cell.min, vec2(cell.width(), height));
+    let p = ui.painter();
+    p.rect_filled(cell, 0.0, if hovered { t.hover } else { t.chrome });
+    p.rect_filled(picture, 0.0, t.canvas);
+    if (print.is_none() || enabled)
+        && let Some(job) = app.session.variant_job(id, &settings, PRINT_EDGE)
+        && let Some(tex) = app.renderer.variant(job)
+    {
+        p.image(tex.id(), picture, super::presets::cover_uv(picture, tex.size), Color32::WHITE);
+    }
+    let ink = if print.is_some() && !enabled {
+        t.text_disabled
+    } else if hovered {
+        t.text
+    } else {
+        t.text_label
+    };
+    let name = crate::widgets::one_line(p, label, t.font(12.0), ink, cell.width() - 4.0);
+    p.galley(egui::pos2(cell.center().x - name.size().x / 2.0, (picture.bottom() + cell.bottom() - name.size().y) / 2.0), name, ink);
+    let Some(area) = area else { return false };
+    area.face_under_ring();
+    // Seen large by pointer or by keyboard. Once picked the print is the frame, and the one now in its
+    // place a step further, which stays small until it is gone to again: the pick is what to look at.
+    let clicked = enabled && area.clicked();
+    let key = egui::Id::unique(("test-print-picked", area.response.id));
+    let resting = area.hovered() || area.focus_visible;
+    if clicked {
+        ui.ctx().data_mut(|m| m.insert_temp(key, true));
+    } else if !resting {
+        ui.ctx().data_mut(|m| m.remove::<bool>(key));
+    } else if enabled && !ui.ctx().data(|m| m.get_temp::<bool>(key)).unwrap_or(false) {
+        app.hover_preview = Some(crate::HoverPreview { label: format!("{}: {label}", crate::i18n::tr("Test print")), settings });
+    }
+    clicked
 }
 
 /// The Look fold: the tone profile and colour look (picking one switches the Advanced mode on),

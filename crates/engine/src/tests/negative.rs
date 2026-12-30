@@ -766,6 +766,38 @@ fn a_film_stock_carries_its_colour_curves_and_leaves_the_master_curve() {
     assert!(curve(&s, other).red.is_empty());
 }
 
+/// A test print picked: only its slider moves, on from where it is, no further than its end.
+#[test]
+fn picking_a_test_print_moves_its_slider_one_step_that_way() {
+    let mut s = Session::with_demo();
+    assert!(s.execute("develop.negativeTestPrint", &json!({"print": "lighter"})).is_err(), "not a converted negative");
+    s.execute("develop.negative", &json!({"exposure": 0.4, "contrast": 12, "temp": 10, "tint": -6})).unwrap();
+    let start = print_sliders(&negative(&s));
+    for (print, slider, up) in
+        [("lighter", 0, true), ("darker", 0, false), ("warmer", 3, true), ("cooler", 3, false), ("pinker", 4, true), ("greener", 4, false)]
+    {
+        let moved = |s: &mut Session, small: bool| {
+            let r = s.execute("develop.negativeTestPrint", &json!({"print": print, "small": small})).unwrap();
+            assert_eq!(r["changed"], 1, "{r}");
+            let now = print_sliders(&negative(s));
+            s.execute("edit.undo", &json!({})).unwrap();
+            assert_eq!(print_sliders(&negative(s)), start, "one undo step");
+            for i in (0..5).filter(|i| *i != slider) {
+                assert_eq!(now[i], start[i], "{print} leaves slider {i}");
+            }
+            now[slider] - start[slider]
+        };
+        let (step, small) = (moved(&mut s, false), moved(&mut s, true));
+        assert_eq!(step > 0.0, up, "{print}: {step}");
+        assert!(small * step > 0.0 && small.abs() < step.abs(), "{print}: {small} of {step}");
+    }
+    let end = lightcraft_develop::controls::find("negative.temp").unwrap().max;
+    s.execute("develop.negative", &json!({"temp": end - 1.0})).unwrap();
+    s.execute("develop.negativeTestPrint", &json!({"print": "warmer"})).unwrap();
+    assert_eq!(negative(&s).temp, end);
+    assert!(s.execute("develop.negativeTestPrint", &json!({"print": "sideways"})).is_err());
+}
+
 #[test]
 fn an_unknown_film_stock_is_an_error_and_changes_nothing() {
     let mut s = Session::with_demo();
