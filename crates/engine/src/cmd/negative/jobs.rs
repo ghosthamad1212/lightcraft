@@ -34,6 +34,8 @@ struct Frame {
     file: Option<String>,
     source: SourceRef,
     header: SourceInfo,
+    /// [`light_of`] the scan.
+    light: Option<f32>,
     info: Option<SourceInfo>,
     samples: Option<(String, Arc<Samples>)>,
     picked: Option<(String, Picked)>,
@@ -43,6 +45,14 @@ struct Frame {
     learned: Option<SourceInfo>,
     /// Why the scan could not be read (moved, deleted or damaged).
     unreadable: Option<String>,
+}
+
+/// How much light the camera gave a scan (log2 of its exposure, on the ISO it was read at), where
+/// its shutter speed, aperture and ISO are known: [`Samples::light`].
+fn light_of(meta: &lightcraft_catalog::Meta) -> Option<f32> {
+    let (time, stop, iso) = (meta.shutter_seconds()?, f64::from(meta.aperture?), f64::from(meta.iso?));
+    let light = (time * iso / (stop * stop)).log2();
+    light.is_finite().then_some(light as f32)
 }
 
 impl Frame {
@@ -57,6 +67,7 @@ impl Frame {
             deleted: photo.deleted,
             file,
             header: s.source_info(id),
+            light: light_of(&photo.meta),
             source: s.media.source_ref(&photo, SCAN),
             info,
             samples,
@@ -398,7 +409,7 @@ fn read_roll(steps: &Steps, frames: &mut Vec<Frame>, process: roll::Process, tem
             f.picked = Some((picked_key(&d, template.border), Arc::new(overall(&src, &d))));
         }
     });
-    let samples: Vec<Samples> = frames.iter().filter_map(|f| f.samples.as_ref().map(|(_, s)| (**s).clone())).collect();
+    let samples: Vec<Samples> = frames.iter().filter_map(|f| f.samples.as_ref().map(|(_, s)| Samples { light: f.light, ..(**s).clone() })).collect();
     if samples.len() != frames.len() {
         return Err(bad(c, "a frame could not be read"));
     }

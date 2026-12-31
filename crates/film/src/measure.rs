@@ -152,6 +152,9 @@ pub struct Samples {
     /// grid, row by row. Frames of one scene have alike layouts however they were
     /// exposed. Empty when not measured.
     pub layout: Vec<[f32; 3]>,
+    /// How much light the camera gave this scan (log2, from its shutter speed, aperture and ISO),
+    /// where the file says. Only differences between the frames of a roll are read.
+    pub light: Option<f32>,
 }
 
 /// Columns and rows of [`Samples::layout`].
@@ -256,7 +259,7 @@ fn read_picture(pixels: &[[f32; 3]], (w, h): (usize, usize), border: f32, around
     }
     // a scan too small to fill the grid has no layout
     let layout = if cells.iter().all(|(n, _)| *n > 0.0) { cells.iter().map(|(n, sum)| sum.map(|d| d / n)).collect() } else { Vec::new() };
-    Ok(Samples { inner, ring_base: None, key, layout })
+    Ok(Samples { inner, ring_base: None, key, layout, light: None })
 }
 
 /// Unexposed film (the rebate) in the strip of `film` outside `inner` (x0, x1, y0, y1), looked for block

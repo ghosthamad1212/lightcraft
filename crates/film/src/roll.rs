@@ -72,6 +72,45 @@ fn roll_base(frames: &[Samples], o: &MeasureOptions) -> Result<[f32; 3], String>
     Ok(out)
 }
 
+/// Where among a roll's frames, by their brightest values, the film base is taken when no border
+/// shows it: past the frames without a black, short of a stray one with bare light in it.
+const BASE_AMONG: f32 = 0.75;
+/// How much further apart (standard deviation, stops) the camera's exposure data may set the
+/// frames' brightest values and still be the scans' own. What is thinnest differs between frames
+/// by some tenths; shutter speeds of the camera the film was shot in differ by whole stops.
+const LIGHT_ASTRAY: f32 = 0.3;
+
+/// The film base as each frame scanned it, worked out from the roll and the camera's exposure data,
+/// for a roll cropped to the picture. The frames were digitised at different exposures; with those
+/// taken out they are one film on one light, and its thinnest tones over many frames are its base.
+/// `None` with a border in view, too few frames, a frame without exposure data, or data that set
+/// the frames far apart ([`LIGHT_ASTRAY`]): they may tell of the camera the film was shot in.
+fn bases_by_light(frames: &[Samples], o: &MeasureOptions) -> Option<Vec<[f32; 3]>> {
+    if frames.len() < USUAL_FRAMES || frames.iter().any(|f| f.ring_base.is_some()) {
+        return None;
+    }
+    let light = frames.iter().map(|f| f.light.filter(|l| l.is_finite())).collect::<Option<Vec<f32>>>()?;
+    let brightest = |f: &Samples| quantiles(&histogram(&f.inner), 1.0 - o.base_clip.clamp(0.0, 0.5));
+    let seen = each(frames, |_, f| brightest(f)).into_iter().collect::<Option<Vec<[f32; 3]>>>()?;
+    let logs: Vec<[f32; 3]> = seen.iter().map(|b| b.map(|v| libm::log2f(v.max(MIN_TRANSMITTANCE)))).collect();
+    let even: Vec<[f32; 3]> = logs.iter().zip(&light).map(|(b, l)| b.map(|v| v - l)).collect();
+    let spread = |b: &[[f32; 3]]| {
+        let level: Vec<f32> = b.iter().map(|v| (v[0] + v[1] + v[2]) / 3.0).collect();
+        let mean = level.iter().sum::<f32>() / level.len() as f32;
+        libm::sqrtf(level.iter().map(|v| (v - mean) * (v - mean)).sum::<f32>() / level.len() as f32)
+    };
+    if spread(&even) > spread(&logs) + LIGHT_ASTRAY {
+        return None;
+    }
+    let mut base = [0.0f32; 3];
+    for (ch, b) in base.iter_mut().enumerate() {
+        let mut v: Vec<f32> = even.iter().map(|e| e[ch]).collect();
+        v.sort_by(f32::total_cmp);
+        *b = *v.get(((v.len() - 1) as f32 * BASE_AMONG).round() as usize)?;
+    }
+    Some(light.iter().map(|l| base.map(|b| libm::exp2f(b + l).clamp(MIN_TRANSMITTANCE, 1.0))).collect())
+}
+
 /// The measurement of each frame of a roll, in the order given.
 pub fn measure_roll(frames: &[Samples], process: Process, o: &MeasureOptions) -> Result<Vec<Measurement>, String> {
     if frames.is_empty() {
@@ -215,6 +254,11 @@ pub fn films(frames: &[Samples]) -> Vec<usize> {
 
 /// [`measure_roll`] on frames of one film.
 fn measure_one_film(frames: &[Samples], process: Process, o: &MeasureOptions) -> Result<Vec<Measurement>, String> {
+    if let Some(bases) = bases_by_light(frames, o) {
+        let edged: Vec<Samples> = frames.iter().zip(bases).map(|(f, b)| Samples { ring_base: Some(b), ..f.clone() }).collect();
+        let ms = measure_one_film(&edged, process, o)?;
+        return Ok(ms.into_iter().map(|m| Measurement { base_from_border: false, ..m }).collect());
+    }
     let base = roll_base(frames, o)?;
     // Frames digitised at different camera exposures, or under a light that drifted, read the
     // same film brighter or darker: each frame's own film edge says by how much, per channel.
@@ -238,6 +282,7 @@ fn measure_one_film(frames: &[Samples], process: Process, o: &MeasureOptions) ->
             ring_base: f.ring_base.map(|_| base),
             key: f.key.map(|v| [0, 1, 2].map(|ch| v[ch] * k[ch])),
             layout: f.layout.clone(),
+            light: f.light,
         })
         .collect();
     let back = |m: Measurement, k: &[f32; 3]| Measurement {
@@ -399,11 +444,8 @@ fn hold_to_roll(frames: &[Samples], ms: &mut [Measurement]) {
 
 /// [`hold_to_roll`] for a photo converted alone, or with too few others to say what is usual on
 /// their roll: its points are kept near what films have in common ([`USUAL_WHITE`],
-/// [`USUAL_BLACK`]). Only where its border shows the film base, which both are read against.
+/// [`USUAL_BLACK`]).
 pub(crate) fn hold_alone(f: &Samples, m: &mut Measurement) {
-    if f.ring_base.is_none() {
-        return;
-    }
     let black = |black: [f32; 3]| hold_black(black, m.base, USUAL_BLACK, ALONE_APART);
     let mut held = Measurement { black: black(m.black), ..*m };
     if let Some(fit) = held.frame.as_mut() {
@@ -1357,13 +1399,63 @@ mod tests {
                 assert!(d(&held, held.white).1 < d(&own, own.white).1 - 0.05, "{colour:?}: {:?} {:?}", held.white, own.white);
             }
         }
+        // cropped to the picture: a wire against the sky is all there is to read the film base from
+        let mut bare = Samples { ring_base: None, ..filled([0.05, 0.2, 1.0]) };
+        bare.inner.iter_mut().step_by(100).for_each(|p| *p = BASE);
+        let blue = |o: &MeasureOptions| {
+            let m = measure_samples(&bare, None, o).unwrap();
+            let d = [0, 1, 2].map(|c| libm::log2f(m.base[c] / m.white[c]));
+            3.0 * d[2] / (d[0] + d[1] + d[2])
+        };
+        let (held, own) = (blue(&o), blue(&MeasureOptions { neutral: false, ..o }));
+        assert!(held < own - 0.05, "{held} {own}");
+    }
+
+    #[test]
+    fn a_roll_cropped_to_the_picture_converts_much_as_it_does_with_its_film_edge_in_view() {
+        // a roll digitised at different camera exposures; half its frames have no black in them
+        let scan = [1.0f32, 0.5, 1.4, 0.6, 1.2, 0.7];
+        let edged: Vec<Samples> = scan
+            .iter()
+            .enumerate()
+            .map(|(i, k)| {
+                let (mut px, w, h) = frame([0.4, 0.3, 0.2], 0.3, 0.0);
+                if i % 2 == 1 {
+                    let wall = [0, 1, 2].map(|ch| film::transmittance_at(0.2 * 50.0, BASE[ch], crate::NEGATIVE_GAMMA));
+                    px.iter_mut().filter(|p| **p != BASE).for_each(|p| *p = [0, 1, 2].map(|ch| p[ch].min(wall[ch])));
+                }
+                if i % 2 == 0 {
+                    // a deep shadow: hardly exposed film
+                    px.iter_mut().step_by(7).for_each(|p| *p = BASE);
+                }
+                samples(&(px.into_iter().map(|p| p.map(|v| v * k)).collect(), w, h))
+            })
+            .collect();
+        let of = |s: &[Samples]| measure_roll(s, Process::Adaptive, &MeasureOptions::default()).unwrap();
+        let bare = |light: &dyn Fn(usize) -> Option<f32>| -> Vec<Samples> {
+            edged.iter().enumerate().map(|(i, f)| Samples { ring_base: None, light: light(i), ..f.clone() }).collect()
+        };
+        // how far the film base is off (stops), at worst
+        let want = of(&edged);
+        let off = |got: &[Measurement]| {
+            let one = |(a, b): (&Measurement, &Measurement)| (0..3).map(|c| libm::log2f(a.base[c] / b.base[c]).abs()).fold(0.0f32, f32::max);
+            want.iter().zip(got).map(one).fold(0.0f32, f32::max)
+        };
+        let told = of(&bare(&|i| Some(libm::log2f(scan[i]) - 9.0)));
+        let untold = of(&bare(&|_| None));
+        assert!(off(&told) < 0.1 && off(&told) < 0.3 * off(&untold), "{} {}", off(&told), off(&untold));
+        assert!(told.iter().all(|m| !m.base_from_border), "no border was found");
+        // exposure data that do not belong to the scans (the film camera's own, typed in) are not used
+        let wrong = of(&bare(&|i| Some([0.0, 3.0, -4.0, 5.0, -2.0, 1.0][i])));
+        assert_eq!(wrong, untold);
     }
 
     #[test]
     fn a_film_whose_edge_colour_drifts_with_the_scan_level_is_not_chained_into_one() {
         // a long roll scanned dark and then bright, with a few frames in between: neighbours are
         // close in edge colour, the two ends are not
-        let at = |rg: f32| Samples { inner: vec![[0.2; 3]; 4], ring_base: Some([0.35 * libm::exp2f(rg), 0.35, 0.2]), key: None, layout: Vec::new() };
+        let at =
+            |rg: f32| Samples { inner: vec![[0.2; 3]; 4], ring_base: Some([0.35 * libm::exp2f(rg), 0.35, 0.2]), key: None, ..Samples::default() };
         let frames: Vec<Samples> = [0.68, 0.65, 0.66, 0.62, 0.57, 0.53, 0.51, 0.48, 0.46, 0.42].map(at).to_vec();
         let g = films(&frames);
         assert_ne!(g[0], g[9], "{g:?}");
