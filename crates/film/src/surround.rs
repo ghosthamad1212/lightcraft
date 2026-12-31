@@ -76,6 +76,13 @@ impl Surround {
         if !off.iter().any(|o| *o) {
             return None;
         }
+        // what lies around a film leaves the middle of the scan to it: an even, thin subject there
+        // is as bright beside the rest as a light table
+        let middle = |i: &usize| (cols / 4..cols - cols / 4).contains(&(i % cols)) && (rows / 4..rows - rows / 4).contains(&(i / cols));
+        let (of, hidden) = off.iter().enumerate().filter(|(i, _)| middle(i)).fold((0, 0), |(n, k), (_, o)| (n + 1, k + usize::from(*o)));
+        if hidden * 2 > of {
+            return None;
+        }
         // the share of a line off the film, over its middle half: the ends cross what lies beside
         // the other two sides
         let side = |r: Rect, along_x: bool, i: usize| {

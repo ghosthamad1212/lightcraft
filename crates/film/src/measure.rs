@@ -1134,6 +1134,25 @@ mod tests {
     }
 
     #[test]
+    fn a_thin_even_subject_over_the_middle_of_the_scan_is_not_bare_light() {
+        // a white card shot far too dark, its surroundings lighter still: the card is the thinnest
+        // and most even part of the scan, a step above the rest, as a light table would be
+        let (w, h) = (240usize, 160usize);
+        for deep in [6, 14, 24] {
+            let px: Vec<[f32; 3]> = (0..w * h)
+                .map(|i| {
+                    let edge = (i % w).min(w - 1 - i % w).min((i / w).min(h - 1 - i / w));
+                    let k = if edge < deep { 0.55 } else { 1.0 - 0.02 * ((i % w) as f32 / w as f32) };
+                    [0.19 * k, 0.112 * k, 0.085 * k]
+                })
+                .collect();
+            let s = sample(&px, w, h, &MeasureOptions::default()).expect("a picture to measure");
+            let thin = s.inner.iter().filter(|p| p[0] > 0.18).count();
+            assert!(thin * 2 > s.inner.len(), "the card is most of what is measured: {thin} of {} at {deep}", s.inner.len());
+        }
+    }
+
+    #[test]
     fn a_bright_rebate_beside_a_dense_picture_is_film_not_bare_light() {
         // nothing lies between the rebate and the picture, as nothing lies between a light and film
         let (w, h) = (600, 400);
