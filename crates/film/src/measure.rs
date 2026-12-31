@@ -119,6 +119,51 @@ pub struct Measurement {
     pub ends: Option<crate::second::Ends>,
     /// What [`crate::Tone::PerFrame`] converts with: always the frame's own, also on a roll.
     pub frame: Option<crate::frame::Fit>,
+    /// The film is black and white ([`silver`]); on a roll, most of its frames say so.
+    pub silver: bool,
+}
+
+/// Samples side by side whose densities are averaged for [`silver`], so that grain and noise do not
+/// pass for colour.
+const SILVER_PATCH: usize = 24;
+/// How much of a range of density (standard deviation, stops) a frame needs to be told by.
+const SILVER_RANGE: f32 = 0.15;
+/// How far the channels' slopes in density may lie from green's on silver. The layers of a colour
+/// film differ by more, in red or in blue.
+const SILVER_SLOPE: f32 = 0.1;
+/// How far (stops, and as a share of the range) all but a twentieth of the picture may lie from the
+/// slopes. Camera scans of a grainy black-and-white film reach 0.042 and 0.11, those of colour film
+/// start at 0.079 and 0.33.
+const SILVER_COLOUR: (f32, f32) = (0.06, 0.2);
+
+/// Whether the picture is silver, as on black-and-white film, rather than dyes: it darkens every
+/// channel alike, whatever the light and the scanner. `None` for a frame too flat to tell.
+pub fn silver(s: &Samples) -> Option<bool> {
+    let patches: Vec<[f32; 3]> = s
+        .inner
+        .chunks_exact(SILVER_PATCH)
+        .map(|p| [0, 1, 2].map(|c| p.iter().map(|v| libm::log2f(v[c].max(crate::film::MIN_TRANSMITTANCE))).sum::<f32>() / SILVER_PATCH as f32))
+        .collect();
+    let n = patches.len().max(1) as f64;
+    let mean = [0, 1, 2].map(|c| (patches.iter().map(|p| f64::from(p[c])).sum::<f64>() / n) as f32);
+    let range = [0, 1, 2].map(|c| libm::sqrt(patches.iter().map(|p| f64::from(p[c] - mean[c]).powi(2)).sum::<f64>() / n) as f32);
+    if !range.iter().all(|r| *r >= SILVER_RANGE) {
+        return None;
+    }
+    let slope = range.map(|r| r / range[1]);
+    if slope.iter().any(|k| (k - 1.0).abs() > SILVER_SLOPE) {
+        return Some(false);
+    }
+    let mut off: Vec<f32> = patches
+        .iter()
+        .map(|p| {
+            let [r, g, b] = [0, 1, 2].map(|c| (p[c] - mean[c]) / slope[c]);
+            (r - g).abs().max((b - g).abs())
+        })
+        .collect();
+    let at = off.len() * 19 / 20;
+    let (_, most, _) = off.select_nth_unstable_by(at, f32::total_cmp);
+    Some(*most < SILVER_COLOUR.0 && *most < SILVER_COLOUR.1 * range[1])
 }
 
 /// The share of the picture the print takes into the paper's black.
@@ -558,6 +603,7 @@ pub(crate) fn measure_binned(s: &Samples, hist: &ValueHistogram, base: Option<[f
         placed: None,
         ends: None,
         frame: crate::frame::fit(px, hist, crate::DISPLAY_STOPS, s.ring_base),
+        silver: silver(s) == Some(true),
     };
     for ch in 0..3 {
         if m.white[ch] >= m.black[ch] {

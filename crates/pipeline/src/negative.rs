@@ -161,12 +161,18 @@ fn takes_frame_reading(n: &Negative) -> bool {
 
 /// The per-frame converter of [`takes_frame_reading`] and its positive's way to Rec.2020.
 fn frame_reading(n: &Negative) -> Option<(Converter, [[f32; 3]; 3])> {
-    takes_frame_reading(n).then(|| (converter(&Negative { advanced: true, tone: "per_frame".into(), ..n.clone() }), shown_per_frame().to_f32()))
+    takes_frame_reading(n).then(|| {
+        let own = Negative { advanced: true, tone: "per_frame".into(), ..n.clone() };
+        (converter(&own), spaces(&own).1.to_f32())
+    })
 }
 
 /// How far the print's colour goes to the frame's own reading, and the gain on blue ([`warmed`])
 /// after two conversions of `n` are mixed.
 fn frame_mix(n: &Negative) -> (f32, f32) {
+    if prints_grey(n) {
+        return (FRAME_COLOUR, 1.0);
+    }
     if grey_picked(n) && takes_frame_reading(n) { (FRAME_COLOUR_PICKED, 1.0) } else { (FRAME_COLOUR, warmth_gain(n)) }
 }
 
@@ -350,10 +356,42 @@ fn toward_frame(print: &mut [[f32; 3]], frame: &[[f32; 3]], back: &[[f32; 3]; 3]
 /// each channel's finished picture, so it is read as display (linear sRGB) colour with a moderate
 /// saturation. A camera matrix on top of it drives blue to nothing in light tones, which turns
 /// white clothing and warm walls solid yellow.
+///
+/// A black-and-white film's way back gives every colour as the grey of its luminance, and a
+/// monochrome positive's keeps grey grey (its toning is a display colour): through a scan space
+/// balanced for the roll, a grey of a frame the camera balanced otherwise comes back tinted.
 fn spaces(n: &Negative) -> (Mat3, Mat3) {
     let (into, back) =
         n.scan_space.and_then(valid_space).and_then(|m| Some((Mat3(m), Mat3(m).inverse()?))).unwrap_or_else(|| (to_srgb(), to_rec2020()));
-    (into, if per_frame(n) { shown_per_frame() } else { back })
+    let back = if per_frame(n) { shown_per_frame() } else { back };
+    let luminance = lightcraft_color::LUMA_2020.map(f64::from);
+    let luminance: [f64; 3] = std::array::from_fn(|j| (0..3).map(|i| luminance[i] * back.0[i][j]).sum());
+    if prints_grey(n) {
+        return (into, Mat3([luminance; 3]));
+    }
+    if params(n).0.monochrome {
+        let white = luminance.iter().sum::<f64>();
+        return (into, Mat3(to_rec2020().0.map(|r| r.map(|v| v * white))));
+    }
+    (into, back)
+}
+
+/// Whether `n` is measured as black-and-white film and prints without colour for it: not when a
+/// colour film was chosen, which is the user's word, nor toned, which prints as the Monochrome film
+/// does.
+fn prints_grey(n: &Negative) -> bool {
+    black_and_white(n) && !params(n).0.monochrome
+}
+
+/// Whether the conversion of `n` has no colour for the colour controls to change: a black-and-white
+/// film, chosen or found.
+pub fn colourless(n: &Negative) -> bool {
+    params(n).0.monochrome || prints_grey(n)
+}
+
+/// Whether the film of `n` was found to be black and white, and no other film was chosen for it.
+fn black_and_white(n: &Negative) -> bool {
+    n.measured.is_some_and(|m| m.silver) && preset_of(n).name == Preset::default_preset().name
 }
 
 /// The per-frame positive → Rec.2020: saturated about its luminance, then read as linear sRGB.
@@ -452,6 +490,8 @@ pub fn params(n: &Negative) -> (Params, Analysis) {
     p.lows_range = f(n.lows_range);
     p.soft_highs = f(n.soft_highs);
     p.soft_lows = f(n.soft_lows);
+    let toned = [p.highs_red, p.highs_green, p.highs_blue, p.lows_red, p.lows_green, p.lows_blue].iter().any(|v| *v != 0.0);
+    p.monochrome |= toned && black_and_white(n);
     let auto = AutoBalance::parse(&n.auto_balance).unwrap_or_default();
     p.key = n.measured.and_then(|m| m.key).map(f32x3);
     p.grade = n.measured.and_then(|m| m.grade).map(f32x3);
@@ -523,6 +563,7 @@ fn measurement_of(m: &NegativeMeasurement) -> Measurement {
             knots: Knots { low: f.knots[0] as f32, mid: f.knots[1] as f32, high: f.knots[2] as f32, lift: f.lift as f32 },
             balance: f32x3(f.balance),
         }),
+        silver: m.silver,
     }
 }
 
@@ -553,14 +594,18 @@ pub struct Rendering {
     hues: &'static HueMap,
     /// Take the lightest tones on to white ([`lightcraft_film::hues::lift_paper_white`]).
     lift_white: bool,
+    /// The picture has no colour: every entry is a grey, so that none comes in between the entries.
+    grey: bool,
 }
 
 /// The paper print's rendering.
-pub const PRINT_RENDERING: Rendering = Rendering { hues: &lightcraft_film::hues::PRINT, lift_white: true };
+pub const PRINT_RENDERING: Rendering = Rendering { hues: &lightcraft_film::hues::PRINT, lift_white: true, grey: false };
+/// The paper print's rendering of black-and-white film.
+pub const GREY_PRINT_RENDERING: Rendering = Rendering { grey: true, ..PRINT_RENDERING };
 /// The per-frame tone's rendering.
-pub const PER_FRAME_RENDERING: Rendering = Rendering { hues: &lightcraft_film::hues::PER_FRAME, lift_white: false };
+pub const PER_FRAME_RENDERING: Rendering = Rendering { hues: &lightcraft_film::hues::PER_FRAME, lift_white: false, grey: false };
 /// The per-frame tone's rendering when its colour comes from the paper print.
-pub const PER_FRAME_PRINT_RENDERING: Rendering = Rendering { hues: &lightcraft_film::hues::PER_FRAME_PRINT_COLOUR, lift_white: false };
+pub const PER_FRAME_PRINT_RENDERING: Rendering = Rendering { hues: &lightcraft_film::hues::PER_FRAME_PRINT_COLOUR, lift_white: false, grey: false };
 
 fn per_frame(n: &Negative) -> bool {
     n.advanced && Tone::parse(&n.tone) == Some(Tone::PerFrame)
@@ -570,6 +615,8 @@ fn per_frame(n: &Negative) -> bool {
 pub fn rendering(s: &DevelopSettings) -> Option<Rendering> {
     if !enabled(s) {
         None
+    } else if prints_grey(&s.negative) {
+        converter(&s.negative).prints().then_some(GREY_PRINT_RENDERING)
     } else if takes_print_colour(&s.negative) {
         Some(PER_FRAME_PRINT_RENDERING)
     } else if per_frame(&s.negative) {
@@ -612,7 +659,7 @@ pub fn look_table(rendering: Rendering, to_working: Mat3) -> std::sync::Arc<crat
 fn table(rendering: Rendering, m: Mat3) -> crate::lut::Lut3d {
     use lightcraft_color::transfer::{linear_to_srgb, srgb_to_linear};
     let look = |e: [f32; 3]| {
-        let c = rendering.hues.apply_srgb(e);
+        let c = if rendering.grey { [(e[0] + e[1] + e[2]) / 3.0; 3] } else { rendering.hues.apply_srgb(e) };
         if rendering.lift_white { lightcraft_film::hues::lift_paper_white(c) } else { c }
     };
     let srgb = m.0.iter().enumerate().all(|(i, r)| r.iter().enumerate().all(|(j, v)| (v - f64::from(u8::from(i == j))).abs() < 1e-4));
@@ -628,7 +675,8 @@ fn table(rendering: Rendering, m: Mat3) -> crate::lut::Lut3d {
             let lin = mul(&m, e.map(srgb_to_linear));
             let held = lin.map(|v| v.clamp(0.0, 1.0));
             let printed = look(held.map(linear_to_srgb)).map(srgb_to_linear);
-            let out: [f32; 3] = std::array::from_fn(|c| printed[c] + (lin[c] - held[c]));
+            let beyond = if rendering.grey { 0.0 } else { 1.0 };
+            let out: [f32; 3] = std::array::from_fn(|c| printed[c] + beyond * (lin[c] - held[c]));
             mul(back, out).map(|v| linear_to_srgb(v.clamp(0.0, 1.0)))
         })
         .collect();
@@ -758,6 +806,7 @@ pub fn stored(m: &Measurement) -> NegativeMeasurement {
             lift: f64::from(f.knots.lift),
         }),
         mixed: true,
+        silver: m.silver,
     }
 }
 
@@ -887,6 +936,43 @@ mod tests {
         assert!(camera < 0.5 && blue(&n) > 0.5, "camera {camera}, per frame {}", blue(&n));
         let white = spaces(&n).1.apply([1.0; 3]);
         assert!(white.iter().all(|v| (v - 1.0).abs() < 1e-3), "white stays white: {white:?}");
+    }
+
+    #[test]
+    fn black_and_white_film_prints_grey_and_as_bright_as_before() {
+        // a camera's scan space, balanced for the roll and not for this frame
+        let space = [[0.85, 0.16, -0.02], [0.06, 0.9, 0.05], [0.01, 0.43, 0.50]];
+        let silver = NegativeMeasurement { silver: true, ..measure(&scan(120, 80), 0.12).unwrap() };
+        let set = |n: Negative| DevelopSettings { negative: Negative { enabled: true, scan_space: Some(space), ..n }, ..DevelopSettings::default() };
+        let luma = |c: [f32; 3]| 0.2627 * c[0] + 0.678 * c[1] + 0.0593 * c[2];
+        let tint = |s: &DevelopSettings| {
+            let convert = pixel_converter(s);
+            let spread = |c: [f32; 3]| (c[0].max(c[1]).max(c[2]) - c[0].min(c[1]).min(c[2])) / luma(c).max(0.01);
+            scan(120, 80).data.iter().step_by(37).map(|p| spread(convert(*p))).fold(0.0f32, f32::max)
+        };
+        let auto = Negative { measured: Some(silver), ..Negative::default() };
+        let colour = Negative { measured: Some(NegativeMeasurement { silver: false, ..silver }), ..Negative::default() };
+        assert!(tint(&set(colour.clone())) > 0.05);
+        let per_frame = Negative { advanced: true, tone: "per_frame".into(), ..auto.clone() };
+        for n in [auto.clone(), per_frame, Negative { preset: "Monochrome".into(), ..colour.clone() }, Negative { saturation: 30.0, ..auto.clone() }]
+        {
+            let t = tint(&set(n.clone()));
+            assert!(t < 1e-3, "{t}: {} on {:?}", n.tone, n.preset);
+        }
+        let (grey, was) = (pixel_converter(&set(auto.clone())), pixel_converter(&set(colour)));
+        for p in scan(120, 80).data.iter().step_by(37) {
+            let (g, w) = (luma(grey(*p)), luma(was(*p)));
+            assert!((g - w).abs() < 0.03, "{g} {w}");
+        }
+        // and in the finished picture, whatever space it is written in
+        for space in [crate::OutputSpace::Srgb, crate::OutputSpace::DisplayP3] {
+            let request = crate::RenderRequest { space, ..crate::RenderRequest::fit(120, 120) };
+            let out = crate::render(&scan(120, 80), &crate::SourceInfo::default(), &set(auto.clone()), &request).image;
+            assert!(out.data.iter().all(|p| p[0].abs_diff(p[1]).max(p[2].abs_diff(p[1])) <= 1), "{space:?}");
+        }
+        // toning still colours it, and a colour film chosen for it is the user's word
+        assert!(tint(&set(Negative { lows_blue: 40.0, ..auto.clone() })) > 0.05);
+        assert!(tint(&set(Negative { preset: "Portra 400".into(), ..auto })) > 0.05);
     }
 
     #[test]
@@ -1306,6 +1392,7 @@ mod tests {
                     lift: f64::NAN,
                 }),
                 mixed: true,
+                silver: false,
             }),
             presat: Some(f64::NAN),
             auto_balance: "blend".into(),

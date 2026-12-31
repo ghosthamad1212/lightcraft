@@ -118,6 +118,24 @@ fn bases_by_light(frames: &[Samples], o: &MeasureOptions) -> Option<Vec<[f32; 3]
 
 /// The measurement of each frame of a roll, in the order given.
 pub fn measure_roll(frames: &[Samples], process: Process, o: &MeasureOptions) -> Result<Vec<Measurement>, String> {
+    let mut out = measured(frames, process, o)?;
+    if process != Process::Frame {
+        // one film is black and white or it is not: its frames vote, those that can tell
+        let films = films(frames);
+        let told = each(frames, |_, f| crate::measure::silver(f));
+        for (m, film) in out.iter_mut().zip(&films) {
+            let votes = |yes: bool| films.iter().zip(&told).filter(|(g, t)| *g == film && **t == Some(yes)).count();
+            let (yes, no) = (votes(true), votes(false));
+            m.silver = yes > SILVER_VOTES * no;
+        }
+    }
+    Ok(out)
+}
+
+/// How many times more frames of a black-and-white film say so than say it is not.
+const SILVER_VOTES: usize = 3;
+
+fn measured(frames: &[Samples], process: Process, o: &MeasureOptions) -> Result<Vec<Measurement>, String> {
     if frames.is_empty() {
         return Err("no frames to measure".into());
     }
@@ -608,6 +626,7 @@ fn measure_scaled(frames: &[Samples], base: [f32; 3], process: Process, o: &Meas
         placed: None,
         ends: None,
         frame: None,
+        silver: false,
     };
     roll.grade = roll.key;
     if roll.white.iter().zip(roll.black).any(|(w, b)| *w >= b) {
@@ -1050,6 +1069,37 @@ mod tests {
     fn cast(c: [f32; 3]) -> f32 {
         let l = c.map(|v| libm::log2f(v.max(1e-4)));
         (l[0] - l[1]).abs().max((l[1] - l[2]).abs()).max((l[0] - l[2]).abs())
+    }
+
+    #[test]
+    fn black_and_white_film_is_told_from_colour_film() {
+        let told = |f: (Vec<[f32; 3]>, usize, usize)| crate::measure::silver(&samples(&f));
+        // silver: every channel darkens alike, here with the grain and noise of a fast film
+        let grey = |stops: f32| {
+            let (mut px, w, h) = frame([0.3; 3], 0.4, stops);
+            let mut seed = 7u32;
+            for v in px.iter_mut().flatten() {
+                seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                *v *= 1.0 + 0.1 * ((seed >> 16) as f32 / 65536.0 - 0.5);
+            }
+            (px, w, h)
+        };
+        assert_eq!(told(grey(0.0)), Some(true));
+        // dyes: a coloured subject, or layers of different slopes under a picture without colour
+        assert_eq!(told(frame([0.5, 0.2, 0.1], 0.4, 0.0)), Some(false));
+        assert_eq!(told(frame_at([0.3; 3], 0.4, 0.0, [0.6, 0.72, 0.8])), Some(false));
+        assert_eq!(told((vec![[0.5, 0.4, 0.3]; 200 * 120], 200, 120)), None, "a blank frame says nothing");
+
+        // a roll is one film: a grey scene among colours does not change what it is, nor a stray
+        // frame a black-and-white roll
+        let roll = |f: &[(Vec<[f32; 3]>, usize, usize)], process| {
+            let s: Vec<Samples> = f.iter().map(samples).collect();
+            measure_roll(&s, process, &MeasureOptions::default()).unwrap().iter().map(|m| m.silver).collect::<Vec<_>>()
+        };
+        let colour = |stops: f32| frame([0.5, 0.2, 0.1], 0.4, stops);
+        assert_eq!(roll(&[grey(0.0), colour(0.0), colour(0.3)], Process::Adaptive), [false; 3]);
+        assert_eq!(roll(&[grey(0.0), grey(0.3), grey(0.5), grey(0.1), colour(0.0)], Process::Adaptive), [true; 5]);
+        assert_eq!(roll(&[grey(0.0), colour(0.0)], Process::Frame), [true, false]);
     }
 
     #[test]

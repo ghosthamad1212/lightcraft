@@ -878,7 +878,7 @@ pub fn show(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) {
     convert_buttons(app, ui, id, &d, &roll);
     ui.add_space(10.0);
     // a black-and-white film has no colour to saturate
-    let mono = lightcraft_pipeline::negative::preset_of(&n).monochrome;
+    let mono = lightcraft_pipeline::negative::colourless(&n);
     if n.enabled {
         for c in PRINT {
             control(app, ui, &d, c, !(mono && c == "negative.saturation"));

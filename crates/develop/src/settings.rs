@@ -438,6 +438,7 @@ impl Default for NegativeMeasurement {
             ends: None,
             frame: None,
             mixed: false,
+            silver: false,
         }
     }
 }
@@ -514,6 +515,7 @@ impl Negative {
                 lift: fit(f.lift, -0.5, 0.5, 0.0),
             }),
             mixed: m.mixed,
+            silver: m.silver,
         });
         n
     }
@@ -564,6 +566,10 @@ pub struct NegativeMeasurement {
     /// look until it is measured again.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub mixed: bool,
+    /// The film is black and white: its image is silver, the same in every channel. It prints grey
+    /// unless a colour film is chosen.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub silver: bool,
 }
 
 /// One frame's own levels, curve and balance for the `per_frame` tone.

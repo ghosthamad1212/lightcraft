@@ -44,6 +44,11 @@ The **Film negative** box switches the conversion off and on again without losin
 the section's eye (`develop.sectionEnabled` with `negative`); resetting the section switches the whole
 conversion off.
 
+Black-and-white film is recognised by its picture, which darkens every colour of the scan alike, and
+prints grey with the Standard film: a photo alone by itself, a roll when most of its frames say so. Choose
+a colour film to print such a scan in colour; toning colours it as it does the Monochrome film. A photo
+converted before this was added stays as it is until its scan is measured again.
+
 A scan converted after the rest of its roll is measured together with the frames of its folder that
 were converted as a roll before it (the nearest by file name, up to 36 frames in all), so it gets the
 colour it would have had with them from the start. Those frames keep their settings. Measure Each

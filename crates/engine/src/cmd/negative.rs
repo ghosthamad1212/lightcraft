@@ -275,7 +275,7 @@ fn solve_match(picked: &lightcraft_raster::Rgb32f, d: &DevelopSettings, want: [f
     // each channel's difference in stops
     let off = |x: [f64; 3]| mean_of(picked, &with(x)).map(|now| [0, 1, 2].map(|ch| (now[ch] / want[ch].max(1e-6)).log2()));
     let size = |e: [f64; 3]| e.iter().fold(0.0f64, |m, v| m.max(v.abs()));
-    let mono = lightcraft_pipeline::negative::params(&d.negative).0.monochrome;
+    let mono = lightcraft_pipeline::negative::colourless(&d.negative);
     const NUDGE: [f64; 3] = [0.1, 2.0, 2.0];
     const ENDS: [f64; 3] = [5.0, 50.0, 50.0];
     let (mut x, mut e) = (start, off(start)?);
