@@ -188,8 +188,8 @@ fn split_chains(points: &[Option<[f32; 2]>], group: &mut [Option<usize>], mut co
 /// whose film edges have the same base colour (red and blue relative to green) are one film, so a
 /// selection that holds two films (two stocks scanned into one folder) is measured as two rolls,
 /// not mixed into one base and one colour. So is one film whose scans differ so much in brightness
-/// that its edge changes colour ([`FILM_SPREAD`]). Frames with no film edge in view go with the first
-/// film. Base brightness does not count: it follows the scan's exposure, not the film.
+/// that its edge changes colour ([`FILM_SPREAD`]). Frames with no film edge in view go with the
+/// nearest frame that shows one. Base brightness does not count: it follows the scan's exposure, not the film.
 pub fn films(frames: &[Samples]) -> Vec<usize> {
     let chroma = |b: [f32; 3]| {
         let l = |v: f32| libm::log2f(v.max(MIN_TRANSMITTANCE));
@@ -239,7 +239,14 @@ pub fn films(frames: &[Samples]) -> Vec<usize> {
             .min_by(|a, b| a.0.total_cmp(&b.0));
         group[i] = nearest.and_then(|(_, j)| group[j]);
     }
-    // renumber in order of first appearance; frames without an edge go with the first film
+    // a frame without an edge goes with the nearest frame that has one: a film's frames come together
+    let told = group.clone();
+    for (i, g) in group.iter_mut().enumerate() {
+        if g.is_none() {
+            *g = (0..told.len()).filter(|j| told[*j].is_some()).min_by_key(|j| j.abs_diff(i)).and_then(|j| told[j]);
+        }
+    }
+    // renumber in order of first appearance
     let mut order: Vec<usize> = Vec::new();
     let mut out = Vec::with_capacity(frames.len());
     for g in &group {
@@ -1285,6 +1292,13 @@ mod tests {
             })
             .collect();
         assert_eq!(films(&frames), vec![0, 0, 0, 1, 1, 1]);
+        // a frame whose edge was not found is on the film of the frames beside it (the frames where
+        // the films meet have one of each beside them)
+        for i in [0, 1, 4, 5] {
+            let mut f = frames.clone();
+            f[i].ring_base = None;
+            assert_eq!(films(&f), vec![0, 0, 0, 1, 1, 1], "no edge on frame {i}");
+        }
         let ms = measure_roll(&frames, Process::Adaptive, &MeasureOptions::default()).unwrap();
         for (f, m) in frames.iter().zip(&ms) {
             let own = f.ring_base.unwrap();
