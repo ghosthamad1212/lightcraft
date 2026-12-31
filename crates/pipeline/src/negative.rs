@@ -659,7 +659,9 @@ pub fn look_table(rendering: Rendering, to_working: Mat3) -> std::sync::Arc<crat
 fn table(rendering: Rendering, m: Mat3) -> crate::lut::Lut3d {
     use lightcraft_color::transfer::{linear_to_srgb, srgb_to_linear};
     let look = |e: [f32; 3]| {
-        let c = if rendering.grey { [(e[0] + e[1] + e[2]) / 3.0; 3] } else { rendering.hues.apply_srgb(e) };
+        let grey = |c: [f32; 3]| if rendering.grey { [(c[0] + c[1] + c[2]) / 3.0; 3] } else { c };
+        // (the rendering sets the tones too)
+        let c = grey(rendering.hues.apply_srgb(grey(e)));
         if rendering.lift_white { lightcraft_film::hues::lift_paper_white(c) } else { c }
     };
     let srgb = m.0.iter().enumerate().all(|(i, r)| r.iter().enumerate().all(|(j, v)| (v - f64::from(u8::from(i == j))).abs() < 1e-4));
@@ -959,7 +961,7 @@ mod tests {
             let t = tint(&set(n.clone()));
             assert!(t < 1e-3, "{t}: {} on {:?}", n.tone, n.preset);
         }
-        let (grey, was) = (pixel_converter(&set(auto.clone())), pixel_converter(&set(colour)));
+        let (grey, was) = (pixel_converter(&set(auto.clone())), pixel_converter(&set(colour.clone())));
         for p in scan(120, 80).data.iter().step_by(37) {
             let (g, w) = (luma(grey(*p)), luma(was(*p)));
             assert!((g - w).abs() < 0.03, "{g} {w}");
@@ -967,8 +969,15 @@ mod tests {
         // and in the finished picture, whatever space it is written in
         for space in [crate::OutputSpace::Srgb, crate::OutputSpace::DisplayP3] {
             let request = crate::RenderRequest { space, ..crate::RenderRequest::fit(120, 120) };
-            let out = crate::render(&scan(120, 80), &crate::SourceInfo::default(), &set(auto.clone()), &request).image;
-            assert!(out.data.iter().all(|p| p[0].abs_diff(p[1]).max(p[2].abs_diff(p[1])) <= 1), "{space:?}");
+            // (the scan read in its own colours: a grey ramp, which the colour print leaves near grey)
+            let print = |n: &Negative| {
+                let s = DevelopSettings { negative: Negative { enabled: true, ..n.clone() }, ..DevelopSettings::default() };
+                crate::render(&scan(120, 80), &crate::SourceInfo::default(), &s, &request).image.data
+            };
+            let (grey, was) = (print(&auto), print(&colour));
+            assert!(grey.iter().all(|p| p[0].abs_diff(p[1]).max(p[2].abs_diff(p[1])) <= 1), "{space:?}");
+            let apart = grey.iter().zip(&was).map(|(g, w)| f32::from(g[1].abs_diff(w[1]))).sum::<f32>() / grey.len() as f32;
+            assert!(apart < 3.0, "{space:?}: the tones moved by {apart} levels of 255");
         }
         // toning still colours it, and a colour film chosen for it is the user's word
         assert!(tint(&set(Negative { lows_blue: 40.0, ..auto.clone() })) > 0.05);
