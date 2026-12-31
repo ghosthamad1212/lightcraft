@@ -80,13 +80,15 @@ const BASE_AMONG: f32 = 0.75;
 /// by some tenths; shutter speeds of the camera the film was shot in differ by whole stops.
 const LIGHT_ASTRAY: f32 = 0.3;
 
-/// The film base as each frame scanned it, worked out from the roll and the camera's exposure data,
-/// for a roll cropped to the picture. The frames were digitised at different exposures; with those
-/// taken out they are one film on one light, and its thinnest tones over many frames are its base.
-/// `None` with a border in view, too few frames, a frame without exposure data, or data that set
-/// the frames far apart ([`LIGHT_ASTRAY`]): they may tell of the camera the film was shot in.
+/// The film base as each frame scanned it, for a roll where some or all frames show none, worked out
+/// from the camera's exposure data. The frames were digitised at different exposures; with those
+/// taken out they are one film on one light, whose base is the median of the bases found or, with
+/// none, near the thinnest tones of all its frames. `None` where every frame has a base, with too
+/// few frames or bases found, a frame without exposure data, or data that set the frames far apart
+/// ([`LIGHT_ASTRAY`]): they may tell of the camera the film was shot in.
 fn bases_by_light(frames: &[Samples], o: &MeasureOptions) -> Option<Vec<[f32; 3]>> {
-    if frames.len() < USUAL_FRAMES || frames.iter().any(|f| f.ring_base.is_some()) {
+    let found = frames.iter().filter(|f| f.ring_base.is_some()).count();
+    if frames.len() < USUAL_FRAMES || found == frames.len() || (1..USUAL_FRAMES).contains(&found) {
         return None;
     }
     let light = frames.iter().map(|f| f.light.filter(|l| l.is_finite())).collect::<Option<Vec<f32>>>()?;
@@ -102,13 +104,16 @@ fn bases_by_light(frames: &[Samples], o: &MeasureOptions) -> Option<Vec<[f32; 3]
     if spread(&even) > spread(&logs) + LIGHT_ASTRAY {
         return None;
     }
+    let rings = frames.iter().zip(&light).filter_map(|(f, l)| Some(f.ring_base?.map(|v| libm::log2f(v.max(MIN_TRANSMITTANCE)) - l)));
+    let (from, among) = if found > 0 { (rings.collect(), 0.5) } else { (even, BASE_AMONG) };
     let mut base = [0.0f32; 3];
     for (ch, b) in base.iter_mut().enumerate() {
-        let mut v: Vec<f32> = even.iter().map(|e| e[ch]).collect();
+        let mut v: Vec<f32> = from.iter().map(|e| e[ch]).collect();
         v.sort_by(f32::total_cmp);
-        *b = *v.get(((v.len() - 1) as f32 * BASE_AMONG).round() as usize)?;
+        *b = *v.get(((v.len() - 1) as f32 * among).round() as usize)?;
     }
-    Some(light.iter().map(|l| base.map(|b| libm::exp2f(b + l).clamp(MIN_TRANSMITTANCE, 1.0))).collect())
+    let scanned = |l: f32| base.map(|b| libm::exp2f(b + l).clamp(MIN_TRANSMITTANCE, 1.0));
+    Some(frames.iter().zip(&light).map(|(f, l)| f.ring_base.unwrap_or_else(|| scanned(*l))).collect())
 }
 
 /// The measurement of each frame of a roll, in the order given.
@@ -257,7 +262,8 @@ fn measure_one_film(frames: &[Samples], process: Process, o: &MeasureOptions) ->
     if let Some(bases) = bases_by_light(frames, o) {
         let edged: Vec<Samples> = frames.iter().zip(bases).map(|(f, b)| Samples { ring_base: Some(b), ..f.clone() }).collect();
         let ms = measure_one_film(&edged, process, o)?;
-        return Ok(ms.into_iter().map(|m| Measurement { base_from_border: false, ..m }).collect());
+        let found = frames.iter().any(|f| f.ring_base.is_some());
+        return Ok(ms.into_iter().map(|m| Measurement { base_from_border: found, ..m }).collect());
     }
     let base = roll_base(frames, o)?;
     // Frames digitised at different camera exposures, or under a light that drifted, read the
@@ -1445,6 +1451,14 @@ mod tests {
         let untold = of(&bare(&|_| None));
         assert!(off(&told) < 0.1 && off(&told) < 0.3 * off(&untold), "{} {}", off(&told), off(&untold));
         assert!(told.iter().all(|m| !m.base_from_border), "no border was found");
+        // an edge found on four frames says the most about the other two
+        let some: Vec<Samples> = bare(&|i| Some(libm::log2f(scan[i])))
+            .into_iter()
+            .zip(&edged)
+            .enumerate()
+            .map(|(i, (f, e))| if i == 1 || i == 4 { f } else { Samples { ring_base: e.ring_base, ..f } })
+            .collect();
+        assert!(off(&of(&some)) < 0.05, "{}", off(&of(&some)));
         // exposure data that do not belong to the scans (the film camera's own, typed in) are not used
         let wrong = of(&bare(&|i| Some([0.0, 3.0, -4.0, 5.0, -2.0, 1.0][i])));
         assert_eq!(wrong, untold);
