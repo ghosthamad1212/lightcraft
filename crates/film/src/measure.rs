@@ -141,7 +141,9 @@ const SILVER_COLOUR: (f32, f32) = (0.06, 0.2);
 pub fn silver(s: &Samples) -> Option<bool> {
     let patches: Vec<[f32; 3]> = s
         .inner
-        .chunks_exact(SILVER_PATCH)
+        .as_chunks::<SILVER_PATCH>()
+        .0
+        .iter()
         .map(|p| [0, 1, 2].map(|c| p.iter().map(|v| libm::log2f(v[c].max(crate::film::MIN_TRANSMITTANCE))).sum::<f32>() / SILVER_PATCH as f32))
         .collect();
     let n = patches.len().max(1) as f64;
