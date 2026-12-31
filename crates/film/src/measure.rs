@@ -576,6 +576,7 @@ pub(crate) fn measure_binned(s: &Samples, hist: &ValueHistogram, base: Option<[f
         m.white = raise_white(m.black, m.white, lamp_room(hist, &m));
         m.balance = grey_balance(&m, px).unwrap_or_else(|| neutral_balance(&m, median));
         m.balance_mean = neutral_balance(&m, log_mean(px));
+        crate::roll::hold_alone(s, &mut m);
     }
     Ok(m)
 }

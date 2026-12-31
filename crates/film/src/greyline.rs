@@ -165,7 +165,7 @@ mod tests {
     use super::*;
     use crate::{
         Converter, Encoding, MeasureOptions, Params, RANGE_STOPS, Tone, film,
-        measure::{measure_samples, sample},
+        measure::{grey_balance, measure_samples, sample},
         roll::{Process, measure_roll},
     };
 
@@ -218,7 +218,9 @@ mod tests {
         let s = frame([0.08, 0.3, 0.04], 0.45, 0.0, WHITE);
         // the line against the plain balance at the black clip this was measured with (0.3 %)
         let o = MeasureOptions { black_clip: 0.003, ..MeasureOptions::default() };
-        let plain = measure_samples(&s, None, &o).unwrap();
+        // the balance alone, on the points as the frame has them (`roll::hold_alone` moves them)
+        let mut plain = measure_samples(&s, None, &MeasureOptions { neutral: false, ..o }).unwrap();
+        plain.balance = grey_balance(&plain, &s.inner).unwrap();
         let lined = measure_samples(&s, None, &MeasureOptions { grey_line: true, ..o }).unwrap();
         let (p, l) = (worst(&plain, 0.0, WHITE), worst(&lined, 0.0, WHITE));
         std::eprintln!("worst grey cast: near-grey balance alone {p:.3} stops, with the grey line {l:.3}");

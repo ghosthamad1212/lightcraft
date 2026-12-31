@@ -296,6 +296,81 @@ const USUAL_FRAMES: usize = 4;
 /// deviation, log2), from which its colour is its light's: one coloured thing spans only a few tones.
 const GREY_ALL_OVER: (f32, f32) = (0.3, 0.3);
 
+/// [`MOST_APART`] and [`BLACK_APART`] for a photo converted alone or with too few others to say what
+/// is usual: against what films have in common, which is known less closely.
+const ALONE_APART: f32 = 0.2;
+/// The usual colour of a white point: each channel's density range over the mean of the three, as
+/// scans of colour negative film show it (seven rolls of five stocks, 0.74 to 0.93, 1.04 to 1.17
+/// and 0.91 to 1.22).
+const USUAL_WHITE: [f32; 3] = [0.82, 1.08, 1.10];
+/// The usual colour of a black point against the film base: none, black is nearly clear film.
+const USUAL_BLACK: [f32; 3] = [0.0; 3];
+
+/// The channels' density ranges from `base` to `white` over their mean, and that mean.
+fn white_colour(white: [f32; 3], base: [f32; 3]) -> Option<([f32; 3], f32)> {
+    let d = [0, 1, 2].map(|ch| libm::log2f(base[ch].max(MIN_TRANSMITTANCE) / white[ch].max(MIN_TRANSMITTANCE)));
+    let mean = (d[0] + d[1] + d[2]) / 3.0;
+    (mean > 0.05).then(|| (d.map(|v| v / mean), mean))
+}
+
+/// `white` with its colour ([`white_colour`]) at most `most` from `usual`, its level kept.
+fn hold_white(white: [f32; 3], base: [f32; 3], usual: [f32; 3], most: f32) -> [f32; 3] {
+    let Some((own, mean)) = white_colour(white, base) else { return white };
+    let near = [0, 1, 2].map(|ch| own[ch].clamp(usual[ch] - most, usual[ch] + most));
+    if near == own {
+        return white;
+    }
+    let level = 3.0 * mean / (near[0] + near[1] + near[2]);
+    [0, 1, 2].map(|ch| (base[ch] * libm::exp2f(-near[ch] * level)).min(base[ch]))
+}
+
+/// Each channel's density at `black` less the mean of the three, and that mean.
+fn black_colour(black: [f32; 3], base: [f32; 3]) -> ([f32; 3], f32) {
+    let d = [0, 1, 2].map(|ch| libm::log2f(base[ch].max(MIN_TRANSMITTANCE) / black[ch].max(MIN_TRANSMITTANCE)));
+    let mean = (d[0] + d[1] + d[2]) / 3.0;
+    (d.map(|v| v - mean), mean)
+}
+
+/// `black` with its colour ([`black_colour`]) at most `most` from `usual`, its level kept.
+fn hold_black(black: [f32; 3], base: [f32; 3], usual: [f32; 3], most: f32) -> [f32; 3] {
+    let (own, mean) = black_colour(black, base);
+    let near = [0, 1, 2].map(|ch| own[ch].clamp(usual[ch] - most, usual[ch] + most));
+    if near == own { black } else { [0, 1, 2].map(|ch| (base[ch] * libm::exp2f(-(mean + near[ch]))).min(1.0)) }
+}
+
+/// Gives `m` the held white points, unless its frame is grey all over ([`GREY_ALL_OVER`]).
+fn take_whites(m: &mut Measurement, white: [f32; 3], own: Option<[f32; 3]>, px: &[[f32; 3]]) {
+    if white == m.white && own == m.frame.map(|fit| fit.white) {
+        return;
+    }
+    if greys(m, px).is_some_and(|g| g.share > GREY_ALL_OVER.0 && g.spread > GREY_ALL_OVER.1) {
+        return;
+    }
+    m.white = white;
+    if let (Some(fit), Some(own)) = (m.frame.as_mut(), own) {
+        fit.white = own;
+    }
+}
+
+/// `m` with the black points of `held` and its greys balanced again on them; `None` when they are
+/// its own, or its frame is mostly grey ([`MOSTLY_GREY`]).
+fn with_blacks(m: &Measurement, held: Measurement, px: &[[f32; 3]]) -> Option<Measurement> {
+    if held == *m {
+        return None;
+    }
+    let mut near = held;
+    if let Some(own) = greys(m, px) {
+        if own.share > MOSTLY_GREY.0 && own.spread > MOSTLY_GREY.1 {
+            return None;
+        }
+        if let Some(g) = greys(&near, px) {
+            let again = |balance: [f32; 3]| [0, 1, 2].map(|ch| balance[ch] * g.balance[ch] / own.balance[ch]);
+            (near.balance, near.balance_mean) = (again(m.balance), again(m.balance_mean));
+        }
+    }
+    Some(near)
+}
+
 /// Keeps the white points of a frame filled with one colour near its roll's. Such a frame (a blue sky,
 /// the sea, leaves, a red cloth) has no white in it: its brightest point is the colour itself, and
 /// made white it takes that colour out of the picture, so the sky prints green or grey. A frame that
@@ -303,44 +378,43 @@ const GREY_ALL_OVER: (f32, f32) = (0.3, 0.3);
 /// under another light, and keeps its own. Level and balance stay the frame's own.
 fn hold_to_roll(frames: &[Samples], ms: &mut [Measurement]) {
     if ms.len() < USUAL_FRAMES {
+        for (m, f) in ms.iter_mut().zip(frames) {
+            hold_alone(f, m);
+        }
         return;
     }
     hold_blacks(frames, ms);
-    // the channels' density ranges over their mean, and that mean
-    let ranges = |white: [f32; 3], base: [f32; 3]| {
-        let d = [0, 1, 2].map(|ch| libm::log2f(base[ch].max(MIN_TRANSMITTANCE) / white[ch].max(MIN_TRANSMITTANCE)));
-        let mean = (d[0] + d[1] + d[2]) / 3.0;
-        (mean > 0.05).then(|| (d.map(|v| v / mean), mean))
-    };
     let usual = |whites: Vec<([f32; 3], [f32; 3])>| {
-        let all: Vec<[f32; 3]> = whites.into_iter().filter_map(|(w, b)| Some(ranges(w, b)?.0)).collect();
+        let all: Vec<[f32; 3]> = whites.into_iter().filter_map(|(w, b)| Some(white_colour(w, b)?.0)).collect();
         [0, 1, 2].map(|ch| median(all.iter().map(|r| r[ch]).collect()).unwrap_or(1.0))
-    };
-    let held = |white: [f32; 3], base: [f32; 3], usual: [f32; 3]| {
-        let Some((own, mean)) = ranges(white, base) else { return white };
-        let near = [0, 1, 2].map(|ch| own[ch].clamp(usual[ch] - MOST_APART, usual[ch] + MOST_APART));
-        if near == own {
-            return white;
-        }
-        let level = 3.0 * mean / (near[0] + near[1] + near[2]);
-        [0, 1, 2].map(|ch| (base[ch] * libm::exp2f(-near[ch] * level)).min(base[ch]))
     };
     let print = usual(ms.iter().map(|m| (m.white, m.base)).collect());
     let frame = usual(ms.iter().filter_map(|m| Some((m.frame?.white, m.base))).collect());
     for (m, f) in ms.iter_mut().zip(frames) {
-        let white = held(m.white, m.base, print);
-        let own = m.frame.map(|fit| held(fit.white, m.base, frame));
-        if white == m.white && own == m.frame.map(|fit| fit.white) {
-            continue;
-        }
-        if greys(m, &f.inner).is_some_and(|g| g.share > GREY_ALL_OVER.0 && g.spread > GREY_ALL_OVER.1) {
-            continue;
-        }
-        m.white = white;
-        if let (Some(fit), Some(own)) = (m.frame.as_mut(), own) {
-            fit.white = own;
-        }
+        let white = hold_white(m.white, m.base, print, MOST_APART);
+        let own = m.frame.map(|fit| hold_white(fit.white, m.base, frame, MOST_APART));
+        take_whites(m, white, own, &f.inner);
     }
+}
+
+/// [`hold_to_roll`] for a photo converted alone, or with too few others to say what is usual on
+/// their roll: its points are kept near what films have in common ([`USUAL_WHITE`],
+/// [`USUAL_BLACK`]). Only where its border shows the film base, which both are read against.
+pub(crate) fn hold_alone(f: &Samples, m: &mut Measurement) {
+    if f.ring_base.is_none() {
+        return;
+    }
+    let black = |black: [f32; 3]| hold_black(black, m.base, USUAL_BLACK, ALONE_APART);
+    let mut held = Measurement { black: black(m.black), ..*m };
+    if let Some(fit) = held.frame.as_mut() {
+        fit.black = black(fit.black);
+    }
+    if let Some(near) = with_blacks(m, held, &f.inner) {
+        *m = near;
+    }
+    let white = |white: [f32; 3]| hold_white(white, m.base, USUAL_WHITE, ALONE_APART);
+    let (print, own) = (white(m.white), m.frame.map(|fit| white(fit.white)));
+    take_whites(m, print, own, &f.inner);
 }
 
 /// Keeps the colour of each frame's black points near its roll's. A frame without a true black (an
@@ -349,46 +423,24 @@ fn hold_to_roll(frames: &[Samples], ms: &mut [Measurement]) {
 /// frame's own, and its greys are balanced again on the new black. A frame that is mostly grey
 /// ([`MOSTLY_GREY`]) shows its light's colour in the shadows too, and keeps its own.
 fn hold_blacks(frames: &[Samples], ms: &mut [Measurement]) {
-    // each channel's density less the mean of the three, and that mean
-    let parts = |black: [f32; 3], base: [f32; 3]| {
-        let d = [0, 1, 2].map(|ch| libm::log2f(base[ch].max(MIN_TRANSMITTANCE) / black[ch].max(MIN_TRANSMITTANCE)));
-        let mean = (d[0] + d[1] + d[2]) / 3.0;
-        (d.map(|v| v - mean), mean)
-    };
     let points: [fn(&mut Measurement) -> Option<&mut [f32; 3]>; 3] =
         [|m| Some(&mut m.black), |m| m.frame.as_mut().map(|f| &mut f.black), |m| m.ends.as_mut().map(|e| &mut e[0])];
     let mut held = ms.to_vec();
     for point in points {
         let colour = |m: &mut Measurement| {
             let base = m.base;
-            Some(parts(*point(m)?, base).0)
+            Some(black_colour(*point(m)?, base).0)
         };
         let all: Vec<[f32; 3]> = held.iter_mut().filter_map(colour).collect();
         let usual = [0, 1, 2].map(|ch| median(all.iter().map(|c| c[ch]).collect()).unwrap_or(0.0));
         for m in &mut held {
             let base = m.base;
-            let Some(black) = point(m) else { continue };
-            let (own, mean) = parts(*black, base);
-            let near = [0, 1, 2].map(|ch| own[ch].clamp(usual[ch] - BLACK_APART, usual[ch] + BLACK_APART));
-            if near != own {
-                *black = [0, 1, 2].map(|ch| (base[ch] * libm::exp2f(-(mean + near[ch]))).min(1.0));
+            if let Some(black) = point(m) {
+                *black = hold_black(*black, base, usual, BLACK_APART);
             }
         }
     }
-    let new = each(ms, |i, m| {
-        let mut near = held.get(i).copied().filter(|near| near != m)?;
-        let px = &frames.get(i)?.inner;
-        if let Some(own) = greys(m, px) {
-            if own.share > MOSTLY_GREY.0 && own.spread > MOSTLY_GREY.1 {
-                return None;
-            }
-            if let Some(g) = greys(&near, px) {
-                near.balance = [0, 1, 2].map(|ch| near.balance[ch] * g.balance[ch] / own.balance[ch]);
-                near.balance_mean = near.balance;
-            }
-        }
-        Some(near)
-    });
+    let new = each(ms, |i, m| with_blacks(m, *held.get(i)?, &frames.get(i)?.inner));
     for (m, near) in ms.iter_mut().zip(new) {
         if let Some(near) = near {
             *m = near;
@@ -1275,6 +1327,35 @@ mod tests {
         for of in [|m: &Measurement| m.black, |m: &Measurement| m.frame.unwrap().black, |m: &Measurement| m.ends.unwrap()[0]] {
             let (usual, own) = (red(of(other), other.base), red(of(wall), wall.base));
             assert!(own - usual < 0.35, "{usual} {own}");
+        }
+    }
+
+    #[test]
+    fn a_photo_filled_with_one_colour_keeps_it_converted_alone_or_with_one_other() {
+        let filled = |colour: [f32; 3]| {
+            let (mut px, w, h) = frame([0.0; 3], 0.0, 0.0);
+            for (i, p) in px.iter_mut().enumerate().filter(|(_, p)| **p != BASE) {
+                let light = 0.3 + 0.6 * (i / w) as f32 / h as f32;
+                *p = [0, 1, 2].map(|ch| film::transmittance_at((colour[ch] * light * 50.0).max(1.0), BASE[ch], crate::NEGATIVE_GAMMA));
+            }
+            samples(&(px, w, h))
+        };
+        let o = MeasureOptions::default();
+        let ordinary = samples(&frame([0.4, 0.3, 0.2], 0.3, 0.0));
+        for (colour, strong) in [([0.05, 0.2, 1.0], 2), ([1.0, 0.3, 0.06], 0)] {
+            let photo = filled(colour);
+            // the points as the photo has them: the clip on each channel alone
+            let own = measure_samples(&photo, None, &MeasureOptions { neutral: false, ..o }).unwrap();
+            let pair = measure_roll(&[ordinary.clone(), photo.clone()], Process::Adaptive, &o).unwrap();
+            for held in [measure_samples(&photo, None, &o).unwrap(), pair[1]] {
+                let d = |m: &Measurement, v: [f32; 3]| {
+                    let d = [0, 1, 2].map(|c| libm::log2f(m.base[c] / v[c]));
+                    (d[strong] - (d[0] + d[1] + d[2]) / 3.0, 3.0 * d[strong] / (d[0] + d[1] + d[2]))
+                };
+                // the strong colour is taken out by less at both ends
+                assert!(d(&held, held.black).0 < 0.5 * d(&own, own.black).0, "{colour:?}: {:?} {:?}", held.black, own.black);
+                assert!(d(&held, held.white).1 < d(&own, own.white).1 - 0.05, "{colour:?}: {:?} {:?}", held.white, own.white);
+            }
         }
     }
 
