@@ -238,6 +238,26 @@ fn the_roll_converts_together_and_syncs_the_film() {
     assert_eq!(h.app.session.active().map(|x| x.0), Some(ids[0]));
 }
 
+/// A scan converted after the rest of its roll joins the roll: Convert measures it with them.
+#[test]
+fn one_more_scan_joins_its_converted_roll() {
+    let mut h = demo();
+    let ids: Vec<u64> = h.app.session.visible().iter().take(3).map(|x| x.0).collect();
+    let r = h.request("engine.execute", json!({"command": "develop.negativeRoll", "params": {"ids": &ids[1..]}}), T);
+    assert_eq!(r["ok"], true, "{r}");
+    h.request("engine.execute", json!({"command": "library.select", "params": {"ids": [ids[0]]}}), T);
+    h.request("ui.menu.invoke", json!({"command": "panel.negative"}), T);
+    h.settle(SETTLE);
+    let others = |h: &Headless| -> Vec<_> {
+        ids[1..].iter().map(|id| h.app.session.develop_of(lightcraft_catalog::PhotoId(*id)).unwrap().negative.clone()).collect()
+    };
+    let before = others(&h);
+    click(&mut h, "button:negative-convert");
+    let n = negative(&h);
+    assert!(n.enabled && n.roll == before[0].roll, "{:?}", n.roll);
+    assert_eq!(others(&h), before);
+}
+
 /// A click on something neutral balances one frame from the film panel: the panel stays and
 /// converting the roll again keeps the frame's balance.
 #[test]

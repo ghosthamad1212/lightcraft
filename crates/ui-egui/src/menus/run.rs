@@ -1281,7 +1281,10 @@ fn ui_commands_7(app: &mut LightcraftApp, ctx: &egui::Context, id: &str, p: &Val
             let Some(id) = app.session.active() else { return Some(Err("no photo selected".into())) };
             // switched on, and measured when it has no measurement yet (a pasted or old conversion)
             let ready = app.session.develop_of(id).is_some_and(|d| d.negative.enabled && d.negative.measured.is_some());
-            if !ready && let Err(e) = app.run("develop.negative", json!({})) {
+            // (a scan whose roll is converted is measured with it, in the background)
+            let joins = lightcraft_engine::cmd::NegativeJob::joins_a_roll(&app.session, id);
+            let (command, params) = if joins { ("develop.negativeRoll", json!({"ids": [id.0]})) } else { ("develop.negative", json!({})) };
+            if !ready && let Err(e) = app.run(command, params) {
                 return Some(Err(e));
             }
             app.ui.right = RightPanel::Negative;
@@ -1289,7 +1292,7 @@ fn ui_commands_7(app: &mut LightcraftApp, ctx: &egui::Context, id: &str, p: &Val
             if !app.ui.tool.starts_with("neg") {
                 app.ui.tool.clear();
             }
-            Ok(json!({"converted": true}))
+            Ok(if joins { json!({"pending": true}) } else { json!({"converted": true}) })
         }
         "panel.info" => {
             panel(app, ctx, RightPanel::Info, "Info");

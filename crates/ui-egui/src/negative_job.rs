@@ -145,6 +145,14 @@ fn measured_text(r: &Value) -> String {
     if r["process"] == "frame" {
         return crate::i18n::tr("Converted {n} frames, each measured on its own").replace("{n}", &n.to_string());
     }
+    if let Some(m) = r["with"].as_u64() {
+        let text = if n == 1 {
+            "Converted, measured with {m} frames of its roll converted before"
+        } else {
+            "Converted {n} frames, measured with {m} of their roll converted before"
+        };
+        return crate::i18n::tr(text).replace("{n}", &n.to_string()).replace("{m}", &m.to_string());
+    }
     let from_border = r["frames"].as_array().map_or(0, |f| f.iter().filter(|f| f["measuredBase"] == "border").count());
     if from_border > 0 {
         crate::i18n::tr("Converted {n} frames as one roll, the film base taken from the border on {b}")
@@ -194,6 +202,19 @@ mod tests {
         app.run("edit.undo", json!({})).unwrap();
         app.run("edit.undo", json!({})).unwrap();
         assert_eq!(converted(&app, &ids), 0, "one undo step each");
+    }
+
+    #[test]
+    fn a_scan_converted_after_its_roll_is_said_to_be_measured_with_it() {
+        let (mut app, ids) = app();
+        app.run("library.select", json!({"ids": [ids[0].0, ids[1].0]})).unwrap();
+        app.run(ROLL, json!({})).unwrap();
+        finish(&mut app);
+        app.run("library.select", json!({"ids": [ids[2].0]})).unwrap();
+        assert_eq!(app.run("photo.convertNegative", json!({})).unwrap()["pending"], true);
+        finish(&mut app);
+        let told = app.ui.toast.as_ref().map(|t| t.0.clone()).unwrap_or_default();
+        assert!(converted(&app, &ids) == 3 && told.contains("2 frames of its roll"), "{told}");
     }
 
     #[test]

@@ -36,6 +36,8 @@ struct Frame {
     header: SourceInfo,
     /// [`light_of`] the scan.
     light: Option<f32>,
+    /// It only tells of the film the others are on: its settings stay.
+    mate: bool,
     info: Option<SourceInfo>,
     samples: Option<(String, Arc<Samples>)>,
     picked: Option<(String, Picked)>,
@@ -55,6 +57,26 @@ fn light_of(meta: &lightcraft_catalog::Meta) -> Option<f32> {
     light.is_finite().then_some(light as f32)
 }
 
+/// A roll of film: with this many frames to convert, none are looked for beside them.
+const ROLL_FRAMES: usize = 36;
+
+/// The photos beside `id` in its folder that were converted with a roll measured as `process`, in
+/// the order of their file names.
+fn mates_of(s: &Session, id: PhotoId, process: &str) -> Vec<(String, PhotoId)> {
+    let folder = s.catalog.photo(id).and_then(|x| lightcraft_catalog::folder_of(x));
+    let mut mates: Vec<_> = s
+        .catalog
+        .photos()
+        .filter(|x| {
+            let n = &x.develop.negative;
+            x.id != id && !x.deleted && n.enabled && n.measured.is_some() && n.roll == process && lightcraft_catalog::folder_of(x) == folder
+        })
+        .map(|x| (x.file_name.clone(), x.id))
+        .collect();
+    mates.sort();
+    mates
+}
+
 impl Frame {
     fn new(s: &mut Session, id: PhotoId) -> Option<Self> {
         let photo = s.catalog.photo(id)?.clone();
@@ -68,6 +90,7 @@ impl Frame {
             file,
             header: s.source_info(id),
             light: light_of(&photo.meta),
+            mate: false,
             source: s.media.source_ref(&photo, SCAN),
             info,
             samples,
@@ -237,22 +260,36 @@ impl NegativeJob {
         let mut template = s.develop_of(id).unwrap_or_default().negative.clone();
         let process = roll::Process::parse(&template.roll).filter(|_| template.enabled && template.measured.is_some());
         let process = process.ok_or_else(|| bad(c, "the active photo was not converted with a roll"))?;
-        let folder = s.catalog.photo(id).and_then(|x| lightcraft_catalog::folder_of(x));
-        let mut mates: Vec<_> = s
-            .catalog
-            .photos()
-            .filter(|x| {
-                let n = &x.develop.negative;
-                x.id == id
-                    || (!x.deleted && n.enabled && n.measured.is_some() && n.roll == template.roll && lightcraft_catalog::folder_of(x) == folder)
-            })
-            .map(|x| (x.file_name.clone(), x.id))
-            .collect();
+        let mut mates = mates_of(s, id, &template.roll);
+        mates.extend(s.catalog.photo(id).map(|x| (x.file_name.clone(), id)));
         mates.sort();
         choices.apply(&mut template);
         let lead = mates.iter().position(|(_, x)| *x == id).unwrap_or(0);
-        let frames = mates.into_iter().filter_map(|(_, x)| Frame::new(s, x)).collect();
+        let frames = mates.into_iter().filter_map(|(_, x)| Some(Frame { mate: x != id, ..Frame::new(s, x)? })).collect();
         Ok((c, frames, Plan::Roll { lead, process, choices: Box::new(choices), template: Box::new(template), picked: None, again: true }))
+    }
+
+    /// The frames of the roll `ids` belong to that were converted before them, the nearest by file
+    /// name, as many as make up a roll of film.
+    fn mates_beside(s: &Session, ids: &[PhotoId], process: &str) -> Vec<PhotoId> {
+        let room = ROLL_FRAMES.saturating_sub(ids.len());
+        let mut found: Vec<(usize, PhotoId)> = Vec::new();
+        for id in ids.iter().filter(|_| room > 0) {
+            let Some(name) = s.catalog.photo(*id).map(|x| x.file_name.clone()) else { continue };
+            let mates = mates_of(s, *id, process);
+            let at = mates.partition_point(|(n, _)| *n < name);
+            for (i, (_, mate)) in mates.into_iter().enumerate().filter(|(_, (_, m))| !ids.contains(m)) {
+                // (how many frames lie between)
+                let far = if i < at { at - 1 - i } else { i - at };
+                match found.iter_mut().find(|(_, m)| *m == mate) {
+                    Some(f) => f.0 = f.0.min(far),
+                    None => found.push((far, mate)),
+                }
+            }
+        }
+        found.sort();
+        found.truncate(room);
+        found.into_iter().map(|(_, m)| m).collect()
     }
 
     fn prepare_roll(s: &mut Session, c: &'static str, p: &Value) -> Result<(&'static str, Vec<Frame>, Plan)> {
@@ -281,7 +318,17 @@ impl NegativeJob {
         template.gray = None;
         // the second gray point only means something beside the first
         template.gray2 = None;
-        let frames = ids.iter().map(|id| Frame::new(s, *id).ok_or_else(|| bad(c, "no such photo"))).collect::<Result<_>>()?;
+        let mut frames = ids.iter().map(|id| Frame::new(s, *id).ok_or_else(|| bad(c, "no such photo"))).collect::<Result<Vec<_>>>()?;
+        let mut lead = lead;
+        if process != roll::Process::Frame && flag(p, "withRoll", c)?.unwrap_or(true) {
+            let mates = Self::mates_beside(s, &ids, process.name());
+            if !mates.is_empty() {
+                frames.extend(mates.into_iter().filter_map(|x| Some(Frame { mate: true, ..Frame::new(s, x)? })));
+                // in the order they lie in the folder: a film's frames come together
+                frames.sort_by_cached_key(|f| (s.catalog.photo(f.id).map(|x| x.file_name.clone()), f.id));
+                lead = frames.iter().position(|f| f.id == lead_id).unwrap_or(0);
+            }
+        }
         Ok((c, frames, Plan::Roll { lead, process, choices: Box::new(choices), template: Box::new(template), picked, again: false }))
     }
 
@@ -302,13 +349,16 @@ impl NegativeJob {
         Ok((c, frames, Plan::Match { template: Box::new(template) }))
     }
 
+    /// Whether converted frames of its roll would help measure `id`, a scan not converted before.
+    pub fn joins_a_roll(s: &Session, id: PhotoId) -> bool {
+        s.develop_of(id).is_some_and(|d| !d.negative.enabled && d.negative.measured.is_none())
+            && !mates_of(s, id, roll::Process::default().name()).is_empty()
+    }
+
     /// The photos whose settings the job sets.
     pub fn targets(&self) -> Vec<PhotoId> {
-        if let Plan::Roll { lead, again: true, .. } = self.plan {
-            return self.frames.get(lead).map(|f| f.id).into_iter().collect();
-        }
         let skip = usize::from(matches!(self.plan, Plan::Match { .. }));
-        self.frames.iter().skip(skip).map(|f| f.id).collect()
+        self.frames.iter().skip(skip).filter(|f| !f.mate).map(|f| f.id).collect()
     }
 
     /// Reads and measures the scans, reporting each one read to `task` and stopping when it is
@@ -329,7 +379,8 @@ impl NegativeJob {
                     return Err(bad(self.command, u["error"].as_str().unwrap_or("the scan could not be read")));
                 }
                 // (frames left out moved the others up)
-                *lead = self.frames.iter().position(|f| Some(f.id) == lead_id).unwrap_or(0);
+                let first = self.frames.iter().position(|f| !f.mate).unwrap_or(0);
+                *lead = self.frames.iter().position(|f| Some(f.id) == lead_id).unwrap_or(first);
                 outcome
             }
             Plan::Match { template } => read_match(&steps, &mut self.frames, template)?,
@@ -345,12 +396,15 @@ fn leave_out_unreadable(c: &str, frames: &mut Vec<Frame>, out: &mut Vec<Value>) 
     let mut why = None;
     frames.retain(|f| {
         let Some(e) = &f.unreadable else { return true };
-        out.push(json!({"id": f.id.0, "error": e}));
-        why = Some(e.clone());
+        // (a frame that would only have helped is not one the user asked for)
+        if !f.mate {
+            out.push(json!({"id": f.id.0, "error": e}));
+            why = Some(e.clone());
+        }
         false
     });
     match why {
-        Some(e) if frames.is_empty() => Err(bad(c, e)),
+        Some(e) if frames.iter().all(|f| f.mate) => Err(bad(c, e)),
         _ => Ok(()),
     }
 }
@@ -612,8 +666,11 @@ impl Read {
                 let n = ops.len();
                 s.commit(label, Op::Batch { ops })?;
                 let mut out = json!({"changed": n, "process": process.name(), "frames": report});
+                let mates = job.frames.iter().filter(|f| f.mate).count();
                 if again {
                     out["again"] = json!(job.frames.len());
+                } else if mates > 0 {
+                    out["with"] = json!(mates);
                 }
                 if !unreadable.is_empty() {
                     out["unreadable"] = json!(unreadable);

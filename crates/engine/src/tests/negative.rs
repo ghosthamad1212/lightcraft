@@ -562,6 +562,36 @@ fn a_frame_measured_again_with_its_roll_keeps_what_the_roll_knew_and_leaves_the_
 }
 
 #[test]
+fn a_frame_converted_after_its_roll_is_measured_with_it() {
+    let mut s = Session::with_demo();
+    let mut ids: Vec<crate::PhotoId> = s.visible_cloned().iter().take(4).copied().collect();
+    ids.sort_by_key(|id| s.catalog.photo(*id).unwrap().file_name.clone());
+    let of = |s: &Session, i: usize| s.develop_of(ids[i]).unwrap().negative.clone();
+    let convert = |s: &mut Session, which: &[usize], more: serde_json::Value| {
+        let mut p = json!({"ids": which.iter().map(|i| ids[*i].0).collect::<Vec<_>>()});
+        p.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        s.execute("develop.negativeRoll", &p).unwrap()
+    };
+    convert(&mut s, &[2], json!({}));
+    let alone = of(&s, 2).measured;
+    let r = convert(&mut s, &[0, 1, 2, 3], json!({}));
+    assert_eq!(r.get("with"), None, "the whole roll is there: {r}");
+    let together = of(&s, 2).measured;
+    assert_ne!(alone, together);
+    let others: Vec<_> = [0, 1, 3].iter().map(|i| of(&s, *i)).collect();
+    let r = convert(&mut s, &[2], json!({}));
+    assert_eq!((&r["changed"], &r["with"], r["frames"].as_array().unwrap().len()), (&json!(1), &json!(3), 1), "{r}");
+    assert_eq!(of(&s, 2).measured, together, "as if it had been there from the start");
+    assert_eq!([0, 1, 3].iter().map(|i| of(&s, *i)).collect::<Vec<_>>(), others, "the frames converted before stay");
+    // unless it is asked for by itself
+    for only in [json!({"withRoll": false}), json!({"process": "frame"})] {
+        assert_eq!(convert(&mut s, &[2], only).get("with"), None);
+    }
+    convert(&mut s, &[2], json!({"withRoll": false}));
+    assert_eq!(of(&s, 2).measured, alone);
+}
+
+#[test]
 fn match_evens_out_a_black_and_white_roll_by_exposure_alone() {
     let (dir, names) = exposure_roll("mono");
     let mut s = Session::new().with_fs();

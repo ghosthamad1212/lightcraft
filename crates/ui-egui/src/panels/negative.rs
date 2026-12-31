@@ -415,12 +415,13 @@ fn frames(app: &LightcraftApp, id: PhotoId) -> Vec<PhotoId> {
     v
 }
 
-/// Converts the active photo (`develop.negative`), or, with `frames` selected, the roll together
-/// (`develop.negativeRoll`: one film base and colour for the roll, each frame's own exposure,
+/// Converts the active photo (`develop.negative`), or, with `frames` selected or converted frames of
+/// its roll beside it, the roll together (`develop.negativeRoll`: one film base and colour for the roll, each frame's own exposure,
 /// unless `p` names another process), in one undo step. A roll is converted in the background and
 /// its toast says how it went.
 fn convert(app: &mut LightcraftApp, ui: &egui::Ui, frames: usize, p: Value) {
-    if frames <= 1 {
+    let joins = app.session.active().is_some_and(|id| lightcraft_engine::cmd::NegativeJob::joins_a_roll(&app.session, id));
+    if frames <= 1 && !joins {
         let mut p = p;
         if let Some(o) = p.as_object_mut() {
             o.remove("process");
